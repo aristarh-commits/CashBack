@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 authors = [{name = "CashBack team"}]
 dependencies = [
     "python-jose[cryptography]>=3.3.0",
-    "fastapi==0.115.*",
+    "fastapi>=0.115,<0.168",
     "uvicorn[standard]>=0.31.0",
     "pydantic==2.*",
     "pydantic-settings>=2.7.0",
