@@ -51,6 +51,8 @@ BUDGET_UTILIZATION = Gauge(
 # Онлайн-качество продовой модели (фаза 18): доля принятых среди
 # отреагировавших за последние 7 дней, по версии модели из MLflow.
 # Версия пишется в recommendations.model_version (миграция 005).
+# «Отреагировал» — ACCEPTED / DECLINED / SNOOZE: EXPIRED (sweep mobile_api,
+# B52) — оффер без отклика, в знаменатель не идёт (как «opened» воронки).
 ML_ONLINE_CTR = Gauge(
     "ml_online_ctr",
     "accepted / responded recommendations over the last 7 days",
@@ -111,7 +113,8 @@ _ONLINE_CTR_SQL = text(
     """
     SELECT model_version,
            count(*) FILTER (WHERE response_status = 'ACCEPTED')::float
-             / NULLIF(count(*) FILTER (WHERE response_status <> 'PENDING'), 0)
+             / NULLIF(count(*) FILTER (
+                   WHERE response_status IN ('ACCEPTED', 'DECLINED', 'SNOOZE')), 0)
              AS ctr
       FROM recommendations
      WHERE generated_at >= now() - interval '7 days'

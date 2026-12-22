@@ -330,6 +330,11 @@ jobs:
               tests/integration/test_analytics_sql.py
               tests/integration/test_ab_testing.py
             extra_deps: psycopg2-binary==2.9.13
+          # mobile_api: жизненный цикл офферов (B52) — на БД, накатанной
+          # миграциями до head (eligible_campaigns, snoozed_until): alembic +
+          # psycopg2 для db_migrations/env.py, их нет в [dev].
+          - service: mobile_api
+            extra_deps: alembic==1.20.0 psycopg2-binary==2.9.13
           # transaction_listener: набор сам мигрирует свою БД до head
           # (db_migrations/env.py — alembic + psycopg2, их нет в [dev]).
           - service: transaction_listener
@@ -362,6 +367,7 @@ jobs:
       # pg_terminate_backend) — сбой Postgres посреди пачки. Redis / Kafka /
       # Schema Registry listener-набор поднимает сам (testcontainers).
       LISTENER_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
+      MOBILE_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
       MIGRATIONS_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
       ALLOWED_SKIPS: ""
 

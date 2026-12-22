@@ -83,7 +83,7 @@ def test_cycle_restores_009_schema_and_keeps_variants(fresh_dsn):
     exp_id = _experiment(fresh_dsn, ["control", "treatment"])
     columns_009 = _query(fresh_dsn, "SELECT column_name FROM information_schema.columns "
                                     "WHERE table_name = 'ab_variants' ORDER BY column_name")
-    run_alembic(fresh_dsn, "upgrade", "head")
+    run_alembic(fresh_dsn, "upgrade", "010")
     assert _query(fresh_dsn, "SELECT version_num FROM alembic_version") == [("010",)]
     run_alembic(fresh_dsn, "downgrade", "009")
     assert _query(fresh_dsn, "SELECT column_name FROM information_schema.columns "
@@ -92,5 +92,5 @@ def test_cycle_restores_009_schema_and_keeps_variants(fresh_dsn):
                              "WHERE indexname = 'uq_ab_variant_control'") == []
     assert _query(fresh_dsn, "SELECT count(*) FROM ab_variants WHERE experiment_id = %s",
                   exp_id) == [(2,)]
-    run_alembic(fresh_dsn, "upgrade", "head")
+    run_alembic(fresh_dsn, "upgrade", "010")
     assert _controls(fresh_dsn, exp_id) == ["control"]

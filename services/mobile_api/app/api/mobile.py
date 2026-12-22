@@ -130,6 +130,71 @@ _FALLBACK_INSERT_SQL = text(
 )
 
 
+# B52: отложенные клиентом офферы, срок SNOOZE которых прошёл, показываются
+# снова — один раз: выборка обнуляет snoozed_until (строка остаётся в SNOOZE,
+# отклик учтён; принять или отклонить её можно до expires_at). Показывается
+# только оффер, кампания которого клиенту всё ещё положена (те же
+# eligible_campaigns, что у выдачи: статус, даты, бюджет, сегмент,
+# согласие), — иначе строка ждёт своего expires_at и уходит в EXPIRED. Один
+# оффер на MCC и не на MCC, который уже есть в свежей выдаче; SKIP LOCKED —
+# параллельный запрос того же клиента его не покажет второй раз.
+_RESURFACE_SQL = text(
+    """
+    WITH due AS (
+        SELECT DISTINCT ON (btrim(r.mcc_code))
+               r.recommendation_id, r.snoozed_until
+          FROM recommendations r
+         WHERE r.user_id = :uid
+           AND r.response_status = 'SNOOZE'
+           AND r.snoozed_until <= now()
+           AND r.expires_at > now()
+           AND NOT (btrim(r.mcc_code) = ANY(CAST(:taken AS text[])))
+           AND EXISTS (
+                 SELECT 1
+                   FROM eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) ec
+                  WHERE ec.campaign_id = r.campaign_id)
+         ORDER BY btrim(r.mcc_code), r.snoozed_until, r.recommendation_id
+    ), picked AS (
+        SELECT r.recommendation_id
+          FROM recommendations r
+          JOIN due USING (recommendation_id)
+         WHERE r.response_status = 'SNOOZE'
+           AND r.snoozed_until IS NOT NULL
+         ORDER BY due.snoozed_until, r.recommendation_id
+         LIMIT :limit
+           FOR UPDATE OF r SKIP LOCKED
+    )
+    UPDATE recommendations r
+       SET snoozed_until = NULL
+      FROM picked
+     WHERE r.recommendation_id = picked.recommendation_id
+    RETURNING r.recommendation_id,
+              r.campaign_id::text AS campaign_id,
+              btrim(r.mcc_code)   AS mcc_code,
+              r.expires_at
+    """
+)
+
+
+async def _resurface_snoozed(db_engine: Any, user_id: uuid.UUID, *,
+                             taken: set[str], limit: int) -> list[Any]:
+    """Отложенные офферы, которые пора показать снова (best effort:
+    сбой — выдача без них, оффер покажется в следующий раз)."""
+    if limit <= 0:
+        return []
+    try:
+        async with db_engine.begin() as conn:
+            rows = (await conn.execute(_RESURFACE_SQL, {
+                "uid": user_id, "taken": sorted(taken), "limit": limit,
+            })).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("resurface_snoozed_failed", error=str(exc))
+        return []
+    if rows:
+        log.info("snoozed_offers_resurfaced", count=len(rows))
+    return list(rows)
+
+
 def _uuid_or_none(value: Any) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(value)) if value else None
@@ -186,11 +251,19 @@ async def get_mobile_recommendations(
 
     raw_items: list[dict] = list(upstream.get("recommendations", []))
 
+    # ---- 1b) B52: отложенные офферы, срок SNOOZE которых прошёл, — на
+    #          свободные места выдачи (не больше top_k всего) ------------
+    resurfaced = await _resurface_snoozed(
+        state.db_engine, user_id,
+        taken={str(item.get("mcc_code", "")).strip() for item in raw_items},
+        limit=top_k - len(raw_items),
+    )
+
     # ---- 2) join with campaign details (for cashback_rate, name, end_date) ----
     campaign_ids = [
         uuid.UUID(item["campaign_id"]) for item in raw_items
         if item.get("campaign_id")
-    ]
+    ] + [uuid.UUID(row.campaign_id) for row in resurfaced]
     campaigns = await _fetch_campaign_context(state.db_engine, campaign_ids)
 
     # ---- 3) B29: одна строка recommendations на показ. Её пишет
@@ -260,6 +333,24 @@ async def get_mobile_recommendations(
             campaign_name=(ctx or {}).get("name"),
         ))
 
+    for row in resurfaced:
+        info = lookup(row.mcc_code)
+        ctx = campaigns.get(row.campaign_id) or {}
+        mobile_items.append(MobileRecommendation(
+            recommendation_id=row.recommendation_id,
+            mcc_code=row.mcc_code,
+            category_name=info.name,
+            category_icon_url=icon_url(settings.cdn_base_url, row.mcc_code),
+            cashback_rate=_format_rate(ctx.get("cashback_rate")),
+            expires_at=row.expires_at,
+            terms_summary=_trim(info.terms_summary, 140),
+            deeplink=settings.deeplink_template.format(
+                recommendation_id=str(row.recommendation_id)),
+            campaign_id=uuid.UUID(row.campaign_id),
+            campaign_name=ctx.get("name"),
+            resurfaced=True,
+        ))
+
     return MobileRecommendationsResponse(
         user_id=user_id,
         recommendations=mobile_items,
@@ -277,10 +368,11 @@ async def get_mobile_recommendations(
 # уже оплаченного оффера — ключ accepted_offers создался бы заново),
 # DECLINED → ACCEPTED и отклик на просроченный оффер невозможны.
 # SNOOZE не терминален: «отложенный» оффер можно принять или отклонить и до
-# реактивации. Задача реактивации живёт в памяти процесса (scheduling.py) и
-# теряется при рестарте — без этого оффер навсегда застревал бы в SNOOZE с 409.
-# Выплаты это не повторяет: SNOOZE → ACCEPTED случается один раз, дальше
-# ACCEPTED терминален, а реактивация меняет только строку в статусе SNOOZE.
+# повторного показа. Срок SNOOZE (B52) — ``snoozed_until`` в той же строке,
+# пишется этим же UPDATE: он переживает рестарт и виден любой реплике; выдача
+# показывает оффер снова, когда срок прошёл (``_RESURFACE_SQL``). Принять или
+# отклонить — срок снимается. Выплаты это не повторяет: SNOOZE → ACCEPTED
+# случается один раз, дальше ACCEPTED терминален.
 # expires_at в схеме NOT NULL (миграция 001); если NULL всё же встретится,
 # сравнение не пройдёт — оффер без срока не активируется (fail-closed).
 # Владелец (B12) — часть того же WHERE в обоих запросах: чужая рекомендация
@@ -293,6 +385,10 @@ _RESPOND_TRANSITION_SQL = text(
     UPDATE recommendations
        SET response_status = :status,
            responded_at    = now(),
+           snoozed_until   = CASE WHEN CAST(:snooze AS boolean)
+                                  THEN now() + make_interval(
+                                           days => CAST(:snooze_days AS int))
+                             END,
            -- канал доставки пишется при показе (B29/B33); канал отклика —
            -- только для строк без него (созданных до этапа D)
            channel         = COALESCE(channel, CAST(:channel AS delivery_channel))
@@ -304,7 +400,8 @@ _RESPOND_TRANSITION_SQL = text(
               campaign_id::text AS campaign_id,
               mcc_code,
               expires_at,
-              responded_at
+              responded_at,
+              snoozed_until
     """
 )
 
@@ -456,6 +553,8 @@ async def respond_to_recommendation(
         async with state.db_engine.begin() as conn:
             row = (await conn.execute(_RESPOND_TRANSITION_SQL, {
                 "status": payload.action.value,
+                "snooze": payload.action is RespondAction.SNOOZE,
+                "snooze_days": settings.snooze_days,
                 "channel": payload.channel,
                 "rid": recommendation_id,
                 "uid": customer.user_id,
@@ -523,9 +622,7 @@ async def respond_to_recommendation(
                 log.warning("kafka_publish_failed", error=str(exc))
 
     elif payload.action is RespondAction.SNOOZE:
-        snooze_until = state.snooze_scheduler.schedule(
-            str(recommendation_id), days=settings.snooze_days,
-        )
+        snooze_until = row.snoozed_until
 
     return RespondResponse(
         recommendation_id=recommendation_id,

@@ -132,7 +132,8 @@ async def primed(postgres_container, redis_container):
                 expires_at TIMESTAMPTZ NOT NULL,
                 responded_at TIMESTAMPTZ,
                 channel delivery_channel,
-                model_version VARCHAR(64)
+                model_version VARCHAR(64),
+                snoozed_until TIMESTAMPTZ
             )
         """))
         await conn.execute(text("""
@@ -405,8 +406,9 @@ async def test_concurrent_accepts_exactly_one_wins(primed):
 
 
 async def test_snoozed_offer_can_be_accepted_once(primed):
-    """SNOOZE не терминален (реактивация живёт в памяти процесса), но
-    принять оффер всё равно можно ровно один раз."""
+    """SNOOZE не терминален (оффер можно принять и до повторного показа),
+    но принять его можно ровно один раз. Повторный показ — на настоящих
+    миграциях: test_offer_lifecycle.py."""
     rec_id = await _fresh_rec_id(primed)
     assert (await _respond(primed, rec_id, "SNOOZE")).status_code == 200
 

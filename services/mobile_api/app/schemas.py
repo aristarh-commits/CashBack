@@ -24,6 +24,9 @@ class MobileRecommendation(BaseModel):
     deeplink: str
     campaign_id: uuid.UUID | None = None
     campaign_name: str | None = None
+    # B52: отложенный клиентом оффер, срок SNOOZE которого прошёл, —
+    # «напоминание» (та же строка recommendations, что и при первом показе).
+    resurfaced: bool = False
 
 
 class MobileRecommendationsResponse(BaseModel):

@@ -1,0 +1,339 @@
+"""Integration: жизненный цикл оффера — SNOOZE и EXPIRED (B52).
+
+Postgres накатывается НАСТОЯЩИМИ миграциями db_migrations до head (011 —
+``snoozed_until``; повторный показ проверяет право на кампанию той же
+``eligible_campaigns``, что и выдача). recommendation_api подменён
+httpx.MockTransport, Redis — настоящий (активация принятого оффера).
+
+* «отложить» пишет срок в строку; после него GET показывает оффер снова —
+  один раз (и при параллельных запросах), с ``resurfaced``;
+* не показывается: срок не прошёл, кампания больше не положена, MCC уже
+  есть в свежей выдаче (тогда — позже), нет свободных мест в top_k;
+* sweep переводит открытые офферы с истёкшим сроком в EXPIRED, не трогая
+  остальные; отклик на них — 410.
+
+``MOBILE_IT_POSTGRES_DSN`` — сервер с правом CREATEDB (иначе testcontainers);
+миграциям нужны alembic и psycopg2 (db_migrations/env.py).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import subprocess
+import sys
+import uuid
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from tests.conftest import bearer, make_token
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+
+REPO = Path(__file__).resolve().parents[4]
+MIGRATIONS = REPO / "db_migrations"
+
+
+def _plain(dsn: str) -> str:
+    return re.sub(r"^postgres(?:ql)?\+\w+://", "postgresql://", dsn)
+
+
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def pg_server():
+    dsn = os.getenv("MOBILE_IT_POSTGRES_DSN")
+    if dsn:
+        yield _plain(dsn)
+        return
+    pytest.importorskip("testcontainers")
+    from testcontainers.postgres import PostgresContainer
+
+    with PostgresContainer("postgres:16-alpine") as pg:
+        yield _plain(pg.get_connection_url())
+
+
+@pytest.fixture(scope="module")
+def pg_dsn(pg_server):
+    """Свежая БД на alembic head (plain DSN)."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    pytest.importorskip("alembic")
+    name = f"mobile_it_{uuid.uuid4().hex[:12]}"
+    admin = psycopg2.connect(pg_server)
+    admin.autocommit = True
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f'CREATE DATABASE "{name}"')
+        dsn = urlunsplit(urlsplit(pg_server)._replace(path=f"/{name}"))
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
+        proc = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            cwd=MIGRATIONS, env={**env, "POSTGRES_DSN": dsn},
+            capture_output=True, text=True, timeout=300,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        yield dsn
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        admin.close()
+
+
+@pytest.fixture(scope="module")
+def redis_url():
+    pytest.importorskip("testcontainers")
+    from testcontainers.redis import RedisContainer
+
+    with RedisContainer("redis:7.2-alpine") as r:
+        yield (f"redis://{r.get_container_host_ip()}"
+               f":{r.get_exposed_port(6379)}/0")
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def stack(pg_dsn, redis_url):
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    os.environ["POSTGRES_DSN"] = pg_dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
+    os.environ["REDIS_URL"] = redis_url
+    os.environ["RECOMMENDATION_API_URL"] = "http://recommendation-api:8001"
+    os.environ["KAFKA_BOOTSTRAP_SERVERS"] = "127.0.0.1:1"
+
+    from app.clients.recommendation_client import CircuitBreaker, RecommendationClient
+    from app.config import get_settings
+    from app.main import create_app
+
+    get_settings.cache_clear()
+    # Свежая выдача апстрима: user_id → список элементов (по умолчанию пусто).
+    fresh: dict[str, list[dict]] = {}
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        uid = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={
+            "user_id": uid, "recommendations": fresh.get(uid, []),
+            "model_version": "42",
+        })
+
+    app = create_app()
+    engine = create_async_engine(os.environ["POSTGRES_DSN"])
+    async with app.router.lifespan_context(app):
+        app.state.offer_sweeper.shutdown()      # sweep — явно, в тестах
+        mock_http = httpx.AsyncClient(transport=httpx.MockTransport(upstream),
+                                      base_url="http://up")
+        app.state.recommendation_client = RecommendationClient(
+            "http://up", mock_http, breaker=CircuitBreaker(), max_attempts=1,
+            auth_header_provider=app.state.recommendation_client._auth,
+        )
+        app.state.kafka_producer = None
+        yield {"app": app, "db": engine, "fresh": fresh}
+        await mock_http.aclose()
+    await engine.dispose()
+    get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+async def _sql(stack, sql: str, params: dict | None = None):
+    from sqlalchemy import text
+
+    async with stack["db"].begin() as conn:
+        result = await conn.execute(text(sql), params or {})
+        return result.fetchall() if result.returns_rows else None
+
+
+async def _user(stack) -> uuid.UUID:
+    uid = uuid.uuid4()
+    await _sql(stack, "INSERT INTO users (user_id, external_id, segment_id) "
+                      "VALUES (:u, :e, 3)", {"u": uid, "e": f"t_{uid}"})
+    await _sql(stack, "INSERT INTO user_consents (consent_id, user_id, consent_type, "
+                      "status, document_version, created_at) VALUES (:c, :u, "
+                      "'personalised_cashback', 'GRANTED', 'v1', now() - interval '10 days')",
+               {"c": uuid.uuid4(), "u": uid})
+    return uid
+
+
+async def _campaign(stack, mcc: str, *, rate: str = "7.00", status: str = "ACTIVE") -> str:
+    cid = uuid.uuid4()
+    await _sql(stack, """
+        INSERT INTO cashback_campaigns (campaign_id, name, cashback_rate, budget_total,
+                                        status, start_date, end_date, allowed_channels)
+        VALUES (:c, :n, CAST(:r AS numeric), 100000, 'ACTIVE', now() - interval '1 day',
+                now() + interval '30 days', ARRAY['PUSH', 'IN_APP'])
+    """, {"c": cid, "n": f"Promo {mcc}", "r": rate})
+    await _sql(stack, "INSERT INTO campaign_categories (campaign_id, mcc_code) "
+                      "VALUES (:c, :m)", {"c": cid, "m": mcc})
+    if status != "ACTIVE":
+        await _sql(stack, "UPDATE cashback_campaigns SET status = CAST(:s AS campaign_status) "
+                          "WHERE campaign_id = :c", {"c": cid, "s": status})
+    return str(cid)
+
+
+async def _offer(stack, uid, cid: str, mcc: str, *, status: str = "SNOOZE",
+                 snoozed: timedelta | None = timedelta(minutes=-1),
+                 expires: timedelta = timedelta(days=2)) -> str:
+    """Строка recommendations; ``snoozed`` — срок SNOOZE относительно now()."""
+    rid = uuid.uuid4()
+    await _sql(stack, """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, generated_at, response_status,
+                                     responded_at, expires_at, snoozed_until)
+        VALUES (:r, :u, :c, :m, 0.5, now() - interval '4 days',
+                CAST(:s AS recommendation_response_status), now() - interval '3 days',
+                now() + CAST(:exp AS interval),
+                now() + CAST(:snz AS interval))
+    """, {"r": rid, "u": uid, "c": uuid.UUID(cid), "m": mcc, "s": status,
+          "exp": expires, "snz": snoozed})
+    return str(rid)
+
+
+async def _row(stack, rid: str):
+    (row,) = await _sql(stack, "SELECT response_status::text AS status, snoozed_until "
+                               "FROM recommendations WHERE recommendation_id = :r",
+                        {"r": uuid.UUID(rid)})
+    return row
+
+
+def _client(stack, uid) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=stack["app"]),
+                             base_url="http://test",
+                             headers=bearer(make_token(sub=str(uid))))
+
+
+async def _get(stack, uid, top_k: int = 5) -> list[dict]:
+    async with _client(stack, uid) as ac:
+        resp = await ac.get(f"/v1/mobile/recommendations/{uid}?top_k={top_k}")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["recommendations"]
+
+
+async def _respond(stack, uid, rid: str, action: str) -> httpx.Response:
+    async with _client(stack, uid) as ac:
+        return await ac.post(f"/v1/mobile/recommendations/{rid}/respond",
+                             json={"action": action})
+
+
+# ---------------------------------------------------------------------------
+async def test_snoozed_offer_resurfaces_once_after_its_term(stack):
+    uid = await _user(stack)
+    cid = await _campaign(stack, "5812", rate="7.00")
+    rid = await _offer(stack, uid, cid, "5812")
+
+    (item,) = await _get(stack, uid)
+    assert item["recommendation_id"] == rid
+    assert item["resurfaced"] is True
+    assert item["cashback_rate"] == "7%"
+    assert item["campaign_id"] == cid
+    assert item["category_name"] == "Рестораны"
+    row = await _row(stack, rid)
+    assert (row.status, row.snoozed_until) == ("SNOOZE", None)   # отклик учтён
+
+    assert await _get(stack, uid) == []                           # второй раз — нет
+
+    accept = await _respond(stack, uid, rid, "ACCEPTED")
+    assert accept.status_code == 200, accept.text
+    assert (await _row(stack, rid)).status == "ACCEPTED"
+
+
+async def test_snooze_writes_the_term_and_offer_comes_back_after_it(stack):
+    uid = await _user(stack)
+    cid = await _campaign(stack, "5411")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5411", "score": 0.8, "campaign_id": cid}]
+    (shown,) = await _get(stack, uid)
+    assert shown["resurfaced"] is False
+
+    snooze = await _respond(stack, uid, shown["recommendation_id"], "SNOOZE")
+    assert snooze.status_code == 200, snooze.text
+    row = await _row(stack, shown["recommendation_id"])
+    assert row.status == "SNOOZE"
+    due = datetime.fromisoformat(snooze.json()["snooze_until"])
+    assert due == row.snoozed_until
+    assert timedelta(days=3) - timedelta(minutes=1) < due - datetime.now(UTC) <= timedelta(days=3)
+
+    stack["fresh"][str(uid)] = []
+    assert await _get(stack, uid) == []                           # срок не прошёл
+    # «Прошло три дня» — без задач в памяти процесса: только строка в БД.
+    await _sql(stack, "UPDATE recommendations SET snoozed_until = now() - interval '1 second' "
+                      "WHERE recommendation_id = :r",
+               {"r": uuid.UUID(shown["recommendation_id"])})
+    (back,) = await _get(stack, uid)
+    assert (back["recommendation_id"], back["resurfaced"]) == (shown["recommendation_id"], True)
+
+
+async def test_not_resurfaced_when_not_due_ineligible_or_mcc_is_taken(stack):
+    uid = await _user(stack)
+    later = await _offer(stack, uid, await _campaign(stack, "5541"), "5541",
+                         snoozed=timedelta(hours=1))
+    paused = await _offer(stack, uid, await _campaign(stack, "5912", status="PAUSED"), "5912")
+    grocery = await _campaign(stack, "5411")
+    taken = await _offer(stack, uid, grocery, "5411")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5411", "score": 0.9, "campaign_id": grocery}]
+
+    items = await _get(stack, uid)
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5411", False)]
+    for rid in (later, paused, taken):
+        assert (await _row(stack, rid)).snoozed_until is not None   # ждут своего
+
+    # MCC больше нет в свежей выдаче — отложенный оффер показывается.
+    stack["fresh"][str(uid)] = []
+    assert [i["recommendation_id"] for i in await _get(stack, uid)] == [taken]
+
+
+async def test_resurfaced_offers_take_only_free_slots_one_per_mcc(stack):
+    uid = await _user(stack)
+    first = await _offer(stack, uid, await _campaign(stack, "5814"), "5814",
+                         snoozed=timedelta(hours=-3))
+    dup_cid = await _campaign(stack, "5814")
+    dup = await _offer(stack, uid, dup_cid, "5814", snoozed=timedelta(hours=-2))
+    second = await _offer(stack, uid, await _campaign(stack, "5651"), "5651",
+                          snoozed=timedelta(hours=-1))
+    fresh_cid = await _campaign(stack, "5732")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5732", "score": 0.9, "campaign_id": fresh_cid}]
+
+    items = await _get(stack, uid, top_k=2)
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5732", False),
+                                                                 ("5814", True)]
+    assert items[1]["recommendation_id"] == first          # самый давний срок
+    items = await _get(stack, uid, top_k=2)
+    assert [i["recommendation_id"] for i in items if i["resurfaced"]] == [dup]
+    items = await _get(stack, uid, top_k=2)
+    assert [i["recommendation_id"] for i in items if i["resurfaced"]] == [second]
+
+
+async def test_parallel_requests_show_a_resurfaced_offer_once(stack):
+    uid = await _user(stack)
+    rid = await _offer(stack, uid, await _campaign(stack, "5311"), "5311")
+
+    responses = await asyncio.gather(*[_get(stack, uid) for _ in range(6)])
+    shown = Counter(i["recommendation_id"] for items in responses for i in items)
+    assert shown == Counter({rid: 1})
+
+
+async def test_sweep_expires_only_open_offers_past_their_term(stack):
+    from app.scheduling import expire_offers
+
+    uid = await _user(stack)
+    cid = await _campaign(stack, "4121")
+    past = timedelta(minutes=-5)
+    pending_old = await _offer(stack, uid, cid, "4121", status="PENDING", snoozed=None,
+                               expires=past)
+    snoozed_old = await _offer(stack, uid, cid, "4121", expires=past,
+                               snoozed=timedelta(days=-1))
+    pending_live = await _offer(stack, uid, cid, "4121", status="PENDING", snoozed=None)
+    accepted_old = await _offer(stack, uid, cid, "4121", status="ACCEPTED", snoozed=None,
+                                expires=past)
+
+    assert await expire_offers(stack["db"], batch=1) >= 2        # батчами до пустого
+    assert (await _row(stack, pending_old)).status == "EXPIRED"
+    row = await _row(stack, snoozed_old)
+    assert (row.status, row.snoozed_until) == ("EXPIRED", None)
+    assert (await _row(stack, pending_live)).status == "PENDING"
+    assert (await _row(stack, accepted_old)).status == "ACCEPTED"
+
+    late = await _respond(stack, uid, pending_old, "ACCEPTED")
+    assert late.status_code == 410, late.text
+    assert await expire_offers(stack["db"]) == 0                 # идемпотентно

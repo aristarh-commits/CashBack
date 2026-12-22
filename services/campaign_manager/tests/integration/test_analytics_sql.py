@@ -369,3 +369,20 @@ async def test_segment_matrix_counts_converted_offers(stack):
     assert r.status_code == 200, r.text
     assert [(c["segment_id"], c["mcc_code"], c["impressions"], c["accepted"],
              c["ctr"], c["converted"]) for c in r.json()] == [(5, "5411", 4, 2, 0.5, 1)]
+
+
+# ── B52: онлайн-CTR модели — EXPIRED не отклик ───────────────────────────────
+async def test_online_ctr_does_not_count_expired_as_responded(stack):
+    from app import scheduling
+
+    e = stack.engine
+    cid = await _campaign(e)
+    uid = await _user(e)
+    version = f"it-{uuid.uuid4().hex[:8]}"
+    for status in ("ACCEPTED", "DECLINED", "EXPIRED", "EXPIRED", "PENDING"):
+        rid = await _rec(e, uid, cid, status=status)
+        await _sql(e, "UPDATE recommendations SET model_version = :v "
+                      "WHERE recommendation_id = :rid", v=version, rid=rid)
+    await scheduling.export_online_ctr(e)
+    # Отреагировали двое из пяти (ACCEPTED, DECLINED): 1/2, а не 1/4.
+    assert scheduling.ML_ONLINE_CTR.labels(model_version=version)._value.get() == 0.5

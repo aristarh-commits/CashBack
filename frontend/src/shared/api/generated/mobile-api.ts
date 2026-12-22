@@ -242,6 +242,11 @@ export interface components {
             mcc_code: string;
             /** Recommendation Id */
             recommendation_id?: string | null;
+            /**
+             * Resurfaced
+             * @default false
+             */
+            resurfaced: boolean;
             /** Terms Summary */
             terms_summary: string;
         };

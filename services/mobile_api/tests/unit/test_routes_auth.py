@@ -139,6 +139,31 @@ async def test_own_recommendations_are_fetched_and_stored_for_self(mobile):
     assert insert["uid"] == me
 
 
+async def test_resurfaced_offer_fills_free_slots_for_self(mobile):
+    """B52: отложенный оффер, срок SNOOZE которого прошёл, — в свободные места
+    выдачи (top_k минус свежие), не на MCC свежей выдачи, только свой."""
+    from datetime import UTC, datetime, timedelta
+
+    me = uuid.uuid4()
+    rid = uuid.uuid4()
+    expires = datetime.now(UTC) + timedelta(days=1)
+    mobile.db.resurfaced = [SimpleNamespace(
+        recommendation_id=rid, campaign_id="22222222-3333-4444-5555-666666666666",
+        mcc_code="5812", expires_at=expires)]
+
+    resp = await mobile.client.get(f"/v1/mobile/recommendations/{me}?top_k=3",
+                                   headers=bearer(make_token(sub=str(me))))
+
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["recommendations"]
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5411", False),
+                                                                 ("5812", True)]
+    assert items[1]["recommendation_id"] == str(rid)
+    assert items[1]["deeplink"] == f"cashback://offer/{rid}"
+    [claim] = mobile.db.params_of("WITH due AS")
+    assert claim == {"uid": me, "taken": ["5411"], "limit": 2}
+
+
 async def test_malformed_user_id_with_valid_token_is_422(mobile):
     resp = await mobile.client.get("/v1/mobile/cashback/balance/not-a-uuid",
                                    headers=bearer(make_token(sub=str(uuid.uuid4()))))

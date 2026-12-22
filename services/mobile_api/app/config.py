@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     # ---- Behaviour --------------------------------------------------
     accepted_offer_key_fmt: str = "accepted_offers:{user_id}:{mcc_code}"
     snooze_days: int = 3
+    # B52: период sweep'а истёкших офферов (PENDING/SNOOZE → EXPIRED).
+    offer_expiry_sweep_seconds: int = 300
     cdn_base_url: str = "https://cdn.cashback.example.com/icons"
     deeplink_template: str = "cashback://offer/{recommendation_id}"
     default_top_k: int = 5

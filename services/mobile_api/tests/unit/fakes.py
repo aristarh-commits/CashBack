@@ -19,8 +19,9 @@ CAMPAIGN_ID = "11111111-2222-3333-4444-555555555555"
 
 
 class _Result:
-    def __init__(self, sql: str) -> None:
+    def __init__(self, sql: str, engine: FakeEngine | None = None) -> None:
         self._sql = sql
+        self._engine = engine
 
     def one(self) -> Any:  # баланс
         return SimpleNamespace(pending_amount=Decimal("12.50"), paid_amount=Decimal("7.00"))
@@ -34,6 +35,11 @@ class _Result:
     def all(self) -> list[Any]:  # история, контекст кампаний
         return []
 
+    def fetchall(self) -> list[Any]:  # отложенные офферы к повторному показу
+        if self._engine is not None and "SET snoozed_until = NULL" in self._sql:
+            return list(self._engine.resurfaced)
+        return []
+
 
 class _Conn:
     def __init__(self, engine: FakeEngine) -> None:
@@ -42,7 +48,7 @@ class _Conn:
     async def execute(self, clause: Any, params: dict[str, Any] | None = None) -> _Result:
         sql = " ".join(str(clause).split())
         self._engine.calls.append((sql, dict(params or {})))
-        return _Result(sql)
+        return _Result(sql, self._engine)
 
 
 class _Ctx:
@@ -61,6 +67,8 @@ class FakeEngine:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # Строки, которые вернёт выборка отложенных офферов (B52).
+        self.resurfaced: list[Any] = []
 
     def connect(self) -> _Ctx:
         return _Ctx(self)
@@ -126,7 +134,6 @@ def build_app() -> MobileApp:
     st.redis = _RecordingRedis(redis_calls)
     st.recommendation_client = upstream
     st.kafka_producer = None
-    st.snooze_scheduler = SimpleNamespace(schedule=lambda *a, **k: None)
     return MobileApp(app=app, db=db, upstream=upstream, redis_calls=redis_calls)
 
 

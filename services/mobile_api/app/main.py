@@ -21,7 +21,7 @@ from app.clients.recommendation_client import (
     RecommendationClient,
 )
 from app.config import Settings, get_settings
-from app.scheduling import SnoozeScheduler
+from app.scheduling import OfferExpirySweeper
 
 log = structlog.get_logger("app.main")
 
@@ -88,8 +88,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.warning("kafka_producer_init_failed", error=str(exc))
         kafka_producer = None
 
-    snooze = SnoozeScheduler(db_engine)
-    snooze.start()
+    sweeper = OfferExpirySweeper(
+        db_engine, interval_seconds=settings.offer_expiry_sweep_seconds)
+    sweeper.start()
 
     app.state.settings = settings
     app.state.db_engine = db_engine
@@ -97,7 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.http_client = http_client
     app.state.recommendation_client = rec_client
     app.state.kafka_producer = kafka_producer
-    app.state.snooze_scheduler = snooze
+    app.state.offer_sweeper = sweeper
 
     log.info("startup_complete")
     try:
@@ -105,7 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         log.info("shutting_down")
         try:
-            snooze.shutdown()
+            sweeper.shutdown()
         except Exception:
             pass
         if kafka_producer is not None:

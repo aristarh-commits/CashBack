@@ -205,6 +205,11 @@
             ],
             "title": "Recommendation Id"
           },
+          "resurfaced": {
+            "default": false,
+            "title": "Resurfaced",
+            "type": "boolean"
+          },
           "terms_summary": {
             "maxLength": 140,
             "title": "Terms Summary",
