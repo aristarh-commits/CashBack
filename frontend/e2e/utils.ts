@@ -79,10 +79,9 @@ export function unexpectedErrors(sink: string[]): string[] {
   return sink.filter(e => !/Failed to load resource/.test(e));
 }
 
-// ── Стаб-бэкенд (python3, порты 8001/8002) ──────────────────────────────────
-// Порты переопределяемы для локального прогона рядом с живым стеком:
-// STUB_CAMPAIGN_PORT/STUB_RECOMMENDATION_PORT + CAMPAIGN_API_TARGET/
-// RECOMMENDATION_API_TARGET для vite-прокси.
+// ── Стаб campaign_manager (python3, порт 8002) ──────────────────────────────
+// Порт переопределяем для локального прогона рядом с живым стеком:
+// STUB_CAMPAIGN_PORT + CAMPAIGN_API_TARGET для vite-прокси.
 const STUB_PATH = path.join(HERE, 'stub_backend.py');
 export const CAMPAIGN_STUB = `http://localhost:${process.env.STUB_CAMPAIGN_PORT ?? '8002'}`;
 

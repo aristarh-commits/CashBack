@@ -63,7 +63,6 @@ System_Ext(core, "Core banking")
 System_Ext(notify, "FCM / SMTP / SMS")
 
 Rel(user, frontend, "HTTPS")
-Rel(frontend, reco_api,     "GET /recommendations/{user_id}", "/api/recommendations")
 Rel(frontend, campaign_api, "CRUD + аналитика",                "/api/campaigns")
 Rel(frontend, mobile_api,   "Mobile shape + history / balance","/api/mobile")
 

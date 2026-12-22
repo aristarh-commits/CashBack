@@ -5,7 +5,6 @@
  * Decimal-строками; UI — 5 именованными сегментами и числами. Все
  * преобразования собраны здесь, чтобы страницы не знали о wire-формате.
  */
-/* eslint-disable */
 import type {
   Campaign,
   CampaignCreatePayload,
@@ -149,6 +148,20 @@ export interface UiCampaign {
   };
 }
 
+/** Форма мастера: у новой кампании ещё нет id, расхода и статистики. */
+export type CampaignForm =
+  Omit<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>
+  & Partial<Pick<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>>;
+
+/** Лимиты ML по корзинам сегментов ({premium: {...}, ...}). */
+export type UiMlLimits = Record<string, {
+  minCashback: number;
+  maxCashback: number;
+  dailyBudget: number;
+  autoApprove: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+}>;
+
 export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCampaign {
   return {
     id: c.campaign_id,
@@ -197,7 +210,7 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
 }
 
 /** Форма мастера кампаний (Campaigns.tsx wizard) → payload API. */
-export function campaignToPayload(form: any): CampaignCreatePayload {
+export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
   const minTxRaw: Record<string, number> = form.minTxAmounts || {};
   const minTxValues = Object.values(minTxRaw).map(Number).filter(Number.isFinite);
   const minTx = minTxValues.length ? Math.min(...minTxValues) : (form.minTxAmount ?? null);
@@ -310,7 +323,7 @@ export function trendFromApi(resp: import('./types').DailyTrendResponse):
         date: label, premium: 0, mass: 0, young: 0, senior: 0, business: 0,
       });
     }
-    (byDate.get(p.date) as any)[p.segment_bucket] = p.accepted;
+    byDate.get(p.date)![p.segment_bucket] = p.accepted;
   }
   return [...byDate.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -455,7 +468,7 @@ export function explanationFromApi(resp: RecommendationResponse): UiExplanation 
   if (items.length === 0) return null;
   const top = items[0];
 
-  const values = (top as any).feature_values || {};
+  const values = top.feature_values || {};
   // Фаза 25: интерпретации признаков с сервера (magnitude+direction), иначе
   // общий текст по знаку вклада.
   const interp = resp.feature_interpretations || {};

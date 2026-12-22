@@ -1,30 +1,28 @@
-// @ts-nocheck
-/* eslint-disable */
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import * as Recharts from "recharts";
-import {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-} from "@/data/mockData";
-import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
-  Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
-  STATUS_CONFIG,
-} from "../UI";
-import { useLiveExplanation, useMlCustomers } from "@/shared/api/live";
+import { useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { Button, Card, LiveStatus } from "../UI";
+import type { UiExplanation } from "@/shared/api/adapters";
+import { panelState, useLiveExplanation, useMlCustomers } from "@/shared/api/live";
 import { httpStatus } from "@/shared/api/client";
 
-const AppData = {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-};
+interface Customer {
+  id: string;
+  name: string;
+  segment: string;
+  age: number | string;
+  city: string;
+  ltv: string;
+  tenure: string;
+  avatar: string;
+  /** Live-ростер и ручной запрос; у демо-клиента — в RECOMMENDATIONS. */
+  prediction?: number;
+}
 
-
+type ShapFactor = UiExplanation["shap"][number];
+type SortBy = "impact" | "direction";
 
 // ── Sample customers + their model output ────────────────────────────────────
-const CUSTOMERS = [
+const CUSTOMERS: Customer[] = [
   {
     id: "c-001",
     name: "Иван Кузнецов",
@@ -79,7 +77,7 @@ const CUSTOMERS = [
 
 // ── Recommendations + SHAP values per customer ───────────────────────────────
 // Each SHAP feature: name, value, shapValue (positive = pushes toward acceptance)
-const RECOMMENDATIONS = {
+const RECOMMENDATIONS: Record<string, UiExplanation> = {
   "c-001": {
     title: "Кэшбэк 7% на Аптеки",
     rationale: "Высокая регулярность покупок в категории + растущая частота за последний квартал",
@@ -182,19 +180,25 @@ const RECOMMENDATIONS = {
 
 // ── Main page ────────────────────────────────────────────────────────────────
 
-function Explanations({ campaignsOnline }) {
-  const [selectedId, setSelectedId] = useState("c-001");
-  const [sortBy, setSortBy] = useState("impact"); // impact | direction
+function Explanations({ campaignsOnline }: { campaignsOnline: boolean }) {
+  // null — клиента ещё не выбирали: показываем первого из списка.
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<SortBy>("impact");
   const [userIdInput, setUserIdInput] = useState("");
-  const [queriedId, setQueriedId] = useState(null);
+  // Последний ручной запрос по UUID — его клиент остаётся в списке сверху.
+  const [lookupId, setLookupId] = useState<string | null>(null);
 
-  // Фаза 25: ростер клиентов из /ml/customers (кампании онлайн).
-  const customersQ = useMlCustomers(!!campaignsOnline);
-  const liveCustomers = customersQ.data;
+  // Фаза 25: ростер клиентов из /ml/customers (кампании онлайн). В live —
+  // только он (B50): пустой или не загрузившийся — не повод показать демо.
+  const customersQ = useMlCustomers(campaignsOnline);
+  const roster: Customer[] = campaignsOnline ? (customersQ.data ?? []) : CUSTOMERS;
+  const rosterState = campaignsOnline ? panelState(customersQ) : "ready";
+  const selectedId = chosenId ?? roster[0]?.id ?? null;
+  const queriedId = campaignsOnline ? selectedId : null;
 
   // SHAP — через campaign_manager /ml/explain (B27): 404 — клиента нет в
   // feature store, прочие ошибки — recommendation_api недоступен (502).
-  const liveQ = useLiveExplanation(queriedId, !!campaignsOnline);
+  const liveQ = useLiveExplanation(queriedId, campaignsOnline);
   const liveExplanation = liveQ.data?.explanation ?? null;
   const liveError = liveQ.isError
     ? (httpStatus(liveQ.error) === 404
@@ -202,42 +206,24 @@ function Explanations({ campaignsOnline }) {
         : "ML API недоступен — объяснение не получено")
     : null;
 
-  // Ручной lookup по UUID → синтетический клиент, если его нет в ростере/моке.
-  const inRoster = (id) => !!(liveCustomers && liveCustomers.some(c => c.id === id));
-  const manualLive = (liveExplanation && queriedId
-      && !inRoster(queriedId) && !CUSTOMERS.some(c => c.id === queriedId))
-    ? {
-        id: queriedId, name: `Клиент ${String(liveQ.data.userId).slice(0, 8)}…`,
-        segment: "Live API", age: "—", city: "из feature store",
-        ltv: "—", tenure: "—", avatar: "API", prediction: liveExplanation.prediction,
-      }
-    : null;
+  // Ручной запрос по UUID → синтетический клиент, если его нет в ростере.
+  const lookupQ = useLiveExplanation(lookupId, campaignsOnline);
+  const found = lookupQ.data?.explanation;
+  const manualLive: Customer | null =
+    lookupId && found && !roster.some(c => c.id === lookupId)
+      ? {
+          id: lookupId, name: `Клиент ${lookupId.slice(0, 8)}…`,
+          segment: "Live API", age: "—", city: "из feature store",
+          ltv: "—", tenure: "—", avatar: "API", prediction: found.prediction,
+        }
+      : null;
+  const customers = manualLive ? [manualLive, ...roster] : roster;
+  const customer = customers.find(c => c.id === selectedId) ?? null;
 
-  // Список клиентов: live-ростер из API, иначе мок-набор; ручной lookup — сверху.
-  const baseCustomers = (liveCustomers && liveCustomers.length) ? liveCustomers : CUSTOMERS;
-  const customers = manualLive ? [manualLive, ...baseCustomers] : baseCustomers;
-
-  // При загрузке live-ростера выбираем первого и тянем его SHAP.
-  React.useEffect(() => {
-    if (liveCustomers && liveCustomers.length) {
-      setSelectedId(liveCustomers[0].id);
-      setQueriedId(liveCustomers[0].id);
-    }
-  }, [liveCustomers]);
-
-  function selectCustomer(id) {
-    setSelectedId(id);
-    // live-клиент (ростер) → запрос SHAP; мок-клиент использует RECOMMENDATIONS.
-    if (inRoster(id)) setQueriedId(id);
-  }
-
-  const customer = customers.find(c => c.id === selectedId) ?? customers[0];
-  const isLiveCustomer = inRoster(customer.id) || (manualLive && customer.id === manualLive.id);
-
-  // rec: мок-клиент → RECOMMENDATIONS; live-клиент → liveExplanation (для него).
-  const rec = isLiveCustomer
-    ? (liveExplanation && liveQ.data?.userId === customer.id ? liveExplanation : null)
-    : RECOMMENDATIONS[customer.id];
+  // live → SHAP выбранного клиента из API, демо → RECOMMENDATIONS.
+  const rec = campaignsOnline
+    ? liveExplanation
+    : (selectedId ? RECOMMENDATIONS[selectedId] ?? null : null);
 
   const sortedShap = useMemo(() => {
     const arr = [...(rec?.shap ?? [])];
@@ -248,7 +234,7 @@ function Explanations({ campaignsOnline }) {
 
   function handleLookup() {
     const id = userIdInput.trim();
-    if (id) { setQueriedId(id); setSelectedId(id); }
+    if (id) { setLookupId(id); setChosenId(id); }
   }
 
   return (
@@ -290,26 +276,29 @@ function Explanations({ campaignsOnline }) {
             )}
           </div>
         )}
-        <CustomerList customers={customers} selectedId={selectedId} onSelect={selectCustomer} recommendations={RECOMMENDATIONS} />
+        {rosterState !== "ready" && (
+          <LiveStatus state={rosterState} onRetry={() => customersQ.refetch()}
+                      emptyText="Клиентов с рекомендациями пока нет"
+                      errorText="Список клиентов не загрузился" />
+        )}
+        {customers.length > 0 && (
+          <CustomerList customers={customers} selectedId={selectedId} onSelect={setChosenId} />
+        )}
       </div>
 
       {/* Right: explanation viz */}
       <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
-        {rec ? (
+        {rec && customer ? (
           <>
             <CustomerHeader customer={customer} rec={rec} />
             <ForcePlot rec={rec} />
-            <WaterfallPlot shap={sortedShap} rec={rec} sortBy={sortBy} onSortChange={setSortBy} />
+            <WaterfallPlot shap={sortedShap} sortBy={sortBy} onSortChange={setSortBy} />
             <FeatureTable shap={sortedShap} />
             <AlternativeRecs alts={rec.altRecs} />
           </>
         ) : (
           <Card style={{ padding: 48, textAlign: "center", color: "#94a3b8" }}>
-            {isLiveCustomer && liveError
-              ? liveError
-              : isLiveCustomer && liveQ.isFetching
-                ? "Загрузка SHAP-объяснения…"
-                : "Выберите клиента"}
+            {liveError ?? (liveQ.isFetching ? "Загрузка SHAP-объяснения…" : "Выберите клиента")}
           </Card>
         )}
       </div>
@@ -318,7 +307,9 @@ function Explanations({ campaignsOnline }) {
 }
 
 // ── Customer List ─────────────────────────────────────────────────────────────
-function CustomerList({ customers, selectedId, onSelect, recommendations }) {
+function CustomerList({ customers, selectedId, onSelect }: {
+  customers: Customer[]; selectedId: string | null; onSelect: (id: string) => void;
+}) {
   return (
     <div style={{
       width: 280, flexShrink: 0,
@@ -333,7 +324,7 @@ function CustomerList({ customers, selectedId, onSelect, recommendations }) {
         {customers.map(c => {
           const isSel = c.id === selectedId;
           // live-ростер несёт prediction на самом клиенте; мок — из RECOMMENDATIONS.
-          const pred = c.prediction ?? recommendations[c.id]?.prediction ?? 0;
+          const pred = c.prediction ?? RECOMMENDATIONS[c.id]?.prediction ?? 0;
           return (
             <button key={c.id} onClick={() => onSelect(c.id)} style={{
               display: "flex", alignItems: "center", gap: 10,
@@ -365,7 +356,7 @@ function CustomerList({ customers, selectedId, onSelect, recommendations }) {
   );
 }
 
-function predColor(p) {
+function predColor(p: number) {
   if (p >= 0.7) return "oklch(0.45 0.18 160)";
   if (p >= 0.5) return "oklch(0.55 0.18 230)";
   if (p >= 0.3) return "oklch(0.55 0.18 30)";
@@ -373,7 +364,7 @@ function predColor(p) {
 }
 
 // ── Customer Header — recommendation + customer info ────────────────────────
-function CustomerHeader({ customer, rec }) {
+function CustomerHeader({ customer, rec }: { customer: Customer; rec: UiExplanation }) {
   const predPct = Math.round(rec.prediction * 100);
   const confPct = Math.round(rec.confidence * 100);
 
@@ -415,7 +406,7 @@ function CustomerHeader({ customer, rec }) {
   );
 }
 
-function Metric({ label, value, color }) {
+function Metric({ label, value, color }: { label: string; value: ReactNode; color: string }) {
   return (
     <div style={{ textAlign: "center", minWidth: 110 }}>
       <div style={{ fontSize: 24, fontWeight: 700, color, fontFamily: "'JetBrains Mono', monospace", letterSpacing: "-0.5px" }}>{value}</div>
@@ -425,7 +416,7 @@ function Metric({ label, value, color }) {
 }
 
 // ── Force Plot — horizontal stacked bar from baseValue to prediction ────────
-function ForcePlot({ rec }) {
+function ForcePlot({ rec }: { rec: UiExplanation }) {
   // Sum positive and negative SHAP contributions
   const positives = rec.shap.filter(s => s.shap > 0).sort((a,b) => b.shap - a.shap);
   const negatives = rec.shap.filter(s => s.shap < 0).sort((a,b) => a.shap - b.shap);
@@ -486,7 +477,11 @@ function ForcePlot({ rec }) {
   );
 }
 
-function ForceBar({ baseValue, prediction, positives, negatives, posColor, negColor }) {
+function ForceBar({ baseValue, prediction, positives, negatives, posColor, negColor }: {
+  baseValue: number; prediction: number;
+  positives: ShapFactor[]; negatives: ShapFactor[];
+  posColor: string; negColor: string;
+}) {
   // Scale: 0 to 1 = 100%
   // Layout each contribution as a chevron/arrow segment
   // Negatives appear left of baseValue, positives push right toward prediction.
@@ -497,8 +492,6 @@ function ForceBar({ baseValue, prediction, positives, negatives, posColor, negCo
   // Then prediction = baseValue + sum_pos + sum_neg
 
   const HEIGHT = 36;
-  const sumPos = positives.reduce((s, p) => s + p.shap, 0);
-  const sumNeg = negatives.reduce((s, n) => s + n.shap, 0);
 
   return (
     <div style={{ position: "relative", height: HEIGHT, marginTop: 16 }}>
@@ -569,8 +562,11 @@ function ForceBar({ baseValue, prediction, positives, negatives, posColor, negCo
   );
 }
 
-function ChevronSegment({ left, width, height, color, direction, label, delta }) {
-  const [hov, setHov] = React.useState(false);
+function ChevronSegment({ left, width, height, color, direction, label, delta }: {
+  left: string; width: string; height: number; color: string;
+  direction: "right" | "left"; label: string; delta: number;
+}) {
+  const [hov, setHov] = useState(false);
   const isRight = direction === "right";
   const arrowSize = 8;
   return (
@@ -624,7 +620,9 @@ function Legend() {
 }
 
 // ── Waterfall — features ranked by impact, bars with values ─────────────────
-function WaterfallPlot({ shap, rec, sortBy, onSortChange }) {
+function WaterfallPlot({ shap, sortBy, onSortChange }: {
+  shap: ShapFactor[]; sortBy: SortBy; onSortChange: (sortBy: SortBy) => void;
+}) {
   const maxAbs = Math.max(...shap.map(s => Math.abs(s.shap)));
   const POS = "oklch(0.55 0.18 30)";
   const NEG = "oklch(0.55 0.18 240)";
@@ -637,7 +635,7 @@ function WaterfallPlot({ shap, rec, sortBy, onSortChange }) {
           <div style={{ fontSize: 12, color: "#8896a8", marginTop: 2 }}>Признаки отсортированы по {sortBy === "impact" ? "силе" : "направлению"} влияния</div>
         </div>
         <div style={{ display: "flex", gap: 4, background: "#f8fafc", borderRadius: 8, padding: 3, border: "1px solid #e2e8f0" }}>
-          {[{ v: "impact", l: "По силе" }, { v: "direction", l: "По знаку" }].map(o => (
+          {([{ v: "impact", l: "По силе" }, { v: "direction", l: "По знаку" }] as const).map(o => (
             <button key={o.v} onClick={() => onSortChange(o.v)} style={{
               padding: "5px 12px", borderRadius: 6, fontSize: 12, fontWeight: 600,
               border: "none", cursor: "pointer", fontFamily: "inherit",
@@ -690,7 +688,7 @@ function WaterfallPlot({ shap, rec, sortBy, onSortChange }) {
 }
 
 // ── Feature Table — detailed view with descriptions ──────────────────────────
-function FeatureTable({ shap }) {
+function FeatureTable({ shap }: { shap: ShapFactor[] }) {
   const [expanded, setExpanded] = useState(true);
   return (
     <Card style={{ padding: 0, overflow: "hidden" }}>
@@ -746,7 +744,7 @@ function FeatureTable({ shap }) {
 }
 
 // ── Alternative Recommendations ─────────────────────────────────────────────
-function AlternativeRecs({ alts }) {
+function AlternativeRecs({ alts }: { alts: string[] }) {
   return (
     <Card style={{ padding: 24 }}>
       <div style={{ fontSize: 13, fontWeight: 700, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: 12 }}>

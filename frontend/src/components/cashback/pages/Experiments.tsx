@@ -1,17 +1,19 @@
-// @ts-nocheck
-/* eslint-disable */
 // A/B-эксперименты (фаза 16): список из GET /experiments, серверный
 // two-proportion z-test из /experiments/{id}/results, start/stop по FSM.
 // В демо-режиме — статичные mock-данные, чтобы страница жила без бэкенда.
-import React, { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Card, Button, Input, Modal, Toast, LiveStatus } from "../UI";
 import { Icon } from "../Icon";
 import {
   useExperiments, useExperimentResults, useExperimentOps, panelState,
 } from "@/shared/api/live";
+import type {
+  ABExperiment, ABExperimentCreatePayload, ABResults, ABStatus, ABVariant,
+} from "@/shared/api/types";
+import type { CurrentUser, ToastMessage } from "@/shared/model";
 
 // ── Демо-данные (backend офлайн) ──────────────────────────────────────────────
-const MOCK_EXPERIMENTS = [
+const MOCK_EXPERIMENTS: ABExperiment[] = [
   {
     experiment_id: "mock-1",
     name: "LightGBM vs SVD-baseline (ranking)",
@@ -38,7 +40,7 @@ const MOCK_EXPERIMENTS = [
   },
 ];
 
-const MOCK_RESULTS = {
+const MOCK_RESULTS: Record<string, ABResults> = {
   "mock-1": {
     experiment_id: "mock-1",
     target_metric: "acceptance_rate",
@@ -66,17 +68,17 @@ const SIGNIFICANCE_STYLE = {
 const SIGNIFICANT_WORSE = { label: "Статистически значимо", bg: "#fee2e2", color: "#991b1b", icon: "triangle-alert" };
 
 /** Кто значимо лучше: поле API ``winner`` (B34), для старого ответа — знак diff. */
-export function abWinner(results) {
+function abWinner(results: ABResults | null): ABResults["winner"] {
   if (!results || results.significance !== "significant") return null;
   if (results.winner !== undefined) return results.winner;
   return results.diff > 0 ? "treatment" : results.diff < 0 ? "control" : null;
 }
 
 /** Контроль эксперимента: явная роль, для старых данных — первый вариант. */
-const isControlVariant = (exp, v, i) =>
+const isControlVariant = (exp: ABExperiment, v: ABVariant, i: number) =>
   exp.variants.some(x => x.is_control) ? !!v.is_control : i === 0;
 
-function StatusPill({ status }) {
+function StatusPill({ status }: { status: ABStatus }) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.DRAFT;
   return (
     <span style={{
@@ -87,23 +89,20 @@ function StatusPill({ status }) {
 }
 
 // ── Страница ──────────────────────────────────────────────────────────────────
-function Experiments({ currentUser, isLive }) {
+function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive: boolean }) {
   const isAdmin = currentUser.role === "admin";
-  const listQ = useExperiments(!!isLive);
+  const listQ = useExperiments(isLive);
   const ops = useExperimentOps();
-  const [selectedId, setSelectedId] = useState(null);
+  // null — ничего не выбрано: показываем первый эксперимент списка.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [toast, setToast] = useState(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const experiments = isLive ? (listQ.data ?? []) : MOCK_EXPERIMENTS;
   const selected = experiments.find(e => e.experiment_id === selectedId) ?? experiments[0] ?? null;
 
-  useEffect(() => {
-    if (!selectedId && experiments.length) setSelectedId(experiments[0].experiment_id);
-  }, [experiments, selectedId]);
-
   const resultsQ = useExperimentResults(
-    selected && isLive ? selected.experiment_id : null, !!isLive,
+    selected && isLive ? selected.experiment_id : null, isLive,
   );
   const results = isLive
     ? (resultsQ.data ?? null)
@@ -112,7 +111,7 @@ function Experiments({ currentUser, isLive }) {
   const resultsState = isLive ? panelState(resultsQ, () => false) : "ready";
   const winner = abWinner(results);
 
-  async function handleStatus(action) {
+  async function handleStatus(action: "start" | "stop") {
     if (!selected) return;
     if (!isLive) {
       setToast({ msg: "В демо-режиме статусы не меняются", type: "info" });
@@ -127,7 +126,7 @@ function Experiments({ currentUser, isLive }) {
     } catch { /* тост — от интерцептора */ }
   }
 
-  async function handleCreate(payload) {
+  async function handleCreate(payload: ABExperimentCreatePayload) {
     if (!isLive) {
       setToast({ msg: "Создание доступно в live-режиме", type: "info" });
       return;
@@ -140,7 +139,7 @@ function Experiments({ currentUser, isLive }) {
     } catch { /* тост — от интерцептора */ }
   }
 
-  const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("ru") : "—";
+  const fmtDate = (iso: string | null) => iso ? new Date(iso).toLocaleDateString("ru") : "—";
 
   return (
     <div style={{ display: "flex", gap: 20, maxWidth: 1400 }}>
@@ -151,7 +150,11 @@ function Experiments({ currentUser, isLive }) {
             <span style={{ fontSize: 16 }}>+</span> Новый эксперимент
           </Button>
         )}
-        {experiments.length === 0 && (
+        {isLive && listQ.isError && (
+          <LiveStatus state="error" onRetry={() => listQ.refetch()}
+                      errorText="Список экспериментов не загрузился: сервер ответил ошибкой." />
+        )}
+        {experiments.length === 0 && !(isLive && (listQ.isError || listQ.isLoading)) && (
           <Card style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
             Экспериментов пока нет
           </Card>
@@ -333,7 +336,9 @@ function Experiments({ currentUser, isLive }) {
 }
 
 // ── Создание эксперимента (A/B, 50/50) ────────────────────────────────────────
-function CreateExperimentModal({ onSave, onClose }) {
+function CreateExperimentModal({ onSave, onClose }: {
+  onSave: (payload: ABExperimentCreatePayload) => void; onClose: () => void;
+}) {
   const [form, setForm] = useState({
     name: "",
     target_metric: "acceptance_rate",
@@ -342,7 +347,7 @@ function CreateExperimentModal({ onSave, onClose }) {
     controlStrategy: "BaselineStrategy",
     treatmentStrategy: "CandidateStrategy",
   });
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const set = (k: keyof typeof form, v: string) => setForm(f => ({ ...f, [k]: v }));
   const sameNames = form.control.trim() !== "" && form.control.trim() === form.treatment.trim();
   const valid = form.name && form.target_metric && form.control && form.treatment && !sameNames;
 

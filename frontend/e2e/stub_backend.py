@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stub FastAPI-shaped backends on :8001 (recommendation) and :8002 (campaign).
+"""Stub of the FastAPI campaign_manager on :8002 (the only API the admin UI calls).
 
 Mirrors the exact JSON wire format of the real services (Decimal → strings,
 UUID ids, ISO datetimes) so the frontend live-mode wiring can be verified
@@ -523,7 +523,7 @@ CONTROL = {"refresh_delay_ms": 0, "session_store_down": False, "sse_stats_event"
            "analytics_fail": [], "analytics_empty": []}
 TRACE = {              # наблюдаемые побочные эффекты — для E2E (/__stub/state)
     "refresh_ok": 0, "refresh_reuse": 0, "logout_tokens": [],
-    "sse_tokens": [], "sse_connects": [], "explain_calls": [], "rec_calls": 0,
+    "sse_tokens": [], "sse_connects": [], "explain_calls": [],
     # Опубликованный снапшот ML-лимитов (то, что видит R7) и число публикаций.
     "ml_limits_snapshot": ml_limits_snapshot(), "ml_limits_publishes": 0,
 }
@@ -1323,27 +1323,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"detail": "unknown stub control"})
 
 
-class RecHandler(Handler):
-    """recommendation_api: serving и explain принимают только сервисные
-    токены (iss mobile-api / campaign-manager, SERVICE_JWT_SECRET) — админский
-    access-токен здесь 401 (контракт §6). Админка сюда не ходит."""
-    service = "recommendation"
-
-    def do_GET(self):
-        p = urlparse(self.path).path
-        if p == "/health/live":
-            return self._send(200, {"status": "ok"})
-        if re.fullmatch(r"/recommendations/[^/]+(/explain)?", p):
-            TRACE["rec_calls"] += 1
-            return self._unauthorized("invalid or expired token")
-        return self._send(404, {"detail": "not found"})
-
-    def do_POST(self):
-        return self._send(404, {"detail": "not found"})
-
-    do_PUT = do_PATCH = do_DELETE = do_POST
-
-
 def serve(port, handler):
     srv = ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1351,12 +1330,10 @@ def serve(port, handler):
 
 
 if __name__ == "__main__":
-    # Порты переопределяемы (локальные прогоны рядом с живым стеком);
-    # vite-прокси берёт цели из CAMPAIGN_API_TARGET / RECOMMENDATION_API_TARGET.
+    # Порт переопределяем (локальные прогоны рядом с живым стеком);
+    # vite-прокси берёт цель из CAMPAIGN_API_TARGET.
     campaign_port = int(os.environ.get("STUB_CAMPAIGN_PORT", "8002"))
-    rec_port = int(os.environ.get("STUB_RECOMMENDATION_PORT", "8001"))
     serve(campaign_port, Handler)
-    serve(rec_port, RecHandler)
     threading.Thread(target=republish_ml_limits_forever, daemon=True).start()
-    print(f"stub backends on :{rec_port} (rec) and :{campaign_port} (campaign)", flush=True)
+    print(f"stub campaign_manager on :{campaign_port}", flush=True)
     threading.Event().wait()

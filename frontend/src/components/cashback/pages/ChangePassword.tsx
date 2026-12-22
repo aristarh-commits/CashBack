@@ -1,14 +1,13 @@
-// @ts-nocheck
-/* eslint-disable */
 // Обязательная смена пароля (этап B): bootstrap-админ со сгенерированным
 // паролем или сброшенный пароль. До смены сервер принимает токен только на
 // /auth/me и /auth/change-password, поэтому вместо приложения — эта форма.
-import React, { useState } from "react";
+import { useState } from "react";
+import type { FormEvent } from "react";
+import type { AxiosError } from "axios";
 import { authApi } from "@/features/auth/api/authApi";
 import { httpStatus } from "@/shared/api/client";
-import {
-  AuthCard, AuthError, AuthSubmit, authInputStyle, authLabelStyle, retryAfterText,
-} from "./Login";
+import { AuthCard, AuthError, AuthSubmit } from "./Login";
+import { authInputStyle, authLabelStyle, retryAfterText } from "./authForm";
 
 // Политика сервера (security.password_policy_violation): ≥ 12 символов,
 // ≤ 72 байт (предел bcrypt), не email, не текущий, не известный дефолт.
@@ -24,12 +23,12 @@ const POLICY_MESSAGES: Array<[string, string]> = [
   ["at most", `Пароль должен быть не длиннее ${MAX_BYTES} байт`],
 ];
 
-function changeErrorText(err) {
+function changeErrorText(err: unknown): string {
   const status = httpStatus(err);
   if (status === 401) return "Неверный текущий пароль";
   if (status === 429) return `Слишком много попыток. ${retryAfterText(err)}`;
   if (status === 422) {
-    const detail = err?.response?.data?.detail;
+    const detail = (err as AxiosError<{ detail?: unknown }>).response?.data?.detail;
     const hit = typeof detail === "string"
       && POLICY_MESSAGES.find(([needle]) => detail.includes(needle));
     return hit ? hit[1] : "Пароль не соответствует требованиям";
@@ -37,14 +36,16 @@ function changeErrorText(err) {
   return "Не удалось сменить пароль — сервис недоступен";
 }
 
-function ChangePassword({ email, onChanged, onLogout }) {
+function ChangePassword({ email, onChanged, onLogout }: {
+  email: string; onChanged: () => Promise<void>; onLogout: () => void;
+}) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const problems = [];
+  const problems: string[] = [];
   if (next && next.length < MIN_LENGTH) problems.push(`Не короче ${MIN_LENGTH} символов`);
   if (new TextEncoder().encode(next).length > MAX_BYTES) problems.push(`Не длиннее ${MAX_BYTES} байт`);
   if (next && email && next.trim().toLowerCase() === email.trim().toLowerCase()) {
@@ -54,8 +55,8 @@ function ChangePassword({ email, onChanged, onLogout }) {
   if (repeat && next !== repeat) problems.push("Пароли не совпадают");
   const ready = !!current && !!next && next === repeat && problems.length === 0;
 
-  async function submit(e) {
-    e?.preventDefault();
+  async function submit(e: FormEvent) {
+    e.preventDefault();
     if (!ready || busy) return;
     setBusy(true);
     setError(null);

@@ -1,28 +1,15 @@
-// @ts-nocheck
-/* eslint-disable */
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import * as Recharts from "recharts";
-import {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-} from "@/data/mockData";
-import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
-  Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
-  STATUS_CONFIG,
-} from "../UI";
+import React, { useState } from "react";
+import { PERMISSIONS, ROLE_LABELS, USERS } from "@/data/mockData";
+import { Button, Card, Input, Modal, Tabs, Toast } from "../UI";
 import { Icon } from "../Icon";
+import type {
+  CurrentUser, LiveUsersOps, PermissionsMatrix as RolePermissions, Role, ToastMessage,
+  UiUser, UserForm,
+} from "@/shared/model";
 
-const AppData = {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-};
+const ROLES = Object.keys(ROLE_LABELS) as Role[];
 
-
-
-const PERMISSION_LABELS = {
+const PERMISSION_LABELS: Record<string, string> = {
   dashboard:          "Дашборд — просмотр",
   campaigns_view:     "Кампании — просмотр",
   campaigns_create:   "Кампании — создание",
@@ -39,15 +26,16 @@ const PERMISSION_GROUPS = [
   { label: "Система", keys: ["users"] },
 ];
 
-function Users({ currentUser, liveUsers }) {
-  const { USERS: initialUsers, ROLE_LABELS, PERMISSIONS: initialPerms } = AppData;
-  const [localUsers, setLocalUsers] = useState(initialUsers);
-  const [permissions, setPermissions] = useState({ ...initialPerms });
-  const [activeTab, setActiveTab] = useState("users");
+function Users({ currentUser, liveUsers }: {
+  currentUser: CurrentUser; liveUsers: LiveUsersOps | null;
+}) {
+  const [localUsers, setLocalUsers] = useState<UiUser[]>(USERS);
+  const [permissions, setPermissions] = useState<RolePermissions>(PERMISSIONS);
+  const [activeTab, setActiveTab] = useState<"users" | "permissions">("users");
   const [showAddModal, setShowAddModal] = useState(false);
-  const [editUser, setEditUser] = useState(null);
-  const [toast, setToast] = useState(null);
-  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [editUser, setEditUser] = useState<UiUser | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<UiUser["id"] | null>(null);
 
   // live-режим (фаза 15): ростер из /auth/users, мутации через API
   const isLive = !!liveUsers?.enabled;
@@ -62,7 +50,7 @@ function Users({ currentUser, liveUsers }) {
   // проверяет то же самое; UI просто не предлагает заведомо запрещённое).
   const actorIsAdmin = currentUser.role === "admin";
 
-  async function handleRoleChange(userId, newRole) {
+  async function handleRoleChange(userId: UiUser["id"], newRole: Role) {
     if (isLive) {
       const ok = await liveUsers.changeRole(userId, newRole);
       if (!ok) return;
@@ -72,7 +60,7 @@ function Users({ currentUser, liveUsers }) {
     setToast({ msg: "Роль пользователя обновлена", type: "success" });
   }
 
-  async function handlePermToggle(role, key) {
+  async function handlePermToggle(role: Role, key: string) {
     if (!actorIsAdmin) return;
     const next = !permissionsView[role]?.[key];
     if (isLive && livePerms) {
@@ -87,15 +75,19 @@ function Users({ currentUser, liveUsers }) {
     }
   }
 
-  async function handleSaveUser(data) {
+  async function handleSaveUser(data: UserForm) {
     const isEdit = !!data.id;
     if (isLive) {
       const ok = await liveUsers.save(data, isEdit);
       if (!ok) return;
     } else if (isEdit) {
-      setLocalUsers(us => us.map(u => u.id === data.id ? data : u));
+      setLocalUsers(us => us.map(u => u.id === data.id
+        ? { ...u, name: data.name, email: data.email, role: data.role, avatar: data.avatar ?? u.avatar } : u));
     } else {
-      setLocalUsers(us => [...us, { ...data, id: Date.now(), lastLogin: "Ещё не входил" }]);
+      setLocalUsers(us => [...us, {
+        id: Date.now(), name: data.name, email: data.email, role: data.role,
+        avatar: data.avatar ?? "", lastLogin: "Ещё не входил",
+      }]);
     }
     setToast({
       msg: isEdit ? "Данные пользователя обновлены" : "Пользователь добавлен",
@@ -105,7 +97,7 @@ function Users({ currentUser, liveUsers }) {
     setEditUser(null);
   }
 
-  async function handleDelete(id) {
+  async function handleDelete(id: UiUser["id"]) {
     if (isLive) {
       // Удаления в live нет — деактивация сохраняет аудит-след.
       const ok = await liveUsers.deactivate(id);
@@ -120,7 +112,7 @@ function Users({ currentUser, liveUsers }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 1100 }}>
-      <Tabs
+      <Tabs<"users" | "permissions">
         tabs={[
           { id: "users", label: "Пользователи" },
           { id: "permissions", label: "Матрица прав" },
@@ -186,8 +178,15 @@ function Users({ currentUser, liveUsers }) {
 }
 
 // ── Users Tab ─────────────────────────────────────────────────────────────────
-function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDelete, onAdd }) {
-  const { ROLE_LABELS } = AppData;
+function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDelete, onAdd }: {
+  users: UiUser[];
+  currentUser: CurrentUser;
+  actorIsAdmin: boolean;
+  onRoleChange: (id: UiUser["id"], role: Role) => void;
+  onEdit: (user: UiUser) => void;
+  onDelete: (id: UiUser["id"]) => void;
+  onAdd: () => void;
+}) {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
 
@@ -292,7 +291,7 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
                         {ROLE_LABELS[u.role]}
                       </span>
                     ) : (
-                      <select value={u.role} onChange={e => onRoleChange(u.id, e.target.value)} style={{
+                      <select value={u.role} onChange={e => onRoleChange(u.id, e.target.value as Role)} style={{
                         padding: "5px 10px", borderRadius: 20, fontSize: 12, fontWeight: 600,
                         background: rc.bg, color: rc.color,
                         border: "none", cursor: "pointer", fontFamily: "inherit", outline: "none",
@@ -329,9 +328,9 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
 }
 
 // ── Permissions Matrix ────────────────────────────────────────────────────────
-function PermissionsMatrix({ permissions, onToggle, editable }) {
-  const roles = ["admin", "marketer", "analyst"];
-  const { ROLE_LABELS } = AppData;
+function PermissionsMatrix({ permissions, onToggle, editable }: {
+  permissions: RolePermissions; onToggle: (role: Role, key: string) => void; editable: boolean;
+}) {
 
   const roleColors = { admin: "oklch(0.55 0.18 280)", marketer: "oklch(0.55 0.18 230)", analyst: "oklch(0.55 0.18 160)" };
 
@@ -350,7 +349,7 @@ function PermissionsMatrix({ permissions, onToggle, editable }) {
           <thead>
             <tr style={{ background: "#f8fafc", borderBottom: "2px solid #e8edf4" }}>
               <th style={{ textAlign: "left", padding: "14px 20px", fontSize: 12, fontWeight: 700, color: "#374151", width: "40%" }}>Право доступа</th>
-              {roles.map(r => (
+              {ROLES.map(r => (
                 <th key={r} style={{ textAlign: "center", padding: "14px 20px", fontSize: 13, fontWeight: 700 }}>
                   <div style={{
                     display: "inline-block", padding: "4px 14px", borderRadius: 20,
@@ -374,7 +373,7 @@ function PermissionsMatrix({ permissions, onToggle, editable }) {
                     onMouseEnter={e => e.currentTarget.style.background = "#fafbfc"}
                     onMouseLeave={e => e.currentTarget.style.background = ""}>
                     <td style={{ padding: "13px 20px", fontSize: 13, color: "#374151" }}>{PERMISSION_LABELS[key]}</td>
-                    {roles.map(role => {
+                    {ROLES.map(role => {
                       const enabled = permissions[role][key];
                       const isAdmin = role === "admin";
                       const toggleable = editable && !isAdmin;
@@ -421,9 +420,15 @@ function PermissionsMatrix({ permissions, onToggle, editable }) {
 // Политика сервера (security.password_policy_violation) — и для паролей от админа.
 const MIN_PASSWORD_LENGTH = 12;
 
-function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, onSave, onClose }) {
-  const { ROLE_LABELS } = AppData;
-  const [form, setForm] = useState(user || { name: "", email: "", role: "marketer", avatar: "", password: "" });
+function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, onSave, onClose }: {
+  user: UiUser | null;
+  allowAdminRole: boolean;
+  needPassword: boolean;
+  emailLocked?: boolean;
+  onSave: (data: UserForm) => void;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState<UserForm>(user ?? { name: "", email: "", role: "marketer", avatar: "", password: "" });
 
   const passwordOk = !needPassword || (form.password || "").length >= MIN_PASSWORD_LENGTH;
 
@@ -443,21 +448,21 @@ function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, on
                disabled={emailLocked}
                hint={emailLocked ? "Email — это логин, он не меняется. Нужен другой — создайте нового пользователя." : undefined} />
         {needPassword && (
-          <Input label={`Временный пароль (мин. ${MIN_PASSWORD_LENGTH} символов)`} type="password" value={form.password}
+          <Input label={`Временный пароль (мин. ${MIN_PASSWORD_LENGTH} символов)`} type="password" value={form.password ?? ""}
                  onChange={v => setForm(f => ({ ...f, password: v }))} placeholder="••••••••" required
                  hint="При первом входе пользователь задаст свой." />
         )}
         <div>
           <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 8 }}>Роль <span style={{ color: "#ef4444" }}>*</span></label>
           <div style={{ display: "flex", gap: 8 }}>
-            {Object.entries(ROLE_LABELS).filter(([v]) => allowAdminRole || v !== "admin").map(([v, l]) => (
+            {ROLES.filter(v => allowAdminRole || v !== "admin").map(v => (
               <div key={v} onClick={() => setForm(f => ({ ...f, role: v }))} style={{
                 flex: 1, padding: "10px 12px", borderRadius: 10, textAlign: "center",
                 border: form.role === v ? "2px solid oklch(0.65 0.18 230)" : "1px solid #e2e8f0",
                 background: form.role === v ? "oklch(0.97 0.03 230)" : "white",
                 cursor: "pointer", fontSize: 13, fontWeight: form.role === v ? 700 : 500,
                 color: form.role === v ? "oklch(0.45 0.18 230)" : "#374151", transition: "all 0.15s",
-              }}>{l}</div>
+              }}>{ROLE_LABELS[v]}</div>
             ))}
           </div>
         </div>

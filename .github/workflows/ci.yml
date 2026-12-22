@@ -110,7 +110,7 @@ jobs:
         working-directory: frontend
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm run lint --if-present || true
+          npm run lint
           npx tsc --noEmit -p tsconfig.app.json
 
   # =====================================================================

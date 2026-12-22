@@ -1,18 +1,13 @@
-// @ts-nocheck
 // Shared UI primitives (ported from Cashback2.zip → UI.jsx).
-/* eslint-disable */
 import React from "react";
+import type { CSSProperties, ReactNode } from "react";
+import type { ToastMessage } from "@/shared/model";
+import type { PanelState } from "@/shared/api/live";
 import { Icon } from "./Icon";
+import { STATUS_CONFIG, formatTrend } from "./uiFormat";
 
 // ── Status Badge ──────────────────────────────────────────────────────────────
-export const STATUS_CONFIG = {
-  active:    { label: "Активна",        bg: "#dcfce7", color: "#16a34a", dot: "#16a34a" },
-  paused:    { label: "Приостановлена", bg: "#fef9c3", color: "#ca8a04", dot: "#ca8a04" },
-  completed: { label: "Завершена",      bg: "#f1f5f9", color: "#64748b", dot: "#94a3b8" },
-  draft:     { label: "Черновик",       bg: "#f0f7ff", color: "#3b82f6", dot: "#3b82f6" },
-};
-
-export function StatusBadge({ status }) {
+export function StatusBadge({ status }: { status: string }) {
   const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.draft;
   return (
     <span style={{
@@ -27,7 +22,14 @@ export function StatusBadge({ status }) {
 }
 
 // ── Card ──────────────────────────────────────────────────────────────────────
-export function Card({ children, style = {}, onClick, hover = false }) {
+interface CardProps {
+  children: ReactNode;
+  style?: CSSProperties;
+  onClick?: () => void;
+  hover?: boolean;
+}
+
+export function Card({ children, style = {}, onClick, hover = false }: CardProps) {
   const [hovered, setHovered] = React.useState(false);
   return (
     <div
@@ -51,23 +53,20 @@ export function Card({ children, style = {}, onClick, hover = false }) {
 }
 
 // ── Stat Card ─────────────────────────────────────────────────────────────────
-/** Подпись тренда для выбранного периода: «vs пред. 30 дн.» (B11). */
-export function trendLabel(period) {
-  const days = { "7d": 7, "30d": 30, "90d": 90 }[period];
-  return days ? `vs пред. ${days} дн.` : "vs пред. период";
-}
-
-/** Значение тренда: null — «—» (база мала), больше 999 % — «>999%» (B11). */
-export function formatTrend(trend) {
-  if (trend == null || !Number.isFinite(trend)) return "—";
-  const abs = Math.abs(trend);
-  return abs > 999 ? ">999%" : `${abs}%`;
-}
-
 // trend: число — дельта в %; null — сравнивать не с чем («—»); undefined —
 // строки тренда нет вовсе.
+interface StatCardProps {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  trend?: number | null;
+  trendCaption?: string;
+  color?: string;
+  icon?: string;
+}
+
 export function StatCard({ label, value, sub, trend, trendCaption = "vs пред. период",
-                           color = "oklch(0.65 0.18 230)", icon }) {
+                           color = "oklch(0.65 0.18 230)", icon }: StatCardProps) {
   const known = trend != null && Number.isFinite(trend);
   const up = known && trend > 0;
   return (
@@ -84,10 +83,7 @@ export function StatCard({ label, value, sub, trend, trendCaption = "vs пред
             background: color + "20",
             display: "flex", alignItems: "center", justifyContent: "center",
           }}>
-            {/* Фаза 27: icon — kebab-имя Lucide (не emoji); цвет наследует акцент. */}
-            {typeof icon === "string"
-              ? <Icon name={icon} size={20} color={color} />
-              : <span style={{ fontSize: 18 }}>{icon}</span>}
+            <Icon name={icon} size={20} color={color} />
           </div>
         )}
       </div>
@@ -109,8 +105,16 @@ export function StatCard({ label, value, sub, trend, trendCaption = "vs пред
 // ── Live-статус панели (B10 / B50) ────────────────────────────────────────────
 // Ошибка бэкенда — явная ошибка с повтором, «пусто» — «нет данных»; в
 // live-режиме панель никогда не подменяет их демо-цифрами.
+interface LiveStatusProps {
+  state: PanelState;
+  onRetry?: () => void;
+  emptyText?: string;
+  errorText?: string;
+  style?: CSSProperties;
+}
+
 export function LiveStatus({ state, onRetry, emptyText = "Нет данных за выбранный период",
-                             errorText = "Не удалось загрузить данные с сервера", style = {} }) {
+                             errorText = "Не удалось загрузить данные с сервера", style = {} }: LiveStatusProps) {
   if (state === "ready") return null;
   const base = { borderRadius: 10, padding: "14px 16px", fontSize: 13,
                  display: "flex", alignItems: "center", gap: 10, ...style };
@@ -146,8 +150,10 @@ export function LiveStatus({ state, onRetry, emptyText = "Нет данных з
 }
 
 // ── Progress Bar ──────────────────────────────────────────────────────────────
-export function ProgressBar({ value, max, color = "oklch(0.65 0.18 230)", height = 6 }) {
-  const pct = Math.min(100, Math.round((value / max) * 100));
+export function ProgressBar({ value, max, color = "oklch(0.65 0.18 230)", height = 6 }: {
+  value: number; max: number; color?: string; height?: number;
+}) {
+  const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
     <div style={{ background: "#f1f5f9", borderRadius: 99, height, overflow: "hidden" }}>
       <div style={{
@@ -160,7 +166,17 @@ export function ProgressBar({ value, max, color = "oklch(0.65 0.18 230)", height
 }
 
 // ── Table ─────────────────────────────────────────────────────────────────────
-export function Table({ columns, rows, onRowClick }) {
+export interface TableColumn<Row> {
+  key: keyof Row & string;
+  label: string;
+  align?: CSSProperties["textAlign"];
+  // Значение — ячейка row[key]; тип зависит от колонки.
+  render?: (value: Row[keyof Row], row: Row) => ReactNode;
+}
+
+export function Table<Row extends object>({ columns, rows, onRowClick }: {
+  columns: TableColumn<Row>[]; rows: Row[]; onRowClick?: (row: Row) => void;
+}) {
   return (
     <div style={{ overflowX: "auto" }}>
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
@@ -191,7 +207,7 @@ export function Table({ columns, rows, onRowClick }) {
             >
               {columns.map(col => (
                 <td key={col.key} style={{ padding: "12px 16px", textAlign: col.align || "left", color: "#374151" }}>
-                  {col.render ? col.render(row[col.key], row) : row[col.key]}
+                  {col.render ? col.render(row[col.key], row) : row[col.key] as ReactNode}
                 </td>
               ))}
             </tr>
@@ -203,7 +219,17 @@ export function Table({ columns, rows, onRowClick }) {
 }
 
 // ── Button ─────────────────────────────────────────────────────────────────────
-export function Button({ children, variant = "primary", onClick, disabled, size = "md", style: extStyle = {}, title }) {
+interface ButtonProps {
+  children: ReactNode;
+  variant?: "primary" | "secondary" | "danger" | "ghost" | "success";
+  onClick?: () => void;
+  disabled?: boolean;
+  size?: "sm" | "md" | "lg";
+  style?: CSSProperties;
+  title?: string;
+}
+
+export function Button({ children, variant = "primary", onClick, disabled, size = "md", style: extStyle = {}, title }: ButtonProps) {
   const [hov, setHov] = React.useState(false);
   const base = {
     primary:   { bg: "oklch(0.55 0.18 230)", hbg: "oklch(0.50 0.18 230)", color: "white", border: "none" },
@@ -230,7 +256,20 @@ export function Button({ children, variant = "primary", onClick, disabled, size 
 }
 
 // ── Input ─────────────────────────────────────────────────────────────────────
-export function Input({ label, value, onChange, placeholder, type = "text", required, suffix, prefix, disabled = false, hint = undefined }) {
+interface InputProps {
+  label?: string;
+  value: string | number;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  type?: string;
+  required?: boolean;
+  suffix?: string;
+  prefix?: string;
+  disabled?: boolean;
+  hint?: ReactNode;
+}
+
+export function Input({ label, value, onChange, placeholder, type = "text", required, suffix, prefix, disabled = false, hint }: InputProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       {label && <label style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>{label}{required && <span style={{ color: "#ef4444" }}> *</span>}</label>}
@@ -245,8 +284,8 @@ export function Input({ label, value, onChange, placeholder, type = "text", requ
             color: disabled ? "#64748b" : "#0d1929", background: disabled ? "#f8fafc" : "white", fontFamily: "inherit",
             outline: "none", transition: "border-color 0.15s", boxSizing: "border-box",
           }}
-          onFocus={e => (e.target as HTMLInputElement).style.borderColor = "oklch(0.65 0.18 230)"}
-          onBlur={e => (e.target as HTMLInputElement).style.borderColor = "#e2e8f0"}
+          onFocus={e => e.target.style.borderColor = "oklch(0.65 0.18 230)"}
+          onBlur={e => e.target.style.borderColor = "#e2e8f0"}
         />
         {suffix && <span style={{ position: "absolute", right: 10, fontSize: 13, color: "#94a3b8" }}>{suffix}</span>}
       </div>
@@ -256,11 +295,19 @@ export function Input({ label, value, onChange, placeholder, type = "text", requ
 }
 
 // ── Select ─────────────────────────────────────────────────────────────────────
-export function Select({ label, value, onChange, options, required }) {
+interface SelectProps<V extends string> {
+  label?: string;
+  value: V;
+  onChange: (value: V) => void;
+  options: Array<{ value: V; label: string }>;
+  required?: boolean;
+}
+
+export function Select<V extends string>({ label, value, onChange, options, required }: SelectProps<V>) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       {label && <label style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>{label}{required && <span style={{ color: "#ef4444" }}> *</span>}</label>}
-      <select value={value} onChange={e => onChange(e.target.value)} style={{
+      <select value={value} onChange={e => onChange(e.target.value as V)} style={{
         padding: "9px 12px", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13,
         color: "#0d1929", background: "white", fontFamily: "inherit", outline: "none",
         cursor: "pointer",
@@ -272,7 +319,7 @@ export function Select({ label, value, onChange, options, required }) {
 }
 
 // ── SectionHeader ─────────────────────────────────────────────────────────────
-export function SectionHeader({ title, action }) {
+export function SectionHeader({ title, action }: { title: string; action?: ReactNode }) {
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
       <h3 style={{ fontSize: 15, fontWeight: 700, color: "#0d1929", margin: 0 }}>{title}</h3>
@@ -282,7 +329,9 @@ export function SectionHeader({ title, action }) {
 }
 
 // ── Tabs ──────────────────────────────────────────────────────────────────────
-export function Tabs({ tabs, active, onChange }) {
+export function Tabs<Id extends string>({ tabs, active, onChange }: {
+  tabs: Array<{ id: Id; label: string }>; active: Id; onChange: (id: Id) => void;
+}) {
   return (
     <div style={{ display: "flex", gap: 0, borderBottom: "2px solid #f1f5f9", marginBottom: 24 }}>
       {tabs.map(tab => (
@@ -299,7 +348,9 @@ export function Tabs({ tabs, active, onChange }) {
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────────
-export function Modal({ open, onClose, title, children, width = 560 }) {
+export function Modal({ open, onClose, title, children, width = 560 }: {
+  open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number;
+}) {
   if (!open) return null;
   return (
     <div style={{
@@ -321,8 +372,17 @@ export function Modal({ open, onClose, title, children, width = 560 }) {
 }
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
-export function Toast({ message, type = "success", onClose }) {
-  React.useEffect(() => { const t = setTimeout(onClose, 3000); return () => clearTimeout(t); }, []);
+export function Toast({ message, type = "success", onClose }: {
+  message: ToastMessage["msg"]; type?: ToastMessage["type"]; onClose: () => void;
+}) {
+  // Страницы передают новую onClose на каждый рендер: в зависимостях эффекта
+  // она перезапускала бы отсчёт. Новое сообщение отсчёт начинает заново.
+  const close = React.useRef(onClose);
+  React.useEffect(() => { close.current = onClose; });
+  React.useEffect(() => {
+    const t = setTimeout(() => close.current(), 3000);
+    return () => clearTimeout(t);
+  }, [message, type]);
   const colors = { success: { bg: "#f0fdf4", border: "#86efac", color: "#16a34a" }, error: { bg: "#fef2f2", border: "#fca5a5", color: "#dc2626" }, warning: { bg: "#fffbeb", border: "#fcd34d", color: "#b45309" }, info: { bg: "#eff6ff", border: "#93c5fd", color: "#3b82f6" } };
   const c = colors[type];
   return (

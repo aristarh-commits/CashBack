@@ -112,6 +112,59 @@ test('ML-объяснения: 404 для клиента не из feature store
   await expect(page.getByText(/не найден в feature store/).first()).toBeVisible();
 });
 
+// Ответ API подменяется в браузере: стабу незачем знать про каждый отказ.
+/** Страница открывается при отвечающем 500 `path`; возвращает «починку». */
+async function openWithFailure(label: string, path: string): Promise<() => Promise<void>> {
+  const match = (u: URL) => u.pathname === `/api/campaigns${path}`;
+  await page.route(match, r => r.fulfill({
+    status: 500, contentType: 'application/json', body: '{"detail":"Internal Server Error"}',
+  }));
+  // Перезагрузка: кэш react-query прежних тестов скрыл бы ошибку.
+  await page.reload();
+  await page.locator(`aside >> text=${label}`).first().click();
+  return () => page.unroute(match);
+}
+const retryLive = () => page.getByTestId('live-error').first()
+  .getByRole('button', { name: 'Повторить' }).click();
+
+test('ML-объяснения: ростер не загрузился → ошибка, а не демо-клиенты (B50)', async () => {
+  const repair = await openWithFailure('ML-объяснения', '/ml/customers');
+  try {
+    await expect(page.getByText('Список клиентов не загрузился')).toBeVisible();
+    await expect(page.getByText('Force plot — вклад факторов')).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('u-10293').first()).toBeVisible();
+  await expect(page.getByText('Force plot — вклад факторов')).toBeVisible();
+});
+
+test('A/B: список не загрузился → ошибка, а не «экспериментов нет» (B10)', async () => {
+  const repair = await openWithFailure('Эксперименты', '/experiments');
+  try {
+    await expect(page.getByText('Список экспериментов не загрузился')).toBeVisible();
+    await expect(page.getByText(/Экспериментов пока нет/)).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
+});
+
+test('ML-лимиты: пока не загружены — формы нет, дефолты не сохранить поверх БД (B10)', async () => {
+  const repair = await openWithFailure('ML-лимиты', '/ml-limits');
+  try {
+    await expect(page.getByText(/ML-лимиты не загрузились/)).toBeVisible();
+    await expect(page.getByText('Лимиты по сегментам')).toHaveCount(0);
+    await expect(page.getByText(/ML-рекомендации (включены|отключены) глобально/)).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('Лимиты по сегментам')).toBeVisible();
+});
+
 test('A/B-эксперименты: серверный z-тест рендерится', async () => {
   await page.locator('aside >> text=Эксперименты').first().click();
   await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
@@ -611,6 +664,8 @@ test('KPI дашборда берутся из /analytics/kpis (единый и�
     .toBe(true);
   await page.locator('aside >> text=Дашборд').first().click();
   await expect(page.getByText('1.2М').first()).toBeVisible();
+  // Сводка — активные и на паузе: плитка считает те же кампании, что и суммы.
+  await expect(page.getByText(/активные и на паузе, из \d+ всего/)).toBeVisible();
 });
 
 test('аналитика: выбор сегмента сужает цифры на сервере (фаза 24)', async () => {

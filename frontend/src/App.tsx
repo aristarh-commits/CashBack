@@ -1,9 +1,12 @@
-// @ts-nocheck
-/* eslint-disable */
 import React, { useState, useEffect, useMemo } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { Toaster, toast } from "sonner";
 
+import {
+  ReferenceContext, type CampaignOps, type CurrentUser, type LiveMlLimits,
+  type LiveUsersOps, type Permissions,
+} from "./shared/model";
+import type { CampaignForm, UiCampaign } from "./shared/api/adapters";
 import { AppShell } from "./components/cashback/Layout";
 import { LiveStatus } from "./components/cashback/UI";
 import Dashboard from "./components/cashback/pages/Dashboard";
@@ -18,13 +21,13 @@ import ChangePassword from "./components/cashback/pages/ChangePassword";
 
 import {
   USERS, CAMPAIGNS as INITIAL_CAMPAIGNS, PERMISSIONS,
-  SEGMENTS as MOCK_SEGMENTS, MCC_CATEGORIES as MOCK_MCC,
+  SEGMENTS as MOCK_SEGMENTS, MCC_CATEGORIES as MOCK_MCC, type UserRecord,
 } from "./data/mockData";
 import {
   useApiHealth, useLiveCampaigns, useCampaignOps, statusToAction, useAdminUsers,
-  useMlLimits, useEventStream, useReference, useRolePermissions,
+  panelState, useMlLimits, useEventStream, useReference, useRolePermissions,
 } from "./shared/api/live";
-import { authApi, toUiRole, initialsOf } from "./features/auth/api/authApi";
+import { authApi, toUiRole, initialsOf, type AdminRole, type AdminUser } from "./features/auth/api/authApi";
 import {
   isAuthenticated, onAuthChange, onPasswordChangeRequired,
 } from "./shared/api/tokenStore";
@@ -83,12 +86,12 @@ function DataSourceBadge({ live }: { live: boolean }) {
 
 // ── Realtime indicator (фаза 19) ────────────────────────────────────────────────
 function RealtimeIndicator({ lastEventAt }: { lastEventAt: number }) {
-  const [, tick] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => tick(t => t + 1), 1000);
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
-  const secs = Math.max(0, Math.round((Date.now() - lastEventAt) / 1000));
+  const secs = Math.max(0, Math.round((now - lastEventAt) / 1000));
   return (
     <div title="Realtime-поток начислений (SSE)" style={{
       display: "flex", alignItems: "center", gap: 6,
@@ -105,12 +108,25 @@ function RealtimeIndicator({ lastEventAt }: { lastEventAt: number }) {
   );
 }
 
-// Демо-режим: тот же признак, что starts_in_future бэкенда — старт (полночь
-// UTC дня startDate) ещё не наступил.
 // Одна и та же ссылка, пока список кампаний грузится: страницы мемоизируют
 // расчёты по списку, новый [] на каждый рендер сбрасывал бы их.
-const NO_CAMPAIGNS: any[] = [];
+const NO_CAMPAIGNS: UiCampaign[] = [];
 
+const toAdminRole = (role: string) => role.toUpperCase() as AdminRole;
+
+/** Право, без которого страница недоступна (ML-лимиты — см. NAV_ITEMS). */
+const PAGE_PERMS: Record<string, string> = {
+  dashboard: "dashboard",
+  campaigns: "campaigns_view",
+  analytics: "analytics",
+  experiments: "analytics",
+  explanations: "analytics",
+  ml_limits: "users",
+  users: "users",
+};
+
+// Демо-режим: тот же признак, что starts_in_future бэкенда — старт (полночь
+// UTC дня startDate) ещё не наступил.
 function startsInFuture(c: { startDate?: string }): boolean {
   return !!c.startDate && c.startDate > new Date().toISOString().slice(0, 10);
 }
@@ -118,13 +134,13 @@ function startsInFuture(c: { startDate?: string }): boolean {
 // ── Layout ─────────────────────────────────────────────────────────────────────
 function AppContent() {
   const [page, setPage] = useState("dashboard");
-  const [demoUser, setDemoUser] = useState<any>(USERS[0]);
-  const [localCampaigns, setLocalCampaigns] = useState<any[]>(INITIAL_CAMPAIGNS);
+  const [demoUser, setDemoUser] = useState<UserRecord>(USERS[0]);
+  const [localCampaigns, setLocalCampaigns] = useState<UiCampaign[]>(INITIAL_CAMPAIGNS);
   // «Показать архив» на странице кампаний (B24): в live — include_archived=true.
   const [showArchived, setShowArchived] = useState(false);
 
   // ── Auth (фаза 15, этап B): live-режим требует JWT-сессию ─────────────────
-  const [authUser, setAuthUser] = useState<any>(null);
+  const [authUser, setAuthUser] = useState<AdminUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   // 403 «password change required» с любого эндпоинта (этап B).
   const [pwdChangeForced, setPwdChangeForced] = useState(false);
@@ -180,7 +196,7 @@ function AppContent() {
   // Запросы к API — только с полноценной сессией: токен до смены пароля
   // сервер принимает лишь на /auth/me и /auth/change-password.
   const session = health.campaigns && authed && !mustChangePassword;
-  const livePerms = authUser?.permissions ?? {};
+  const livePerms: Permissions = authUser?.permissions ?? {};
   const canManageUsers = session && !!livePerms.users;
   const liveQ = useLiveCampaigns(session, showArchived);
   const ops = useCampaignOps();
@@ -197,20 +213,23 @@ function AppContent() {
   // дашборд, аналитика и счётчик в сайдбаре их не учитывают. useMemo — та же
   // ссылка между рендерами (страницы мемоизируют расчёты по списку).
   const campaigns = useMemo(
-    () => listedCampaigns.filter((c: any) => !c.archivedAt), [listedCampaigns]);
+    () => listedCampaigns.filter(c => !c.archivedAt), [listedCampaigns]);
 
   // Справочники (фаза 21): в live — из API, иначе mock. Единый источник для
   // визарда кампаний, фильтров аналитики и карточек ML-лимитов.
   const reference = useReference(isLive);
   const segments = reference.segments ?? MOCK_SEGMENTS;
   const mccCategories = reference.mccCategories ?? MOCK_MCC;
+  const referenceData = useMemo(
+    () => ({ segments, mccCategories }), [segments, mccCategories]);
 
   // Realtime-поток начислений (фаза 19): при работающем стеке KPI обновляются
   // без перезагрузки, как только транзакция прошла через listener.
   const { lastEventAt } = useEventStream(isLive && !!livePerms.dashboard);
 
   // В live-режиме текущий пользователь — из /auth/me, роль управляет UI.
-  const currentUser = health.campaigns && authed
+  // Права — оттуда же (фаза 26), в демо — из матрицы роли.
+  const currentUser: CurrentUser = health.campaigns && authed
     ? {
         id: authUser.user_id,
         name: authUser.full_name,
@@ -220,14 +239,9 @@ function AppContent() {
         lastLogin: authUser.last_login_at
           ? new Date(authUser.last_login_at).toLocaleString("ru")
           : "—",
+        perms: authUser.permissions ?? PERMISSIONS[toUiRole(authUser.role)],
       }
-    : demoUser;
-
-  // Фаза 26: в live гейтим меню/страницы живыми правами роли из /auth/me
-  // (мутируем страничный namespace PERMISSIONS — тот же паттерн, что справочники).
-  if (health.campaigns && authed && authUser?.permissions) {
-    (PERMISSIONS as any)[currentUser.role] = authUser.permissions;
-  }
+    : { ...demoUser, perms: PERMISSIONS[demoUser.role] };
 
   // ── Мутации кампаний: live → API + refetch, demo → локальный стейт ───────────
   // saved=false — ничего не записано (ошибка уже показана интерцептором axios).
@@ -235,14 +249,14 @@ function AppContent() {
   // она осталась черновиком, и UI не должен рапортовать об успешном запуске.
   // startsInFuture — активна, но платить начнёт со start_date (B25).
   async function saveCampaign(
-    data: any, isEdit: boolean,
-  ): Promise<{ saved: boolean; activationFailed?: boolean; startsInFuture?: boolean }> {
+    data: CampaignForm, isEdit: boolean,
+  ): ReturnType<CampaignOps["save"]> {
     if (!isLive) {
       if (isEdit) {
-        setLocalCampaigns(cs => cs.map(c => (c.id === data.id ? data : c)));
+        setLocalCampaigns(cs => cs.map(c => (c.id === data.id ? { ...c, ...data } : c)));
       } else {
         setLocalCampaigns(cs => [...cs, {
-          ...data, id: Date.now(), spent: 0, ctr: 0, roi: 0, createdBy: currentUser.id,
+          ...data, id: Date.now(), spent: 0, ctr: 0, roi: 0, createdBy: demoUser.id,
         }]);
       }
       return { saved: true, startsInFuture: data.status === "active" && startsInFuture(data) };
@@ -270,8 +284,8 @@ function AppContent() {
   }
 
   async function changeStatus(
-    id: any, newStatus: string,
-  ): Promise<{ changed: boolean; startsInFuture?: boolean }> {
+    id: UiCampaign["id"], newStatus: UiCampaign["status"],
+  ): ReturnType<CampaignOps["changeStatus"]> {
     if (!isLive) {
       const c = localCampaigns.find(x => x.id === id);
       setLocalCampaigns(cs => cs.map(x => (x.id === id ? { ...x, status: newStatus } : x)));
@@ -287,7 +301,7 @@ function AppContent() {
     }
   }
 
-  async function deleteCampaign(id: any): Promise<boolean> {
+  async function deleteCampaign(id: UiCampaign["id"]): Promise<boolean> {
     if (!isLive) {
       setLocalCampaigns(cs => cs.filter(c => c.id !== id));
       return true;
@@ -301,7 +315,7 @@ function AppContent() {
     }
   }
 
-  async function archiveCampaign(id: any): Promise<boolean> {
+  async function archiveCampaign(id: UiCampaign["id"]): Promise<boolean> {
     if (!isLive) {
       setLocalCampaigns(cs => cs.map(c => (
         c.id === id ? { ...c, archivedAt: c.archivedAt ?? new Date().toISOString() } : c)));
@@ -315,7 +329,7 @@ function AppContent() {
     }
   }
 
-  const campaignOps = {
+  const campaignOps: CampaignOps = {
     isLive,
     save: saveCampaign,
     changeStatus,
@@ -325,55 +339,45 @@ function AppContent() {
     setShowArchived,
   };
 
-  function handleUserSwitch(user: any) {
+  function handleUserSwitch(user: UserRecord) {
     setDemoUser(user);
-    const perms = (PERMISSIONS as any)[user.role];
-    const pagePerms: Record<string, string> = {
-      dashboard: "dashboard",
-      campaigns: "campaigns_view",
-      analytics: "analytics",
-      experiments: "analytics",
-      explanations: "analytics",
-      ml_limits: "users",
-      users: "users",
-    };
-    if (!perms[pagePerms[page]]) setPage("dashboard");
+    if (!PERMISSIONS[user.role][PAGE_PERMS[page]]) setPage("dashboard");
   }
 
   // Ops страницы «Пользователи»: в live — /auth/users (право users; правила
   // для ADMIN-аккаунтов — на странице и на сервере), иначе локально.
-  const usersOps = isLive && canManageUsers
+  const usersOps: LiveUsersOps | null = isLive && canManageUsers
     ? {
         enabled: true,
         users: adminUsers.query.data ?? [],
         loading: adminUsers.query.isLoading,
-        save: async (data: any, isEdit: boolean) => {
+        save: async (data, isEdit) => {
           try {
             if (isEdit) {
               await adminUsers.update.mutateAsync({
-                id: data.id,
-                patch: { full_name: data.name, role: data.role.toUpperCase() },
+                id: String(data.id),
+                patch: { full_name: data.name, role: toAdminRole(data.role) },
               });
             } else {
               await adminUsers.create.mutateAsync({
                 email: data.email,
-                password: data.password,
+                password: data.password ?? "",
                 full_name: data.name,
-                role: data.role.toUpperCase(),
+                role: toAdminRole(data.role),
               });
             }
             return true;
           } catch { return false; }
         },
-        changeRole: async (id: any, uiRole: string) => {
+        changeRole: async (id, uiRole) => {
           try {
             await adminUsers.update.mutateAsync({
-              id: String(id), patch: { role: uiRole.toUpperCase() },
+              id: String(id), patch: { role: toAdminRole(uiRole) },
             });
             return true;
           } catch { return false; }
         },
-        deactivate: async (id: any) => {
+        deactivate: async (id) => {
           try {
             await adminUsers.update.mutateAsync({
               id: String(id), patch: { is_active: false },
@@ -384,14 +388,14 @@ function AppContent() {
         // Фаза 26: матрица прав из /roles/permissions (uppercase → lowercase).
         perms: {
           matrix: rolePerms.query.data ? {
-            admin: (rolePerms.query.data as any).ADMIN,
-            marketer: (rolePerms.query.data as any).MARKETER,
-            analyst: (rolePerms.query.data as any).ANALYST,
+            admin: rolePerms.query.data.ADMIN,
+            marketer: rolePerms.query.data.MARKETER,
+            analyst: rolePerms.query.data.ANALYST,
           } : null,
-          toggle: async (uiRole: string, key: string, next: boolean) => {
+          toggle: async (uiRole, key, next) => {
             try {
               await rolePerms.update.mutateAsync({
-                role: uiRole.toUpperCase(), permissions: { [key]: next },
+                role: toAdminRole(uiRole), permissions: { [key]: next },
               });
               return true;
             } catch { return false; }
@@ -423,6 +427,19 @@ function AppContent() {
     );
   }
 
+  const liveLimits: LiveMlLimits | null = isLive ? {
+    state: panelState(mlLimits.query),
+    retry: () => mlLimits.query.refetch(),
+    initial: mlLimits.query.data ?? null,
+    // published=false — записано в БД, но ещё не действует (503, B39).
+    save: async (limits, globalEnabled) => {
+      try {
+        const { published } = await mlLimits.save.mutateAsync({ limits, globalEnabled });
+        return { saved: true, published };
+      } catch { return { saved: false }; }
+    },
+  } : null;
+
   const pageTitle = PAGE_TITLES[page] ?? { title: "CashBack Admin", subtitle: "" };
   const topBarProps = {
     ...pageTitle,
@@ -449,28 +466,15 @@ function AppContent() {
           errorText="Не удалось загрузить кампании: сервер ответил ошибкой. Демо-данные в live-режиме не показываются."
           style={{ marginBottom: 16 }} />
       )}
+      <ReferenceContext.Provider value={referenceData}>
       <ErrorBoundary>
         {page === "dashboard"    && <Dashboard onNavigate={setPage} currentUser={currentUser} campaigns={campaigns} isLive={isLive} />}
-        {page === "campaigns"    && <Campaigns currentUser={currentUser} wizardVariant="steps" campaigns={showArchived ? listedCampaigns : campaigns} ops={campaignOps} segments={segments} mccCategories={mccCategories} />}
-        {page === "analytics"    && <Analytics currentUser={currentUser} campaigns={campaigns} isLive={isLive} segments={segments} mccCategories={mccCategories} />}
+        {page === "campaigns"    && <Campaigns currentUser={currentUser} wizardVariant="steps" campaigns={showArchived ? listedCampaigns : campaigns} ops={campaignOps} />}
+        {page === "analytics"    && <Analytics campaigns={campaigns} isLive={isLive} />}
         {page === "experiments"  && <Experiments currentUser={currentUser} isLive={isLive} />}
         {page === "explanations" && <Explanations campaignsOnline={isLive} />}
         {page === "ml_limits"    && (
-          <MlLimits
-            currentUser={currentUser}
-            segments={segments}
-            liveLimits={isLive ? {
-              enabled: true,
-              initial: mlLimits.query.data ?? null,
-              // published=false — записано в БД, но ещё не действует (503, B39).
-              save: async (limits: any, globalEnabled: boolean) => {
-                try {
-                  const { published } = await mlLimits.save.mutateAsync({ limits, globalEnabled });
-                  return { saved: true, published };
-                } catch { return { saved: false }; }
-              },
-            } : null}
-          />
+          <MlLimits currentUser={currentUser} liveLimits={liveLimits} />
         )}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.
@@ -479,6 +483,7 @@ function AppContent() {
           </div>
         ) : <Users currentUser={currentUser} liveUsers={usersOps} />)}
       </ErrorBoundary>
+      </ReferenceContext.Provider>
     </AppShell>
   );
 }

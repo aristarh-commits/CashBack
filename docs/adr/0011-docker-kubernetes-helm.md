@@ -39,8 +39,8 @@ Production target is Kubernetes (managed EKS / GKE-equivalent).
 * shared `_helpers.tpl` for `cashback.commonLabels`, image refs;
 * `ConfigMap` + dual-mode Secret (inline / `external-secrets-operator`);
 * `CronJob` for ML training;
-* `Ingress` with regex-rewrite to `/api/recommendations`,
-  `/api/campaigns`, `/api/mobile`, frontend at `/`;
+* `Ingress` with regex-rewrite to `/api/campaigns` and `/api/mobile`,
+  frontend at `/` (recommendation_api is internal: service tokens only);
 * default-deny `NetworkPolicy` baseline + intra-app + scrape allows;
 * optional bitnami subcharts for Postgres / Redis / Kafka / ClickHouse
   behind `<chart>.enabled` flags.

@@ -5,16 +5,16 @@
  * запросы к бэкенду. Пока API офлайн, страницы работают на mock-данных —
  * стенд остаётся демонстрируемым без docker-стека.
  */
-/* eslint-disable */
 import axios, { type AxiosError } from 'axios';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { campaignApi, campaignKeys } from '@/features/campaigns/api/campaignApi';
 import { analyticsApi } from '@/features/analytics/api/analyticsApi';
-import { authApi, initialsOf, rolesApi, toUiRole, type AdminUser } from '@/features/auth/api/authApi';
+import { authApi, initialsOf, rolesApi, toUiRole, type AdminRole, type AdminUser } from '@/features/auth/api/authApi';
 import { abApi, abKeys } from '@/features/ab-testing/api/abApi';
 import { recommendationsApi } from '@/features/recommendations/api/recommendationsApi';
 import { campaignClient, httpStatus } from '@/shared/api/client';
+import type { components } from '@/shared/api/generated/campaign-manager';
 import type {
   Campaign,
   CampaignStats,
@@ -37,11 +37,13 @@ import {
   mlCustomersFromApi,
   segmentsFromApi,
   trendFromApi,
+  type CampaignForm,
   type UiCampaign,
   type UiExplanation,
   type UiFunnelStage,
   type UiKpis,
   type UiMatrix,
+  type UiMlLimits,
 } from '@/shared/api/adapters';
 
 // ── Health (без интерцепторов — не спамит тостами в демо-режиме) ────────────
@@ -140,11 +142,11 @@ export function useCampaignOps() {
   const invalidate = () => qc.invalidateQueries({ queryKey: campaignKeys.all });
 
   const create = useMutation({
-    mutationFn: (form: any) => campaignApi.create(campaignToPayload(form)),
+    mutationFn: (form: CampaignForm) => campaignApi.create(campaignToPayload(form)),
     onSuccess: invalidate,
   });
   const update = useMutation({
-    mutationFn: ({ id, form }: { id: string; form: any }) =>
+    mutationFn: ({ id, form }: { id: string; form: CampaignForm }) =>
       campaignApi.update(id, campaignToPayload(form)),
     onSuccess: invalidate,
   });
@@ -180,9 +182,9 @@ export function statusToAction(newStatus: string): 'activate' | 'pause' | 'compl
  */
 export type PanelState = 'loading' | 'error' | 'empty' | 'ready';
 
-export function panelState(
-  q: { isError: boolean; data?: unknown; isFetching?: boolean },
-  isEmpty: (data: any) => boolean = d => d == null || (Array.isArray(d) && d.length === 0),
+export function panelState<T>(
+  q: { isError: boolean; data?: T; isFetching?: boolean },
+  isEmpty: (data: T) => boolean = d => d == null || (Array.isArray(d) && d.length === 0),
 ): PanelState {
   // Ошибка повторного запроса при уже показанных данных — тоже ошибка:
   // устаревшие цифры без пометки не лучше демо.
@@ -330,7 +332,7 @@ async function fetchStreamToken(): Promise<string> {
 
 /**
  * Подписка на серверный поток начислений. На событие `stats` дебаунсит
- * инвалидацию списка кампаний — KPI дашборда обновляются без перезагрузки.
+ * инвалидацию кампаний и аналитики — KPI дашборда обновляются без перезагрузки.
  * Возвращает момент последнего события (для индикатора «обновлено N с»).
  *
  * Поток требует `?token=` (POST /events/token). Встроенный реконнект
@@ -383,7 +385,9 @@ export function useEventStream(enabled: boolean) {
         setLastEventAt(Date.now());
         if (debounceRef.current) clearTimeout(debounceRef.current);
         debounceRef.current = setTimeout(() => {
+          // KPI-плитки, динамика и матрица — из /analytics/*, не из списка.
           qc.invalidateQueries({ queryKey: campaignKeys.all });
+          qc.invalidateQueries({ queryKey: ['analytics'] });
         }, 800);
       };
       // Ошибку соединения не логируем в console: realtime опционален.
@@ -408,18 +412,20 @@ export function useEventStream(enabled: boolean) {
 }
 
 // ── ML-лимиты (фаза 18) ─────────────────────────────────────────────────────
+type MlLimitsResponse = components['schemas']['MlLimitsResponse'];
+
 const numify = (v: string | number) => (typeof v === 'number' ? v : parseFloat(v));
 
 /** API → форма стейта страницы MlLimits ({bucket: {maxCashback, ...}}). */
-function mlLimitsToUi(resp: any) {
-  const limits: Record<string, any> = {};
+function mlLimitsToUi(resp: MlLimitsResponse): { limits: UiMlLimits; globalEnabled: boolean } {
+  const limits: UiMlLimits = {};
   for (const item of resp.limits || []) {
     limits[item.segment_bucket] = {
       maxCashback: numify(item.max_rate),
       minCashback: numify(item.min_rate),
       dailyBudget: numify(item.daily_budget),
       autoApprove: !!item.auto_approve,
-      riskLevel: item.risk_level,
+      riskLevel: item.risk_level as UiMlLimits[string]['riskLevel'],
     };
   }
   return { limits, globalEnabled: !!resp.global_enabled };
@@ -443,7 +449,7 @@ export function useMlLimits(enabled: boolean) {
   const query = useQuery({
     queryKey: ['ml-limits'],
     queryFn: async () => {
-      const { data } = await campaignClient.get('/ml-limits');
+      const { data } = await campaignClient.get<MlLimitsResponse>('/ml-limits');
       return mlLimitsToUi(data);
     },
     enabled,
@@ -453,11 +459,11 @@ export function useMlLimits(enabled: boolean) {
 
   const save = useMutation({
     mutationFn: async ({ limits, globalEnabled }: {
-      limits: Record<string, any>; globalEnabled: boolean;
+      limits: UiMlLimits; globalEnabled: boolean;
     }) => {
       const payload = {
         global_enabled: globalEnabled,
-        limits: Object.entries(limits).map(([bucket, l]: [string, any]) => ({
+        limits: Object.entries(limits).map(([bucket, l]) => ({
           segment_bucket: bucket,
           min_rate: String(l.minCashback),
           max_rate: String(l.maxCashback),
@@ -483,6 +489,8 @@ export function useMlLimits(enabled: boolean) {
 }
 
 // ── Пользователи админ-панели (фаза 15) ─────────────────────────────────────
+type AdminUserPatch = Parameters<typeof authApi.updateUser>[1];
+
 export interface UiAdminUser {
   id: string;
   name: string;
@@ -522,13 +530,13 @@ export function useAdminUsers(enabled: boolean) {
   const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-users'] });
 
   const create = useMutation({
-    mutationFn: (p: { email: string; password: string; full_name: string; role: string }) =>
-      authApi.createUser(p as any),
+    mutationFn: (p: { email: string; password: string; full_name: string; role: AdminRole }) =>
+      authApi.createUser(p),
     onSuccess: invalidate,
   });
   const update = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Record<string, unknown> }) =>
-      authApi.updateUser(id, patch as any),
+    mutationFn: ({ id, patch }: { id: string; patch: AdminUserPatch }) =>
+      authApi.updateUser(id, patch),
     onSuccess: invalidate,
   });
   return { query, create, update };
@@ -545,8 +553,8 @@ export function useRolePermissions(enabled: boolean) {
     staleTime: 30_000,
   });
   const update = useMutation({
-    mutationFn: ({ role, permissions }: { role: string; permissions: Record<string, boolean> }) =>
-      rolesApi.updatePermissions(role as any, permissions),
+    mutationFn: ({ role, permissions }: { role: AdminRole; permissions: Record<string, boolean> }) =>
+      rolesApi.updatePermissions(role, permissions),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['role-permissions'] }),
   });
   return { query, update };

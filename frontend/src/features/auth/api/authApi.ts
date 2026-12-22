@@ -1,7 +1,6 @@
 /**
  * Auth API — обёртки над `/auth/*` campaign_manager (фаза 15, этап B).
  */
-/* eslint-disable */
 import { campaignClient, refreshSession } from '@/shared/api/client';
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/shared/api/tokenStore';
 
@@ -129,7 +128,7 @@ export const rolesApi = {
 
 /** ADMIN → admin и т.п. — роли UI написаны в нижнем регистре (mockData). */
 export function toUiRole(role: AdminRole): 'admin' | 'marketer' | 'analyst' {
-  return role.toLowerCase() as any;
+  return role.toLowerCase() as Lowercase<AdminRole>;
 }
 
 export function initialsOf(fullName: string): string {

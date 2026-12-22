@@ -6,7 +6,6 @@
  * сессий, компромисс зафиксирован в README. Refresh-токен одноразовый
  * (ротация, этап B): после каждого /auth/refresh здесь лежит новый.
  */
-/* eslint-disable */
 
 const REFRESH_KEY = "cashback.refresh_token";
 

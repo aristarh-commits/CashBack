@@ -20,9 +20,7 @@ RUN \
 COPY . .
 
 # Pin envs so the bundle hits nginx-prefixed paths in production.
-ENV VITE_RECOMMENDATION_API_URL=/api/recommendations \
-    VITE_CAMPAIGN_API_URL=/api/campaigns \
-    VITE_MOBILE_API_URL=/api/mobile
+ENV VITE_CAMPAIGN_API_URL=/api/campaigns
 
 RUN npm run build
 

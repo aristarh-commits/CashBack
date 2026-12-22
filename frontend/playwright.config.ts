@@ -2,7 +2,7 @@
  * Playwright E2E (фаза 20).
  *
  * Тестируется ПРОДАКШЕН-бандл через `vite preview` (vite наследует
- * server.proxy → /api/* уходит на localhost:8001/8002, где live-спек
+ * server.proxy → /api/campaigns уходит на localhost:8002, где live-спек
  * поднимает стаб-бэкенд). Демо- и live-спеки не параллелятся:
  * demo требует выключенного стаба, live — включённого.
  */
