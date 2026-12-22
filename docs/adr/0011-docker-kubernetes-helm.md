@@ -27,7 +27,7 @@ Production target is Kubernetes (managed EKS / GKE-equivalent).
 * Builder stage installs deps with `pip install --prefix=/install ...`
   (Python services) or `npm ci && npm run build` (frontend).
 * Runtime stage copies only `/install` + `/app` (Python) or `dist/` +
-  nginx config (frontend) — final images are 200–600 MB.
+  nginx config template (frontend) — final images are 200–600 MB.
 * Healthcheck baked in (`HEALTHCHECK CMD curl -f /health/live`).
 * `EXPOSE` is the only port; `CMD` is `uvicorn` / `nginx` / `python -m`.
 
@@ -39,11 +39,15 @@ Production target is Kubernetes (managed EKS / GKE-equivalent).
 * shared `_helpers.tpl` for `cashback.commonLabels`, image refs;
 * `ConfigMap` + dual-mode Secret (inline / `external-secrets-operator`);
 * `CronJob` for ML training;
-* `Ingress` with regex-rewrite to `/api/campaigns` and `/api/mobile`,
-  frontend at `/` (recommendation_api is internal: service tokens only);
+* three `Ingress` objects: regex-rewrite for `/api/campaigns` and
+  `/api/mobile`, a long-lived one for the event stream, the frontend at `/`
+  without a rewrite (recommendation_api is internal: service tokens only);
+* a migration `Job` per release revision (image `db-migrations`); the
+  services' pods wait for their schema in an initContainer;
 * default-deny `NetworkPolicy` baseline + intra-app + scrape allows;
-* optional bitnami subcharts for Postgres / Redis / Kafka / ClickHouse
-  behind `<chart>.enabled` flags.
+* no subcharts: production uses managed or operator-run datastores
+  (`config.*`), a demo cluster gets single-replica ones on the compose
+  images from the chart itself (`demoDatastores`, `values-demo.yaml`).
 
 Resource requests/limits + HPA targets per **table 27** of chapter 3.3.
 
@@ -52,9 +56,13 @@ Resource requests/limits + HPA targets per **table 27** of chapter 3.3.
 * + One `helm install cashback ./helm/cashback -f my-values.yaml`
   ships everything.
 * + Same Dockerfiles power local Compose AND the K8s deployment — no
-  drift.
+  drift; `scripts/k8s-smoke.sh` proves it on a kind cluster (nightly and on
+  every change of the chart).
 * + GitHub Actions builds and pushes to `ghcr.io/<repo>/<service>:{sha,latest}`
   on every push to `main`.
+* − The routing annotations are those of ingress-nginx, which the
+  Kubernetes project retired in March 2026 (no more releases or security
+  fixes): a public cluster needs another controller or Gateway API.
 * − Helm template language is rough; we hide complexity in `_helpers.tpl`.
 * − Cluster ops cost (control plane + workers + monitoring) is non-trivial
   for a thesis project — the `make up` Compose fallback exists for

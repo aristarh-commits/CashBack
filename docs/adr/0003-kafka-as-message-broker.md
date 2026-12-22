@@ -37,10 +37,10 @@ We use **Apache Kafka 3.7 in KRaft mode** with **Confluent Schema Registry
 7.6**. Locally a single-broker setup ships in `docker-compose.yml`:
 the official `apache/kafka:3.7.2` image as a combined broker+controller
 in KRaft mode (no ZooKeeper; listeners `kafka:9092` inside the compose
-network and `localhost:9094` for host clients). In Kubernetes the Bitnami
-subchart runs as a StatefulSet
-(`helm/cashback/values.yaml: kafka.controller.replicaCount`), with its
-image taken from the frozen `docker.io/bitnamilegacy` archive.
+network and `localhost:9094` for host clients). In Kubernetes the chart
+points `config.kafkaBootstrapServers` at a managed or separately operated
+cluster; for a demo cluster it can run the same `apache/kafka` image as a
+single-replica StatefulSet (`demoDatastores.kafka`).
 
 Topic configuration (chapter 3.1, table 14) is enforced at producer
 startup via `AdminClient.create_topics` / `alter_configs`:
@@ -66,10 +66,10 @@ through `confluent_kafka.schema_registry.avro.AvroDeserializer`.
 * + Replay is trivial — set the consumer group offset back and re-run.
 * − KRaft is younger than ZK; we accept the risk for a master's project.
 * − One more stateful system to operate. Locally the canonical install
-  is the official `apache/kafka` image; Bitnami deleted its versioned
-  `bitnami/kafka` images in 2025, so the Helm subchart only suits
-  dev/demo clusters — production points `config.kafkaBootstrapServers`
-  at a managed or separately operated cluster.
+  is the official `apache/kafka` image; the chart's in-release broker (no
+  replication, no TLS) only suits demo clusters. The Bitnami subcharts used
+  before were dropped in stage G: Bitnami deleted its versioned images in
+  2025 and the `bitnamilegacy` archive gets no security fixes.
 
 ## References
 
