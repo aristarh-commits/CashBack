@@ -28,7 +28,7 @@
 {{- define "cashback.commonLabels" -}}
 app.kubernetes.io/name: {{ include "cashback.fullname" .root }}
 app.kubernetes.io/instance: {{ .root.Release.Name }}
-app.kubernetes.io/version: {{ .root.Chart.AppVersion | quote }}
+app.kubernetes.io/version: {{ default .root.Chart.AppVersion .root.Values.image.tag | toString | trunc 63 | quote }}
 app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 helm.sh/chart: {{ include "cashback.chart" .root }}
 app.kubernetes.io/part-of: cashback

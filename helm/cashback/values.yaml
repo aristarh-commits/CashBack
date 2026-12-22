@@ -321,8 +321,10 @@ ingress:
     web:        /
     # /metrics and the API schema stay inside the cluster; recommendation_api
     # has no public path at all: it accepts only service tokens.
-    campaignApi: /api/campaigns(/|$)((?!metrics|docs|redoc|openapi\.json).*)
+    campaignApi: /api/campaigns(/|$)((?!metrics|docs|redoc|openapi\.json|events/).*)
     mobileApi:  /api/mobile(/|$)((?!metrics|docs|redoc|openapi\.json).*)
+    # Must stay excluded above: nginx takes the first regex that matches and
+    # ingress-nginx puts the longer pattern first, i.e. campaignApi.
     campaignEvents: /api/campaigns/events/(.*)
 
 # ---- NetworkPolicy --------------------------------------------------

@@ -160,6 +160,8 @@ def test_image_tag_is_required_and_reaches_every_image(helm_template, render):
         f"ghcr.io/aristarkhpanin-ctrl/cashback/{name}:abc123"
         for name in [*SCHEMA_READERS, "ml-training", "etl", "frontend", "db-migrations"]
     }
+    labels = render()["Deployment", "mobile-api"]["spec"]["template"]["metadata"]["labels"]
+    assert labels["app.kubernetes.io/version"] == "abc123"
 
 
 def test_component_tag_wins_over_the_common_one(render):
@@ -321,8 +323,9 @@ def test_only_api_paths_are_rewritten(render):
     assert annotations[f"{prefix}enable-access-log"] == "false"
     ((events_path, _),) = paths(events)
     assert re.match(events_path, "/api/campaigns/events/stream").group(1) == "stream"
-    # ingress-nginx проверяет длинные регулярные пути раньше коротких.
-    assert len(events_path) > len("/api/campaigns(/|$)")
+    # Путь API длиннее, ingress-nginx ставит его первым: если он подходит и
+    # потоку, Ingress событий не работает (так токен и попадал в лог).
+    assert not any(re.match(path, "/api/campaigns/events/stream") for path, _ in paths(api))
 
 
 def test_frontend_proxies_to_the_services_of_the_release(render):

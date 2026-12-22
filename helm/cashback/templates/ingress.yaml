@@ -2,9 +2,9 @@
 {{- /* Three Ingress objects: annotations apply to a whole object, and
        rewrite-target must cut the /api/<service> prefix but leave the UI's
        own paths alone (/assets/*.js used to turn into /).
-       ingress-nginx sorts the regex paths of one host by length across
-       objects, so the longer /api/campaigns/events wins over /api/campaigns
-       and both over /. */ -}}
+       ingress-nginx puts the longer pattern of a host first across objects,
+       and nginx takes the first match: / is always last, but campaignApi
+       precedes campaignEvents and must not match the event stream itself. */ -}}
 {{- $root := . }}
 {{- $campaign := dict "name" "campaign-manager" "port" .Values.campaignManager.service.port "enabled" .Values.campaignManager.enabled }}
 {{- $mobile := dict "name" "mobile-api" "port" .Values.mobileApi.service.port "enabled" .Values.mobileApi.enabled }}

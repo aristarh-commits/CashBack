@@ -194,7 +194,7 @@ expect() { # expect <код> <curl args…>; URL — последним
 
 check_ingress() {
     log "UI и API через ingress"
-    local index asset token stream leaked
+    local index asset token stream leaked started
     index=$(web "$BASE/")
     grep -q '<div id="root">' <<<"$index" || die "/ — не index.html"
     asset=$(grep -oE '/assets/[^"]+\.js' <<<"$index" | head -1)
@@ -221,10 +221,13 @@ check_ingress() {
     expect 401 "$BASE/api/campaigns/events/stream"
     token=$(web -X POST -H "Authorization: Bearer $token" "$BASE/api/campaigns/events/token" |
         python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     stream=$(web -N -m 20 "$BASE/api/campaigns/events/stream?token=$token" 2>/dev/null || true)
     [ -n "$stream" ] || die "SSE: за 20 с не пришло ни байта"
     log "SSE: $(head -1 <<<"$stream")"
-    leaked=$(kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --tail=-1 |
+    # Строка появляется в логе, когда поток закрыт.
+    sleep 3
+    leaked=$(kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since-time="$started" |
         grep -c "events/stream?token=" || true)
     [ "$leaked" = 0 ] || die "SSE-токен попал в access-лог ingress"
 }
