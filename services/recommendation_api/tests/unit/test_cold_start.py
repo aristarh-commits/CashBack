@@ -1,0 +1,68 @@
+"""B30: клиент без признаков — cold-start, а не 404.
+
+Раньше боевая выдача отвечала 404 новому клиенту (до первого прогона ETL
+признаков нет), mobile_api повторял запрос и считал его отказом — пять
+новых клиентов открывали circuit breaker для всех на 30 с. Теперь выдача
+отдаёт популярные категории (порядок популярности, score — базовая
+вероятность модели, без SHAP), через тот же BRE и с той же записью показа.
+Explain по-прежнему 404: объяснять нечего.
+"""
+from __future__ import annotations
+
+import math
+
+from tests.unit.fakes import POPULAR
+
+NEW_USER = "22222222-2222-2222-2222-222222222222"
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _serve(rec_app, mint, uid: str = NEW_USER, **params):
+    return await rec_app.client.get(
+        f"/recommendations/{uid}", params=params,
+        headers=_auth(mint(iss="mobile-api")))
+
+
+async def test_new_user_gets_popular_offers_instead_of_404(rec_app, mint):
+    resp = await _serve(rec_app, mint, top_k=5)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["cold_start"] is True
+    assert [it["mcc_code"] for it in body["recommendations"]] == POPULAR
+    base = 1.0 / (1.0 + math.exp(1.5))           # sigmoid(FakeExplainer.expected_value)
+    for it in body["recommendations"]:
+        assert math.isclose(it["score"], base)
+        assert it["top_factors"] == {} and it["feature_values"] == {}
+        assert it["recommendation_id"]          # показ записан, /respond найдёт строку
+    assert math.isclose(body["base_value"], base)
+    assert body["feature_interpretations"] == {}
+    assert "Новый клиент" in body["rationale"]
+    assert len(rec_app.db.inserted) == len(POPULAR)
+    assert len(rec_app.producer.sent) == len(POPULAR)
+
+
+async def test_cold_start_respects_top_k_and_bre(rec_app, mint):
+    resp = await _serve(rec_app, mint, top_k=1)
+    assert [it["mcc_code"] for it in resp.json()["recommendations"]] == POPULAR[:1]
+
+    # Тот же оффер повторно не показывается — R3 работает и для cold-start.
+    again = await _serve(rec_app, mint, top_k=1)
+    assert [it["mcc_code"] for it in again.json()["recommendations"]] == POPULAR[1:2]
+
+
+async def test_known_user_is_not_cold_start(rec_app, mint):
+    from tests.unit.fakes import USER_ID
+
+    body = (await _serve(rec_app, mint, uid=USER_ID)).json()
+    assert body["cold_start"] is False
+    assert all(it["top_factors"] for it in body["recommendations"])
+
+
+async def test_explain_stays_404_for_user_without_features(rec_app, mint):
+    resp = await rec_app.client.get(
+        f"/recommendations/{NEW_USER}/explain",
+        headers=_auth(mint(iss="campaign-manager")))
+    assert resp.status_code == 404

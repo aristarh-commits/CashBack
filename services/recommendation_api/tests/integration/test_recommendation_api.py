@@ -254,7 +254,7 @@ async def _seed_campaign(stack, categories: dict[str, str | None], **kw) -> str:
 
 async def _seed_user(stack, *, segment_id: int | None = 5, rfm_score: int | None = None,
                      consents: tuple[str, ...] = ("GRANTED",),
-                     in_postgres: bool = True) -> str:
+                     in_postgres: bool = True, with_features: bool = True) -> str:
     """Клиент: строка ``users``, история согласий ``personalised_cashback``
     (последнее в ``consents`` — самое свежее) и признаки в Redis (горячий
     путь feature store)."""
@@ -275,7 +275,8 @@ async def _seed_user(stack, *, segment_id: int | None = 5, rfm_score: int | None
                     "CAST(:s AS consent_status), 'v1', :at)"),
                     {"u": uid, "s": consent,
                      "at": now - timedelta(minutes=len(consents) - i)})
-    await stack["redis"].set(f"features:{uid}", json.dumps(FEATURES))
+    if with_features:
+        await stack["redis"].set(f"features:{uid}", json.dumps(FEATURES))
     return uid
 
 
@@ -785,13 +786,28 @@ async def test_per_category_minimum(stack, client):
     assert explained["5814"] == campaign_min
 
 
-async def test_unknown_user_is_404_on_both_routes(client):
-    unknown = str(uuid.uuid4())
-    for path, issuer in ((f"/recommendations/{unknown}", MOBILE),
-                         (f"/recommendations/{unknown}/explain", CAMPAIGN_MANAGER)):
-        resp = await _call(client, path, issuer)
-        assert resp.status_code == 404
-        assert "feature store" in resp.json()["detail"]
+async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
+    """B30: клиента нет в feature store (ни Redis, ни ClickHouse) — боевая
+    выдача отдаёт популярные категории, explain — 404 (объяснять нечего)."""
+    from app.candidate_gen import POPULAR_FALLBACK
+
+    unknown = await _seed_user(stack, with_features=False)   # клиент есть, ETL ещё не был
+    resp = await _call(client, f"/recommendations/{unknown}?top_k=20", MOBILE)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["cold_start"] is True
+    # Кому положена кампания, по-прежнему решает eligible_campaigns (сегмент
+    # и согласие — из Postgres); порядок — популярности, не модели.
+    mccs = [it["mcc_code"] for it in body["recommendations"]]
+    assert sorted(mccs) == sorted(CAMPAIGN_MCCS)
+    assert mccs == [m for m in POPULAR_FALLBACK if m in CAMPAIGN_MCCS]
+    assert all(it["top_factors"] == {} and it["recommendation_id"]
+               for it in body["recommendations"])
+    assert await stack["redis"].get(f"features:{unknown}") is None
+
+    resp = await _call(client, f"/recommendations/{unknown}/explain", CAMPAIGN_MANAGER)
+    assert resp.status_code == 404
+    assert "feature store" in resp.json()["detail"]
 
 
 async def test_concurrent_serving_shows_each_offer_once(stack, client):

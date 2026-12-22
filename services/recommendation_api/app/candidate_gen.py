@@ -91,6 +91,10 @@ class CandidateGenerator:
             self._load_from_dir(local)
 
     # ------------------------------------------------------------------
+    def popular(self, k: int = 20) -> list[str]:
+        """Popular MCCs, most popular first — the cold-start list (B30)."""
+        return list(self._popular[:k])
+
     def retrieve(self, user_id: str, k: int = 20) -> list[str]:
         """Return the top-``k`` candidate MCC codes for ``user_id``.
 

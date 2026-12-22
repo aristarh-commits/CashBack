@@ -175,6 +175,11 @@ export interface components {
              */
             candidates_considered: number;
             /**
+             * Cold Start
+             * @default false
+             */
+            cold_start: boolean;
+            /**
              * Confidence
              * @default 0
              */

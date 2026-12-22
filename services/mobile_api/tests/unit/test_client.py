@@ -11,6 +11,7 @@ from app.clients.recommendation_client import (
     CircuitBreaker,
     CircuitBreakerOpen,
     RecommendationClient,
+    UpstreamClientError,
 )
 
 
@@ -119,3 +120,57 @@ async def test_client_breaker_short_circuits_when_open():
         )
         with pytest.raises(CircuitBreakerOpen):
             await client.get_recommendations("u-4")
+
+
+async def test_client_4xx_is_not_retried_and_does_not_trip_breaker():
+    """B30: 404 для нового клиента — ошибка запроса, а не отказ сервиса:
+    без повторов, breaker закрыт и после сотни таких ответов."""
+    breaker = CircuitBreaker(failure_threshold=5, reset_seconds=30)
+    calls = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(404, json={"detail": "not in the feature store"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
+        client = RecommendationClient("http://x", h, breaker=breaker, max_attempts=3)
+        for _ in range(100):
+            with pytest.raises(UpstreamClientError) as err:
+                await client.get_recommendations("new-user")
+            assert err.value.status_code == 404
+    assert calls["n"] == 100              # один вызов на запрос — без повторов
+    assert breaker.state == "closed"
+
+
+async def test_client_4xx_does_not_reset_failures_either():
+    """4xx — не успех: счётчик отказов 5xx не обнуляется."""
+    breaker = CircuitBreaker(failure_threshold=2, reset_seconds=30)
+    codes = iter([500, 404, 500])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(next(codes), text="x")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
+        client = RecommendationClient("http://x", h, breaker=breaker, max_attempts=1)
+        for _ in range(3):
+            with pytest.raises(Exception):
+                await client.get_recommendations("u")
+    assert breaker.state == "open"
+
+
+@pytest.mark.parametrize("code", [408, 429])
+async def test_client_retries_overload_4xx(code):
+    calls = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(code if calls["n"] == 1 else 200,
+                              json={"recommendations": []})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
+        client = RecommendationClient("http://x", h, max_attempts=3)
+        assert await client.get_recommendations("u") == {"recommendations": []}
+    assert calls["n"] == 2

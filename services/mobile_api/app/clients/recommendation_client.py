@@ -22,6 +22,22 @@ class CircuitBreakerOpen(Exception):
     """Raised when the breaker is open and we refuse to call upstream."""
 
 
+class UpstreamClientError(Exception):
+    """Upstream answered 4xx: the request is at fault, not the service.
+
+    Not retried and not a breaker failure (B30): a 404 for one new client
+    used to be retried and counted, so five such clients opened the breaker
+    for everyone for 30 s."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+# 4xx, которые говорят о перегрузке/таймауте апстрима, а не об ошибке запроса.
+_RETRYABLE_4XX = frozenset({408, 429})
+
+
 class CircuitBreaker:
     """Tiny circuit breaker (closed / open / half-open).
 
@@ -67,7 +83,11 @@ class CircuitBreaker:
 
 # ---------------------------------------------------------------------------
 class RecommendationClient:
-    """Calls the Recommendation API; retries on 5xx / network errors."""
+    """Calls the Recommendation API; retries on 5xx / network errors.
+
+    Only those (and 408/429) count as breaker failures; any other 4xx is
+    raised as :class:`UpstreamClientError` at once and leaves the breaker
+    as it was — the service answered, it is alive."""
 
     def __init__(
         self,
@@ -103,14 +123,18 @@ class RecommendationClient:
             ):
                 with attempt:
                     response = await fn()
-                    if response.status_code >= 500:
-                        raise _RetryableUpstream(
-                            f"{response.request.method} {response.request.url} "
-                            f"-> {response.status_code}"
-                        )
+                    code = response.status_code
+                    where = (f"{response.request.method} {response.request.url} "
+                             f"-> {code}")
+                    if code >= 500 or code in _RETRYABLE_4XX:
+                        raise _RetryableUpstream(where)
+                    if code >= 400:
+                        raise UpstreamClientError(code, where)
                     response.raise_for_status()
                     await self._breaker.record_success()
                     return response.json()
+        except UpstreamClientError:
+            raise
         except Exception:
             await self._breaker.record_failure()
             raise

@@ -102,6 +102,11 @@
             "title": "Candidates Considered",
             "type": "integer"
           },
+          "cold_start": {
+            "default": false,
+            "title": "Cold Start",
+            "type": "boolean"
+          },
           "confidence": {
             "default": 0.0,
             "title": "Confidence",

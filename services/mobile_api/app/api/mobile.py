@@ -32,7 +32,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import text
 
-from app.clients.recommendation_client import CircuitBreakerOpen
+from app.clients.recommendation_client import CircuitBreakerOpen, UpstreamClientError
 from app.config import get_settings
 from app.mcc_registry import icon_url, lookup
 from app.schemas import (
@@ -166,6 +166,16 @@ async def get_mobile_recommendations(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="recommendation service unavailable",
+        )
+    except UpstreamClientError as exc:
+        # Ответ апстрима 4xx (например, 404 старого recommendation_api для
+        # клиента без признаков): ошибка этого запроса, breaker не тронут.
+        log.warning("recommendation_api_rejected", status=exc.status_code,
+                    error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"upstream recommendation api rejected the request: "
+                   f"{exc.status_code}",
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("recommendation_api_failed", error=str(exc))

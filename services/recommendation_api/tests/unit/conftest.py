@@ -16,6 +16,7 @@ from tests.unit.fakes import (
     CANDIDATES,
     FEATURE_COLUMNS,
     FEATURES,
+    POPULAR,
     USER_ID,
     FakeEngine,
     FakeExplainer,
@@ -57,7 +58,8 @@ async def rec_app(campaigns):
     st.redis = redis
     st.db_engine = db
     st.feature_store = FeatureStoreClient(redis_client=redis, ch_client=None)
-    st.candidate_gen = SimpleNamespace(retrieve=lambda user_id, k: list(CANDIDATES))
+    st.candidate_gen = SimpleNamespace(retrieve=lambda user_id, k: list(CANDIDATES),
+                                       popular=lambda k: list(POPULAR)[:k])
     st.model_watcher = SimpleNamespace(
         version="7", get_for_user=AsyncMock(return_value=(model, "prod")),
     )

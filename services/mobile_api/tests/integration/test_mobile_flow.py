@@ -186,9 +186,14 @@ async def primed(postgres_container, redis_container):
     }
 
     upstream_callers: list[dict] = []
+    # B30: ответ апстрима для клиентов из этого словаря (user_id → status).
+    upstream_status: dict[str, int] = {}
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/recommendations/"):
+            forced = upstream_status.get(request.url.path.rsplit("/", 1)[-1])
+            if forced is not None:
+                return httpx.Response(forced, json={"detail": "forced by test"})
             # Как recommendation_api (app/security.py там): боевая выдача —
             # только service-токен издателя mobile-api.
             scheme, _, token = request.headers.get("Authorization", "").partition(" ")
@@ -250,6 +255,7 @@ async def primed(postgres_container, redis_container):
             "redis_url": redis_url,
             "upstream_callers": upstream_callers,
             "upstream_payload": upstream_payload,
+            "upstream_status": upstream_status,
             "pg_dsn": pg_dsn,
         }
         await mock_http.aclose()
@@ -831,3 +837,38 @@ async def test_respond_sets_channel_only_on_rows_without_one(primed):
     assert answer.status_code == 200, answer.text
     assert await _rows(primed, "SELECT channel::text FROM recommendations "
                                "WHERE recommendation_id = :rid", rid=rid) == [("PUSH",)]
+
+
+async def test_upstream_4xx_for_some_clients_does_not_open_breaker(primed):
+    """B30: 404 апстрима (старый recommendation_api — клиент без признаков)
+    раньше повторялся и считался отказом: пять таких клиентов открывали
+    breaker, и 30 с все остальные получали 503. Теперь 4xx — ошибка только
+    этого запроса (502), breaker закрыт, другие клиенты обслуживаются."""
+    app = primed["app"]
+    newcomers = [str(uuid.uuid4()) for _ in range(8)]
+    for uid in newcomers:
+        primed["upstream_status"][uid] = 404
+    for uid in newcomers:
+        resp = await primed["client"].get(
+            f"/v1/mobile/recommendations/{uid}", headers=bearer(make_token(sub=uid)))
+        assert resp.status_code == 502, resp.text
+        assert "rejected the request: 404" in resp.json()["detail"]
+    assert app.state.recommendation_client.breaker.state == "closed"
+
+    ok = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    assert ok.status_code == 200, ok.text
+
+    # 5xx по-прежнему отказ сервиса: после порога breaker открыт → 503.
+    breaker = app.state.recommendation_client.breaker
+    try:
+        for uid in newcomers:
+            primed["upstream_status"][uid] = 500
+        for uid in newcomers[:5]:
+            await primed["client"].get(
+                f"/v1/mobile/recommendations/{uid}", headers=bearer(make_token(sub=uid)))
+        assert breaker.state == "open"
+        resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+        assert resp.status_code == 503
+    finally:   # фикстура общая для модуля — вернуть breaker и апстрим как были
+        primed["upstream_status"].clear()
+        await breaker.record_success()

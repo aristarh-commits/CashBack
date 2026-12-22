@@ -90,6 +90,10 @@ class RecommendationResponse(BaseModel):
     rationale: str = ""
     alt_recs: list[str] = Field(default_factory=list)
     feature_interpretations: dict[str, str] = Field(default_factory=dict)
+    # B30: признаков клиента ещё нет (новый клиент до прогона ETL или feature
+    # store недоступен) — популярные категории с базовой вероятностью модели
+    # вместо 404.
+    cold_start: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +283,7 @@ async def _recommend(
     channel: str | None,
     bre: BusinessRulesEngine,
     warm_cache: bool,
+    cold_start_ok: bool = False,
 ) -> tuple[RecommendationResponse, dict[str, dict]]:
     """Шаги 0–3 + расширенный контракт; сам ничего не пишет.
 
@@ -290,14 +295,25 @@ async def _recommend(
 
     # ---- 0. Feature lookup ------------------------------------------
     features = await state.feature_store.get(user_id, warm_cache=warm_cache)
-    if features is None:
+    cold_start = features is None
+    if cold_start and not cold_start_ok:
+        # Объяснять нечего: SHAP без признаков клиента — пустой (explain).
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"user '{user_id}' not found in the feature store",
         )
 
     # ---- 1. Retrieval ------------------------------------------------
-    candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
+    # B30: без признаков — cold-start, а не 404 (mobile_api считал 404
+    # отказом, и пять новых клиентов открывали breaker для всех): популярные
+    # MCC по убыванию популярности. Модель не вызывается — нулевые признаки
+    # («recency 0 дней») завысили бы score; score — базовая вероятность.
+    if cold_start:
+        log.info("cold_start", user_id=user_id)
+        features = {}
+        candidates = state.candidate_gen.popular(k=settings.candidate_top_k)
+    else:
+        candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
     log.info("retrieve_done", user_id=user_id, n_candidates=len(candidates))
     if not candidates:
         return RecommendationResponse(
@@ -319,13 +335,17 @@ async def _recommend(
     cols = loaded.feature_columns or list(features.keys()) + ["mcc_code_int"]
     X = _build_feature_matrix(features, candidates, cols)
 
-    proba = loaded.model.predict_proba(X)[:, 1]
-    shap_values = loaded.explainer.shap_values(X)
-    if isinstance(shap_values, list):
-        shap_values = shap_values[1]
-    shap_values = np.asarray(shap_values)
-
-    order = np.argsort(-proba)  # high→low score
+    if cold_start:
+        proba = np.full(len(candidates), _base_value(loaded.explainer))
+        shap_values = np.zeros((len(candidates), len(cols)))
+        order = np.arange(len(candidates))         # порядок популярности
+    else:
+        proba = loaded.model.predict_proba(X)[:, 1]
+        shap_values = loaded.explainer.shap_values(X)
+        if isinstance(shap_values, list):
+            shap_values = shap_values[1]
+        shap_values = np.asarray(shap_values)
+        order = np.argsort(-proba)  # high→low score
 
     # ---- 3. Campaign join + BRE filtering ---------------------------
     campaigns = await _fetch_campaigns_for_mccs(state.db_engine, user_id, candidates)
@@ -364,7 +384,7 @@ async def _recommend(
             )
             continue
 
-        factors = _shap_top5(shap_values[idx], list(X.columns))
+        factors = {} if cold_start else _shap_top5(shap_values[idx], list(X.columns))
         accepted.append(
             RecommendationItem(
                 mcc_code=str(mcc),
@@ -388,7 +408,9 @@ async def _recommend(
         base_value = _base_value(loaded.explainer)
         confidence = _confidence(accepted)
         expected_roi = _expected_roi(top.score, campaigns.get(top.mcc_code))
-        rationale = _rationale(top)
+        rationale = (
+            "Новый клиент: истории покупок ещё нет — популярные категории, "
+            "оценка — базовая вероятность модели." if cold_start else _rationale(top))
         interpretations = {
             name: _interpretation(val) for name, val in top.top_factors.items()
         }
@@ -409,6 +431,7 @@ async def _recommend(
         rationale=rationale,
         alt_recs=alt_recs,
         feature_interpretations=interpretations,
+        cold_start=cold_start,
     )
     return response, campaigns
 
@@ -427,7 +450,7 @@ async def get_recommendations(
     response, campaigns = await _recommend(
         request, user_id, top_k=top_k,
         transaction_amount=transaction_amount, channel=channel,
-        bre=request.app.state.bre, warm_cache=True,
+        bre=request.app.state.bre, warm_cache=True, cold_start_ok=True,
     )
 
     # ---- Side-effects: persist + emit Kafka events --------------------
