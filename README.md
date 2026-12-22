@@ -423,7 +423,7 @@ make down-obs
 |-----------|-----|--------------|
 | Prometheus | http://localhost:9090 | вкладка **Alerts** — 5 правил (lag, p95, бюджет, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
-| Grafana | http://localhost:3001 (`admin`/`admin`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
+| Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
 Правила алертинга — `infrastructure/prometheus/alerts.yml`:
 

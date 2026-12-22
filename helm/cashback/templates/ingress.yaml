@@ -23,14 +23,6 @@ spec:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
-          {{- if .Values.recommendationApi.enabled }}
-          - path: {{ .Values.ingress.paths.recoApi }}
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: {{ include "cashback.componentName" (dict "root" . "name" "recommendation-api") }}
-                port: { number: {{ .Values.recommendationApi.service.port }} }
-          {{- end }}
           {{- if .Values.campaignManager.enabled }}
           - path: {{ .Values.ingress.paths.campaignApi }}
             pathType: ImplementationSpecific

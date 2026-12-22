@@ -19,6 +19,8 @@ data:
   SCHEMA_REGISTRY_URL:       {{ .Values.config.schemaRegistryUrl | quote }}
   MLFLOW_TRACKING_URI:       {{ .Values.config.mlflowTrackingUri | quote }}
   KAFKA_TOPIC_TRANSACTIONS:  {{ .Values.config.kafkaTopicTransactions | quote }}
+  # transaction_listener's name for the same topic
+  TRANSACTIONS_TOPIC:        {{ .Values.config.kafkaTopicTransactions | quote }}
   ACCRUALS_TOPIC:            {{ .Values.config.kafkaTopicAccruals | quote }}
   RECOMMENDATIONS_TOPIC:     {{ .Values.config.kafkaTopicRecommendations | quote }}
   OFFER_ACCEPTED_TOPIC:      {{ .Values.config.kafkaTopicOfferAccepted | quote }}

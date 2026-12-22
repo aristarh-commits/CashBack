@@ -30,15 +30,20 @@ pytestmark = pytest.mark.integration
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 
-KEYS = ("JWT_SECRET", "SERVICE_JWT_SECRET", "MOBILE_JWT_SECRET")
-PASSWORDS = ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")
+KEYS = ("JWT_SECRET", "SERVICE_JWT_SECRET", "MOBILE_JWT_SECRET",
+        "AIRFLOW__WEBSERVER__SECRET_KEY")
+PASSWORDS = ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD",
+             "AIRFLOW_ADMIN_PASSWORD", "GRAFANA_ADMIN_PASSWORD")
 SECRETS = KEYS + PASSWORDS
 # §1: кто какой ключ получает. Остальные сервисы — ни одного из SECRETS.
 EXPECTED_SECRETS = {
     "campaign-manager": {"JWT_SECRET", "SERVICE_JWT_SECRET"},
     "recommendation-api": {"SERVICE_JWT_SECRET"},
     "mobile-api": {"MOBILE_JWT_SECRET", "SERVICE_JWT_SECRET"},
+    **{name: {"AIRFLOW__WEBSERVER__SECRET_KEY"} for name in (
+        "airflow-init", "airflow-webserver", "airflow-scheduler", "airflow-worker")},
 }
+API_SERVICES = ("campaign-manager", "recommendation-api", "mobile-api")
 CORS_ORIGINS = "http://localhost:3000,http://localhost:5173"
 
 
@@ -138,7 +143,9 @@ def test_make_env_fills_every_secret_with_random_distinct_values(make_env, gener
 
 def test_make_env_never_overwrites_an_existing_env(make_env, tmp_path):
     env_file = tmp_path / ".env"
-    own = "# мой .env\nJWT_SECRET=\nSERVICE_JWT_SECRET=kept-as-is\n"
+    own = ("# мой .env\nJWT_SECRET=\nSERVICE_JWT_SECRET=kept-as-is\n"
+           "AIRFLOW__WEBSERVER__SECRET_KEY=please-change-me\n"
+           "AIRFLOW_ADMIN_PASSWORD=admin\n")
     env_file.write_text(own)
 
     proc = make_env(env_file)
@@ -146,8 +153,11 @@ def test_make_env_never_overwrites_an_existing_env(make_env, tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert env_file.read_text() == own
     assert "already exists — left unchanged" in proc.stdout
-    assert re.search(r"empty or missing in .*: JWT_SECRET MOBILE_JWT_SECRET$",
-                     proc.stdout, re.MULTILINE), proc.stdout
+    assert re.search(r"empty or missing in .*: JWT_SECRET MOBILE_JWT_SECRET "
+                     r"GRAFANA_ADMIN_PASSWORD$", proc.stdout, re.MULTILINE), proc.stdout
+    # Публичные значения прежнего .env.example — предупреждение, не замена.
+    assert re.findall(r"^!! public default in .*: (\w+)", proc.stdout, re.MULTILINE) == [
+        "AIRFLOW__WEBSERVER__SECRET_KEY", "AIRFLOW_ADMIN_PASSWORD"]
     assert [p.name for p in tmp_path.iterdir()] == [".env"]   # и без временных файлов
 
 
@@ -179,12 +189,11 @@ def test_compose_refuses_to_start_without_env(compose, tmp_path):
     for env_file in (empty, ENV_EXAMPLE):     # нет .env / скопирован .env.example
         proc = compose(env_file, "config", "-q")
         assert proc.returncode != 0
-        assert re.search(r"required variable (JWT_SECRET|SERVICE_JWT_SECRET|"
-                         r"MOBILE_JWT_SECRET) is missing a value: run make env",
-                         proc.stderr), proc.stderr
+        assert re.search(rf"required variable ({'|'.join(KEYS)}|AIRFLOW_ADMIN_PASSWORD) "
+                         r"is missing a value: run make env", proc.stderr), proc.stderr
 
 
-@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("key", [*KEYS, "AIRFLOW_ADMIN_PASSWORD"])
 def test_compose_requires_each_key(compose, generated_env, tmp_path, key):
     env_file = tmp_path / ".env"
     env_file.write_text(re.sub(rf"(?m)^{key}=.*$", f"{key}=", generated_env.read_text()))
@@ -211,10 +220,14 @@ def test_each_service_gets_only_its_own_secrets(compose, generated_env):
             assert env[key] == values[key], (name, key)
         # Ни значение чужого ключа, ни пароли — ни в env, ни в command и т.п.
         rendered = json.dumps(service)
-        leaked = [key for key in SECRETS if key not in expected and values[key] in rendered]
+        # Пароль админа Airflow — только у airflow-init (под именем ADMIN_PASSWORD).
+        allowed = expected | ({"AIRFLOW_ADMIN_PASSWORD"} if name == "airflow-init" else set())
+        leaked = [key for key in SECRETS if key not in allowed and values[key] in rendered]
         assert not leaked, (name, leaked)
 
-    for name in EXPECTED_SECRETS:
+    assert services["airflow-init"]["environment"]["ADMIN_PASSWORD"] == \
+        values["AIRFLOW_ADMIN_PASSWORD"]
+    for name in API_SERVICES:
         assert services[name]["environment"]["CORS_ORIGINS"] == CORS_ORIGINS, name
     assert services["mobile-api"]["environment"]["MOBILE_JWT_ISSUER"] == "cashback-demo-idp"
     cm = services["campaign-manager"]["environment"]

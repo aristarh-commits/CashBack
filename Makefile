@@ -37,8 +37,12 @@ help: ## Show this help.
 
 # Secrets `make env` generates when .env.example leaves them empty:
 # signing keys — 32 random bytes as hex, passwords — 18 bytes as base64.
-ENV_KEYS      := JWT_SECRET SERVICE_JWT_SECRET MOBILE_JWT_SECRET
-ENV_PASSWORDS := ADMIN_BOOTSTRAP_PASSWORD DEMO_USERS_PASSWORD
+ENV_KEYS      := JWT_SECRET SERVICE_JWT_SECRET MOBILE_JWT_SECRET AIRFLOW__WEBSERVER__SECRET_KEY
+ENV_PASSWORDS := ADMIN_BOOTSTRAP_PASSWORD DEMO_USERS_PASSWORD AIRFLOW_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD
+# Without these docker compose refuses to start.
+ENV_REQUIRED  := $(ENV_KEYS) AIRFLOW_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD
+# Values of older .env files that are public in this repository's history.
+ENV_PUBLIC    := AIRFLOW__WEBSERVER__SECRET_KEY=please-change-me AIRFLOW_ADMIN_PASSWORD=admin
 
 # Never overwrites an existing .env (it may hold the only copy of the admin
 # password): it only reports which secrets there are still empty. The new
@@ -48,15 +52,20 @@ env: ## Create .env from .env.example with random secrets (never overwrites).
 	if [ -e "$(ENV_FILE)" ]; then \
 		echo ">> $(ENV_FILE) already exists — left unchanged"; \
 		missing=""; \
-		for key in $(ENV_KEYS); do \
+		for key in $(ENV_REQUIRED); do \
 			grep -Eq "^$$key=.+" "$(ENV_FILE)" || missing="$$missing $$key"; \
 		done; \
 		if [ -n "$$missing" ]; then \
 			echo "!! empty or missing in $(ENV_FILE):$$missing"; \
-			echo "   the services refuse to start without them: add each one"; \
+			echo "   the stack refuses to start without them: add each one"; \
 			echo "   (openssl rand -hex 32, all different) or move $(ENV_FILE)"; \
 			echo "   away and run 'make env' again"; \
 		fi; \
+		for pair in $(ENV_PUBLIC); do \
+			if grep -Fxq "$$pair" "$(ENV_FILE)"; then \
+				echo "!! public default in $(ENV_FILE): $${pair%%=*} — replace it (openssl rand -hex 32)"; \
+			fi; \
+		done; \
 		equal=""; seen=""; \
 		for key in $(ENV_KEYS); do \
 			value="$$(sed -n "s/^$$key=//p" "$(ENV_FILE)" | tail -n 1)"; \
@@ -90,7 +99,8 @@ env: ## Create .env from .env.example with random secrets (never overwrites).
 	echo ">> created $(ENV_FILE) (mode 600) with random $(ENV_KEYS) $(ENV_PASSWORDS)"; \
 	echo "   admin UI login: admin@bank.ru / ADMIN_BOOTSTRAP_PASSWORD from $(ENV_FILE)"; \
 	echo "   (applied by the first 'make migrate' on a fresh database);"; \
-	echo "   demo logins (make seed-demo): DEMO_USERS_PASSWORD from $(ENV_FILE)"
+	echo "   demo logins (make seed-demo): DEMO_USERS_PASSWORD from $(ENV_FILE);"; \
+	echo "   Airflow :8080 — admin / AIRFLOW_ADMIN_PASSWORD, Grafana :3001 — admin / GRAFANA_ADMIN_PASSWORD"
 
 up: ## Start the full stack in detached mode.
 	$(COMPOSE_CMD) up -d

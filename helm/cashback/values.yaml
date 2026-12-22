@@ -268,9 +268,10 @@ ingress:
     secretName: cashback-tls
   paths:
     web:        /
-    recoApi:    /api/recommendations(/|$)(.*)
-    campaignApi: /api/campaigns(/|$)(.*)
-    mobileApi:  /api/mobile(/|$)(.*)
+    # /metrics and the API schema stay inside the cluster; recommendation_api
+    # has no public path at all: it accepts only service tokens.
+    campaignApi: /api/campaigns(/|$)((?!metrics|docs|redoc|openapi\.json).*)
+    mobileApi:  /api/mobile(/|$)((?!metrics|docs|redoc|openapi\.json).*)
 
 # ---- NetworkPolicy --------------------------------------------------
 networkPolicy:

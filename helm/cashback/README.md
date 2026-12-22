@@ -34,7 +34,7 @@ helm/cashback/
   ```bash
   helm dependency update helm/cashback
   ```
-* For the `kafka_consumer_lag` HPA on `transaction-listener`: a working
+* For the `kafka_consumergroup_lag` HPA on `transaction-listener`: a working
   `prometheus-adapter` (or KEDA) exposing the metric to the
   `external.metrics.k8s.io` API.
 
@@ -186,7 +186,7 @@ bash scripts/helm-package.sh                # → cashback-0.1.0.tgz
 | recommendation-api     | CPU 70 %                                    | 2 → 10 |
 | campaign-manager       | CPU 70 %                                    | 2 → 6  |
 | mobile-api             | CPU 70 %                                    | 2 → 8  |
-| transaction-listener   | CPU 70 % **+** kafka_consumer_lag > 5 000   | 2 → 8  |
+| transaction-listener   | CPU 70 % **+** kafka_consumergroup_lag > 5 000   | 2 → 8  |
 | frontend               | CPU 60 %                                    | 2 → 6  |
 
 Scale-up policy: `Pods=2 / 30 s` (aggressive); scale-down:
