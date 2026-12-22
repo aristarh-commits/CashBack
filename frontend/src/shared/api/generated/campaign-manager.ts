@@ -1046,7 +1046,11 @@ export interface components {
             /** Spent Today */
             spent_today: string;
         };
-        /** CampaignCreate */
+        /**
+         * CampaignCreate
+         * @description Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой
+         *     итоговое состояние черновика (``merged_draft``), своих правил у него нет.
+         */
         CampaignCreate: {
             /** Allowed Channels */
             allowed_channels?: string[];
@@ -1078,9 +1082,7 @@ export interface components {
             /** Name */
             name: string;
             /** Rate Tiers */
-            rate_tiers?: {
-                [key: string]: unknown;
-            }[] | null;
+            rate_tiers?: components["schemas"]["RateTier"][] | null;
             /**
              * Require Existing Behavior
              * @default false
@@ -1098,7 +1100,11 @@ export interface components {
             /** Target Segment Ids */
             target_segment_ids: number[];
         };
-        /** CampaignResponse */
+        /**
+         * CampaignResponse
+         * @description Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
+         *     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).
+         */
         CampaignResponse: {
             /** Allowed Channels */
             allowed_channels?: string[];
@@ -1106,7 +1112,6 @@ export interface components {
             archived_at?: string | null;
             /**
              * Auto Pause
-             * @description Kept for compatibility, no longer changes behaviour: once today's accruals reach daily_limit the campaign stops paying for the rest of the UTC day (status unchanged).
              * @default true
              */
             auto_pause: boolean;
@@ -1251,6 +1256,9 @@ export interface components {
         /**
          * CampaignUpdate
          * @description Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only.
+         *
+         *     Only the types are checked here; the rules (and nulls in fields that
+         *     cannot be empty) are checked by ``CampaignCreate`` on the merged state.
          */
         CampaignUpdate: {
             /** Allowed Channels */
@@ -1276,9 +1284,7 @@ export interface components {
             /** Name */
             name?: string | null;
             /** Rate Tiers */
-            rate_tiers?: {
-                [key: string]: unknown;
-            }[] | null;
+            rate_tiers?: components["schemas"]["RateTier"][] | null;
             /** Require Existing Behavior */
             require_existing_behavior?: boolean | null;
             /** Rfm Max */
@@ -1496,6 +1502,23 @@ export interface components {
             global_enabled?: boolean | null;
             /** Limits */
             limits?: components["schemas"]["MlLimitItem-Input"][] | null;
+        };
+        /**
+         * RateTier
+         * @description Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,
+         *     max_amount]``; ``max_amount`` null — без верхней границы. Нечисловая
+         *     ставка ломала бы ``calculate_cashback`` на каждой покупке по кампании.
+         */
+        RateTier: {
+            /** Max Amount */
+            max_amount?: number | string | null;
+            /**
+             * Min Amount
+             * @default 0
+             */
+            min_amount: number | string;
+            /** Rate */
+            rate: number | string;
         };
         /** RefreshRequest */
         RefreshRequest: {

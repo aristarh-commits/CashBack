@@ -24,6 +24,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from pydantic import ValidationError
 from sqlalchemy import delete, exists, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +48,7 @@ from app.schemas import (
     CampaignStats,
     CampaignSummary,
     CampaignUpdate,
+    RateTier,
     StatusActionResponse,
 )
 from app.security import get_current_user
@@ -82,6 +84,58 @@ _ENDED = "campaign has already ended (end_date has passed)"
 # ---------------------------------------------------------------------------
 def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _tiers_json(tiers: list[RateTier] | None) -> list[dict] | None:
+    return None if tiers is None else [t.model_dump(mode="json") for t in tiers]
+
+
+def _effective_min(draft: CampaignCreate) -> dict[str, Decimal]:
+    """Минимум каждой категории: свой, иначе общий (фаза 22)."""
+    own = draft.min_tx_amounts or {}
+    amounts = {c: own.get(c, draft.min_transaction_amount) for c in draft.mcc_codes}
+    return {c: amount for c, amount in amounts.items() if amount is not None}
+
+
+def _add_categories(session: AsyncSession, campaign_id: uuid.UUID,
+                    draft: CampaignCreate) -> None:
+    amounts = _effective_min(draft)
+    for code in draft.mcc_codes:
+        session.add(CampaignCategory(campaign_id=campaign_id, mcc_code=code,
+                                     min_transaction_amount=amounts.get(code)))
+
+
+def merged_draft(row: CashbackCampaign, stored: dict[str, Decimal | None],
+                 payload: CampaignUpdate) -> CampaignCreate:
+    """Черновик, каким он станет после PATCH, — по правилам создания (B37).
+
+    Раньше PATCH проверял только даты и дневной лимит: ``rfm_min`` больше
+    ``rfm_max`` сохранялся и ронял список кампаний, явный ``null`` в
+    обязательном поле — 500 от БД. ``stored`` — минимумы категорий в БД:
+    они сохраняются у категорий, которые остаются, если патч не прислал
+    свои; категория с минимумом, равным общему, следует за общим."""
+    merged: dict[str, Any] = {
+        field: getattr(row, field) for field in CampaignCreate.model_fields
+        if field not in ("mcc_codes", "min_tx_amounts")
+    }
+    merged["mcc_codes"] = list(stored)
+    merged.update(payload.model_dump(exclude_unset=True))
+    if "min_tx_amounts" not in payload.model_fields_set:
+        merged["min_tx_amounts"] = {
+            code: amount for code, amount in stored.items()
+            if code in (merged["mcc_codes"] or []) and amount is not None
+            and amount != row.min_transaction_amount
+        }
+    try:
+        return CampaignCreate.model_validate(merged)
+    except ValidationError as exc:
+        # Строка, а не список pydantic: UI показывает её в тосте.
+        detail = "; ".join(
+            ": ".join(filter(None, (".".join(map(str, e["loc"])),
+                                    e["msg"].removeprefix("Value error, "))))
+            for e in exc.errors()
+        )
+        raise HTTPException(status_code=422, detail=detail) from exc
 
 
 def status_guard_rejection(exc: DBAPIError) -> str | None:
@@ -166,7 +220,7 @@ async def create_campaign(
         end_date=payload.end_date,
         allowed_channels=payload.allowed_channels,
         require_existing_behavior=payload.require_existing_behavior,
-        rate_tiers=payload.rate_tiers,
+        rate_tiers=_tiers_json(payload.rate_tiers),
         daily_limit=payload.daily_limit,
         auto_pause=payload.auto_pause,
         rfm_min=payload.rfm_min,
@@ -174,21 +228,9 @@ async def create_campaign(
         created_by=created_by,
     )
     session.add(campaign)
-    per_cat = payload.min_tx_amounts or {}
-    for code in payload.mcc_codes:
-        session.add(CampaignCategory(
-            campaign_id=campaign.campaign_id,
-            mcc_code=code,
-            # Per-категорийная мин. сумма, иначе общий фолбэк (фаза 22).
-            min_transaction_amount=per_cat.get(code, payload.min_transaction_amount),
-        ))
+    _add_categories(session, campaign.campaign_id, payload)
     await session.commit()
-    return _to_response(
-        campaign, payload.mcc_codes,
-        {c: per_cat.get(c, payload.min_transaction_amount)
-         for c in payload.mcc_codes
-         if per_cat.get(c, payload.min_transaction_amount) is not None},
-    )
+    return _to_response(campaign, payload.mcc_codes, _effective_min(payload))
 
 
 @router.get("", response_model=list[CampaignResponse],
@@ -215,17 +257,24 @@ async def list_campaigns(
     rows = (await session.execute(stmt)).scalars().all()
 
     mcc_map: dict[uuid.UUID, list[str]] = {}
+    min_map: dict[uuid.UUID, dict[str, Decimal]] = {}
     ids = [c.campaign_id for c in rows]
     if ids:
         pairs = (
             await session.execute(
-                select(CampaignCategory.campaign_id, CampaignCategory.mcc_code)
+                select(CampaignCategory.campaign_id, CampaignCategory.mcc_code,
+                       CampaignCategory.min_transaction_amount)
                 .where(CampaignCategory.campaign_id.in_(ids))
             )
         ).all()
-        for cid, code in pairs:
+        for cid, code, amount in pairs:
             mcc_map.setdefault(cid, []).append(code.strip())
-    return [_to_response(c, mcc_map.get(c.campaign_id, [])) for c in rows]
+            if amount is not None:
+                # Мастер правит черновик из этого списка: без минимумов
+                # категорий он сохранял вместо них общий (B37).
+                min_map.setdefault(cid, {})[code.strip()] = amount
+    return [_to_response(c, mcc_map.get(c.campaign_id, []),
+                         min_map.get(c.campaign_id)) for c in rows]
 
 
 @router.get("/active", response_model=list[CampaignSummary],
@@ -337,34 +386,25 @@ async def update_campaign(
             detail=f"only DRAFT campaigns are editable (status={row.status})",
         )
 
-    data = payload.model_dump(exclude_unset=True)
-    mcc_codes = data.pop("mcc_codes", None)
-    per_cat = data.pop("min_tx_amounts", None)  # не колонка кампании
-    for field, value in data.items():
-        setattr(row, field, value)
-
-    if _aware(row.end_date) <= _aware(row.start_date):
-        raise HTTPException(
-            status_code=422,
-            detail="end_date must be strictly after start_date",
-        )
-    if row.daily_limit is not None and row.daily_limit > row.budget_total:
-        raise HTTPException(
-            status_code=422,
-            detail="daily_limit must not exceed budget_total",
-        )
-    if mcc_codes is not None:
-        per_cat = per_cat or {}
+    stored = {
+        code.strip(): amount for code, amount in (await session.execute(
+            select(CampaignCategory.mcc_code,
+                   CampaignCategory.min_transaction_amount)
+            .where(CampaignCategory.campaign_id == campaign_id)
+        )).all()
+    }
+    draft = merged_draft(row, stored, payload)
+    changed = payload.model_fields_set
+    for field in changed - {"mcc_codes", "min_tx_amounts", "rate_tiers"}:
+        setattr(row, field, getattr(draft, field))
+    if "rate_tiers" in changed:
+        row.rate_tiers = _tiers_json(draft.rate_tiers)
+    if changed & {"mcc_codes", "min_tx_amounts", "min_transaction_amount"}:
         await session.execute(
             delete(CampaignCategory)
             .where(CampaignCategory.campaign_id == campaign_id)
         )
-        for code in mcc_codes:
-            session.add(CampaignCategory(
-                campaign_id=campaign_id,
-                mcc_code=code,
-                min_transaction_amount=per_cat.get(code, row.min_transaction_amount),
-            ))
+        _add_categories(session, campaign_id, draft)
     await session.commit()
     return await _load_with_mccs(session, campaign_id)
 

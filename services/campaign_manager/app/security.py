@@ -93,8 +93,11 @@ async def verify_password_async(plain: str, hashed: str) -> bool:
     return await run_in_threadpool(verify_password, plain, hashed)
 
 
-def password_policy_violation(new: str, *, email: str, current: str) -> str | None:
-    """Причина отказа для нового пароля или ``None``, если он годится."""
+def password_policy_violation(new: str, *, email: str,
+                              current: str | None = None) -> str | None:
+    """Причина отказа для нового пароля или ``None``, если он годится.
+
+    ``current`` — прежний пароль, если он известен (смена своего пароля)."""
     if len(new) < MIN_PASSWORD_LENGTH:
         return f"password must be at least {MIN_PASSWORD_LENGTH} characters"
     if len(new.encode()) > MAX_PASSWORD_BYTES:

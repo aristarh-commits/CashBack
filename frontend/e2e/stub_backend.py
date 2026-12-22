@@ -1078,11 +1078,13 @@ class Handler(BaseHTTPRequestHandler):
         email = str(body.get("email") or "").lower()
         if user_by_email(email):
             return self._send(409, {"detail": "email already registered"})
+        if len(body.get("password") or "") < 12:
+            return self._send(422, {"detail": "password must be at least 12 characters"})
         user = {"user_id": str(uuid.uuid4()), "email": email,
                 "full_name": body["full_name"], "role": role,
                 "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-                "must_change_password": False,
-                "_password": body.get("password", "x"), "_ver": 0}
+                "must_change_password": True,      # пароль задал админ — временный
+                "_password": body["password"], "_ver": 0}
         ADMIN_USERS.append(user)
         return self._send(201, public_user(user))
 

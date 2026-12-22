@@ -367,6 +367,14 @@ async def me(
 _can_manage_users = require_permission("users")
 
 
+def _require_strong_password(password: str, email: str) -> None:
+    """Политика ``/auth/change-password`` и для паролей, которые задаёт админ
+    (раньше хватало шести символов и годился ``admin123``)."""
+    problem = password_policy_violation(password, email=email)
+    if problem is not None:
+        raise HTTPException(status_code=422, detail=problem)
+
+
 @router.get("/users", response_model=list[AdminUserResponse],
             dependencies=[Depends(_can_manage_users)])
 async def list_users(
@@ -393,6 +401,7 @@ async def create_user(
     ).scalar_one_or_none()
     if exists is not None:
         raise HTTPException(status_code=409, detail="email already registered")
+    _require_strong_password(payload.password, payload.email)
 
     user = AdminUser(
         user_id=uuid.uuid4(),
@@ -401,6 +410,8 @@ async def create_user(
         full_name=payload.full_name,
         role=payload.role,
         is_active=True,
+        # Этот пароль знает ещё и создавший — владелец меняет его при входе.
+        must_change_password=True,
         created_at=datetime.now(UTC),
     )
     session.add(user)
@@ -442,8 +453,11 @@ async def update_user(
     )
     password = data.pop("password", None)
     if password:
+        _require_strong_password(password, user.email)
         user.password_hash = await hash_password_async(password)
         user.password_changed_at = datetime.now(UTC)
+        # Чужой пароль, заданный админом, — временный.
+        user.must_change_password = str(user_id) != current.user_id
         revoke = True
     for field, value in data.items():
         setattr(user, field, value)

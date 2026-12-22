@@ -604,9 +604,10 @@ def test_password_reset_by_admin_revokes_sessions(client, db, auth):
     db.put(other)
     pair = _login(client, "m@bank.ru", "other-pass").json()
     r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"),
-                     json={"password": "brand-new"})
+                     json={"password": "Brand-new-passw0rd"})
     assert r.status_code == 200, r.text
     assert other.token_version == 1 and other.password_changed_at is not None
+    assert other.must_change_password is True        # пароль знает и админ
     assert client.get("/auth/me", headers=_bearer(pair["access_token"])).status_code == 401
     r = client.post("/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert r.status_code == 401
@@ -644,7 +645,7 @@ def test_admin_update_locks_the_target_row(client, db, auth):
     db.on_lock = lambda: (seen.append(other.token_version),
                           setattr(other, "token_version", 1))
     r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"),
-                     json={"password": "brand-new"})
+                     json={"password": "Brand-new-passw0rd"})
     assert r.status_code == 200, r.text
     assert db.locked == [(AdminUser, uid)] and seen == [0]
     assert other.token_version == 2
@@ -679,16 +680,16 @@ def test_list_users_admin_only(client, db, auth):
 def test_create_user_hashes_password_and_normalises_email(client, db, auth):
     headers = auth("ADMIN")
     r = client.post("/auth/users", headers=headers, json={
-        "email": "New@Bank.ru", "password": "s3cret!", "full_name": "Новый",
+        "email": "New@Bank.ru", "password": "Temporary-pass-1", "full_name": "Новый",
         "role": "MARKETER",
     })
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["email"] == "new@bank.ru" and body["role"] == "MARKETER"
-    assert body["is_active"] is True and body["must_change_password"] is False
+    assert body["is_active"] is True and body["must_change_password"] is True
     (stored,) = (u for u in db.rows(AdminUser) if u.email == "new@bank.ru")
-    assert stored.password_hash != "s3cret!"
-    assert verify_password("s3cret!", stored.password_hash)
+    assert stored.password_hash != "Temporary-pass-1"
+    assert verify_password("Temporary-pass-1", stored.password_hash)
     assert stored.token_version == 0
     assert db.commits == 1
 
@@ -704,14 +705,14 @@ def test_create_user_rejects_password_over_bcrypt_limit(client, db, auth):
 def test_create_user_duplicate_email_is_409(client, db, auth):
     headers = auth("ADMIN")
     r = client.post("/auth/users", headers=headers, json={
-        "email": "ADMIN@bank.ru", "password": "s3cret!", "full_name": "Дубль",
+        "email": "ADMIN@bank.ru", "password": "Temporary-pass-1", "full_name": "Дубль",
     })
     assert r.status_code == 409
     assert len(db.rows(AdminUser)) == 1 and db.commits == 0
 
 
 def test_create_user_validates_role_and_requires_admin(client, db, auth):
-    payload = {"email": "x@bank.ru", "password": "s3cret!", "full_name": "X"}
+    payload = {"email": "x@bank.ru", "password": "Temporary-pass-1", "full_name": "X"}
     r = client.post("/auth/users", headers=auth("ADMIN"),
                     json={**payload, "role": "ROOT"})
     assert r.status_code == 422
@@ -727,11 +728,11 @@ def test_update_user_changes_role_status_and_password(client, db, auth):
                   password_hash=_HASH_OTHER)
     db.put(_user(), other)
     r = client.patch(f"/auth/users/{other_id}", headers=auth("ADMIN"), json={
-        "role": "ANALYST", "is_active": False, "password": "brand-new",
+        "role": "ANALYST", "is_active": False, "password": "Brand-new-passw0rd",
     })
     assert r.status_code == 200, r.text
     assert r.json()["role"] == "ANALYST" and r.json()["is_active"] is False
-    assert verify_password("brand-new", other.password_hash)
+    assert verify_password("Brand-new-passw0rd", other.password_hash)
     assert other.token_version == 1                  # один bump на запрос
     assert db.commits == 1
 
@@ -768,3 +769,39 @@ def test_update_user_requires_admin(client, db, auth):
     r = client.patch(f"/auth/users/{ADMIN_ID}", headers=auth("MARKETER"),
                      json={"full_name": "hack"})
     assert r.status_code == 403
+
+
+def test_admin_changing_own_password_does_not_force_another_change(client, db, auth):
+    me = _user()
+    db.put(me)
+    r = client.patch(f"/auth/users/{ADMIN_ID}",
+                     headers=auth("ADMIN", user_id=str(ADMIN_ID)),
+                     json={"password": "Brand-new-passw0rd"})
+    assert r.status_code == 200, r.text
+    assert me.must_change_password is False
+
+
+@pytest.mark.parametrize("password", [
+    "s3cret!", "NEW@bank.ru.long", "dev-secret-change-me"])
+def test_admin_set_passwords_follow_the_policy(client, db, auth, password):
+    """Та же политика, что в /auth/change-password: раньше хватало шести
+    символов и проходили известные дефолты."""
+    headers = auth("ADMIN")
+    r = client.post("/auth/users", headers=headers, json={
+        "email": "new@bank.ru.long", "password": password, "full_name": "X"})
+    assert r.status_code == 422, r.text
+    uid = uuid.uuid4()
+    target = _user("new@bank.ru.long", user_id=uid, role="ANALYST")
+    db.put(target)
+    r = client.patch(f"/auth/users/{uid}", headers=headers, json={"password": password})
+    assert r.status_code == 422, r.text
+    assert target.token_version == 0
+
+
+@pytest.mark.parametrize("field", ["full_name", "role", "is_active", "password"])
+def test_explicit_null_in_user_patch_is_422(client, db, auth, field):
+    uid = uuid.uuid4()
+    db.put(_user("m@bank.ru", user_id=uid, role="MARKETER"))
+    r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"), json={field: None})
+    assert r.status_code == 422 and "must not be null" in r.text
+    assert db.commits == 0

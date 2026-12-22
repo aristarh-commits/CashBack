@@ -418,11 +418,14 @@ function PermissionsMatrix({ permissions, onToggle, editable }) {
 }
 
 // ── User Modal ────────────────────────────────────────────────────────────────
+// Политика сервера (security.password_policy_violation) — и для паролей от админа.
+const MIN_PASSWORD_LENGTH = 12;
+
 function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, onSave, onClose }) {
   const { ROLE_LABELS } = AppData;
   const [form, setForm] = useState(user || { name: "", email: "", role: "marketer", avatar: "", password: "" });
 
-  const passwordOk = !needPassword || (form.password || "").length >= 6;
+  const passwordOk = !needPassword || (form.password || "").length >= MIN_PASSWORD_LENGTH;
 
   function handleSubmit() {
     if (!form.name || !form.email || !passwordOk) return;
@@ -440,8 +443,9 @@ function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, on
                disabled={emailLocked}
                hint={emailLocked ? "Email — это логин, он не меняется. Нужен другой — создайте нового пользователя." : undefined} />
         {needPassword && (
-          <Input label="Пароль (мин. 6 символов)" type="password" value={form.password}
-                 onChange={v => setForm(f => ({ ...f, password: v }))} placeholder="••••••••" required />
+          <Input label={`Временный пароль (мин. ${MIN_PASSWORD_LENGTH} символов)`} type="password" value={form.password}
+                 onChange={v => setForm(f => ({ ...f, password: v }))} placeholder="••••••••" required
+                 hint="При первом входе пользователь задаст свой." />
         )}
         <div>
           <label style={{ fontSize: 12, fontWeight: 600, color: "#374151", display: "block", marginBottom: 8 }}>Роль <span style={{ color: "#ef4444" }}>*</span></label>

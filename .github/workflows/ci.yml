@@ -291,7 +291,8 @@ jobs:
   #     случайный и операторский пароль bootstrap-админа, замена старого
   #     admin/admin, downgrade — на Postgres джоба; этап C: деньги кампаний
   #     B24/B25/B38/B23/B26/B22/B39 на схеме head + testcontainers-Redis;
-  #     этап D: каждый SQL аналитики на настоящем PG — B9 и далее),
+  #     этап D: каждый SQL аналитики на настоящем PG — B9 и далее;
+  #     этап F: CRUD и PATCH кампаний и пользователей — B37),
   #     transaction_listener (этап C, B45: одноразовый оффер, retry/seek/DLQ,
   #     сбой Postgres посреди пачки, дневной лимит при параллельных покупках
   #     — на Postgres джоба в схеме head + testcontainers Redis / Kafka /
@@ -317,18 +318,10 @@ jobs:
           - transaction_listener
           - db_migrations
         include:
-          # campaign_manager: миграции (B20), гонка сброса/смены пароля
-          # (B35) и деньги кампаний (этап C) на настоящем Postgres. Его
-          # test_campaigns_crud.py сломан ещё до stage B (фикстура без
-          # lifespan, самописная схема) и в CI не входил никогда. psycopg2 —
-          # драйвер db_migrations/env.py, его нет в [dev].
+          # campaign_manager: весь набор на схеме head (B48: CRUD кампаний
+          # переписан с самодельного DDL на миграции). psycopg2 — драйвер
+          # db_migrations/env.py, его нет в [dev].
           - service: campaign_manager
-            tests: >-
-              tests/integration/test_auth_migrations.py
-              tests/integration/test_auth_races.py
-              tests/integration/test_money_integrity.py
-              tests/integration/test_analytics_sql.py
-              tests/integration/test_ab_testing.py
             extra_deps: psycopg2-binary==2.9.13
           # mobile_api: жизненный цикл офферов (B52) — на БД, накатанной
           # миграциями до head (eligible_campaigns, snoozed_until): alembic +

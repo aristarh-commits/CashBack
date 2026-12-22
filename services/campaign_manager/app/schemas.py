@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Optional
 
@@ -23,23 +23,54 @@ _ALLOWED_CHANNELS = {"ONLINE", "POS", "ATM", "MOBILE"}
 # ---------------------------------------------------------------------------
 # Campaigns
 # ---------------------------------------------------------------------------
-class CampaignBase(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+def _utc(dt: datetime) -> datetime:
+    """Дата без пояса — UTC: колонки TIMESTAMPTZ, а сравнение naive с aware
+    падало TypeError → 500 (B37)."""
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_utc)]
+
+# Границы колонок NUMERIC(15,2) и NUMERIC(5,2): лишний разряд был 500 от
+# Postgres, а не 422 (B37).
+Money = Annotated[Decimal, Field(max_digits=15, decimal_places=2)]
+Rate = Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)]
+SegmentId = Annotated[int, Field(ge=0, le=2_147_483_647)]
+
+
+class RateTier(BaseModel):
+    """Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,
+    max_amount]``; ``max_amount`` null — без верхней границы. Нечисловая
+    ставка ломала бы ``calculate_cashback`` на каждой покупке по кампании."""
+    min_amount: Money = Field(default=Decimal("0"), ge=0)
+    max_amount: Money | None = None
+    rate: Rate
+
+    @model_validator(mode="after")
+    def _bounds(self):
+        if self.max_amount is not None and self.max_amount <= self.min_amount:
+            raise ValueError("max_amount must be greater than min_amount")
+        return self
+
+
+class CampaignCreate(BaseModel):
+    """Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой
+    итоговое состояние черновика (``merged_draft``), своих правил у него нет."""
 
     name: str = Field(min_length=1, max_length=255)
-    target_segment_ids: list[int] = Field(min_length=1)
-    cashback_rate: Decimal = Field(ge=0, le=100)
-    min_transaction_amount: Decimal | None = Field(default=None, ge=0)
-    budget_total: Decimal = Field(gt=0)
-    start_date: datetime
-    end_date: datetime
+    target_segment_ids: list[SegmentId] = Field(min_length=1)
+    cashback_rate: Rate
+    min_transaction_amount: Money | None = Field(default=None, ge=0)
+    budget_total: Money = Field(gt=0)
+    start_date: UtcDatetime
+    end_date: UtcDatetime
     allowed_channels: list[str] = Field(default_factory=list)
     require_existing_behavior: bool = False
-    rate_tiers: list[dict] | None = None
+    rate_tiers: list[RateTier] | None = None
     # Поля визарда (фаза 22). daily_limit — не платить до конца UTC-дня, как
     # только начисления кампании за день его достигли (этап C, B22): статус
     # не меняется, поэтому и авто-возобновления не нужно.
-    daily_limit: Decimal | None = Field(default=None, gt=0)
+    daily_limit: Money | None = Field(default=None, gt=0)
     auto_pause: bool = Field(
         default=True,
         description=("Kept for compatibility, no longer changes behaviour: once "
@@ -48,6 +79,10 @@ class CampaignBase(BaseModel):
     )
     rfm_min: int | None = Field(default=None, ge=1, le=5)
     rfm_max: int | None = Field(default=None, ge=1, le=5)
+    mcc_codes: list[str] = Field(min_length=1)
+    # Per-категорийная мин. сумма транзакции {mcc_code: amount} (фаза 22).
+    # Отсутствующие категории берут общий ``min_transaction_amount``.
+    min_tx_amounts: dict[str, Annotated[Money, Field(ge=0)]] | None = None
 
     @field_validator("allowed_channels")
     @classmethod
@@ -56,6 +91,23 @@ class CampaignBase(BaseModel):
             if ch not in _ALLOWED_CHANNELS:
                 raise ValueError(f"unknown channel: {ch!r} "
                                  f"(allowed: {sorted(_ALLOWED_CHANNELS)})")
+        return v
+
+    @field_validator("mcc_codes")
+    @classmethod
+    def _mcc_codes_valid(cls, v: list[str]) -> list[str]:
+        for code in v:
+            if not _MCC_RE.match(code):
+                raise ValueError(f"mcc_code {code!r} must be 4 digits")
+        return list(dict.fromkeys(v))       # повтор кода — нарушение PK
+
+    @field_validator("rate_tiers")
+    @classmethod
+    def _tiers_do_not_overlap(cls, v: list[RateTier] | None) -> list[RateTier] | None:
+        ordered = sorted(v or [], key=lambda t: t.min_amount)
+        for lower, upper in zip(ordered, ordered[1:]):
+            if lower.max_amount is None or lower.max_amount > upper.min_amount:
+                raise ValueError("rate_tiers must not overlap")
         return v
 
     @model_validator(mode="after")
@@ -72,74 +124,61 @@ class CampaignBase(BaseModel):
         if (self.daily_limit is not None
                 and self.daily_limit > self.budget_total):
             raise ValueError("daily_limit must not exceed budget_total")
+        unknown = sorted(set(self.min_tx_amounts or {}) - set(self.mcc_codes))
+        if unknown:
+            raise ValueError(f"min_tx_amounts for categories not in mcc_codes: {unknown}")
         return self
 
 
-class CampaignCreate(CampaignBase):
-    mcc_codes: list[str] = Field(min_length=1)
-    # Per-категорийная мин. сумма транзакции {mcc_code: amount} (фаза 22).
-    # Отсутствующие категории берут общий ``min_transaction_amount``.
-    min_tx_amounts: dict[str, Decimal] | None = None
-
-    @field_validator("mcc_codes")
-    @classmethod
-    def _mcc_codes_valid(cls, v: list[str]) -> list[str]:
-        for code in v:
-            if not _MCC_RE.match(code):
-                raise ValueError(f"mcc_code {code!r} must be 4 digits")
-        return v
-
-
 class CampaignUpdate(BaseModel):
-    """Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only."""
+    """Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only.
 
-    name: str | None = Field(default=None, min_length=1, max_length=255)
-    target_segment_ids: list[int] | None = Field(default=None, min_length=1)
-    cashback_rate: Decimal | None = Field(default=None, ge=0, le=100)
-    min_transaction_amount: Decimal | None = Field(default=None, ge=0)
-    budget_total: Decimal | None = Field(default=None, gt=0)
+    Only the types are checked here; the rules (and nulls in fields that
+    cannot be empty) are checked by ``CampaignCreate`` on the merged state.
+    """
+
+    name: str | None = None
+    target_segment_ids: list[int] | None = None
+    cashback_rate: Decimal | None = None
+    min_transaction_amount: Decimal | None = None
+    budget_total: Decimal | None = None
     start_date: datetime | None = None
     end_date: datetime | None = None
     allowed_channels: list[str] | None = None
     require_existing_behavior: bool | None = None
-    rate_tiers: list[dict] | None = None
-    mcc_codes: list[str] | None = Field(default=None, min_length=1)
+    rate_tiers: list[RateTier] | None = None
+    mcc_codes: list[str] | None = None
     # Поля визарда (фаза 22).
-    daily_limit: Decimal | None = Field(default=None, gt=0)
+    daily_limit: Decimal | None = None
     auto_pause: bool | None = None
-    rfm_min: int | None = Field(default=None, ge=1, le=5)
-    rfm_max: int | None = Field(default=None, ge=1, le=5)
+    rfm_min: int | None = None
+    rfm_max: int | None = None
+    # Заменяет минимумы всех категорий; без него сохраняются прежние.
     min_tx_amounts: dict[str, Decimal] | None = None
 
-    @field_validator("allowed_channels")
-    @classmethod
-    def _channels_are_known(cls, v: list[str] | None) -> list[str] | None:
-        for ch in v or []:
-            if ch not in _ALLOWED_CHANNELS:
-                raise ValueError(f"unknown channel: {ch!r} "
-                                 f"(allowed: {sorted(_ALLOWED_CHANNELS)})")
-        return v
 
-    @field_validator("mcc_codes")
-    @classmethod
-    def _mcc_codes_valid(cls, v: list[str] | None) -> list[str] | None:
-        for code in v or []:
-            if not _MCC_RE.match(code):
-                raise ValueError(f"mcc_code {code!r} must be 4 digits")
-        return v
+class CampaignResponse(BaseModel):
+    """Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
+    данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37)."""
+    model_config = ConfigDict(from_attributes=True)
 
-    @model_validator(mode="after")
-    def _rfm_consistent(self):
-        if (self.rfm_min is not None and self.rfm_max is not None
-                and self.rfm_min > self.rfm_max):
-            raise ValueError("rfm_min must be ≤ rfm_max")
-        return self
-
-
-class CampaignResponse(CampaignBase):
     campaign_id: uuid.UUID
-    budget_spent: Decimal
+    name: str
     status: str
+    target_segment_ids: list[int]
+    cashback_rate: Decimal
+    min_transaction_amount: Decimal | None = None
+    budget_total: Decimal
+    budget_spent: Decimal
+    start_date: datetime
+    end_date: datetime
+    allowed_channels: list[str] = Field(default_factory=list)
+    require_existing_behavior: bool = False
+    rate_tiers: list[dict] | None = None
+    daily_limit: Decimal | None = None
+    auto_pause: bool = True
+    rfm_min: int | None = None
+    rfm_max: int | None = None
     mcc_codes: list[str] = Field(default_factory=list)
     created_by: uuid.UUID | None = None
     # Per-категорийная мин. сумма {mcc_code: amount} (фаза 22).
@@ -301,9 +340,15 @@ class ABVariantCreate(BaseModel):
 class ABExperimentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     target_metric: str = Field(min_length=1, max_length=64)
-    start_date: datetime
-    end_date: datetime | None = None
+    start_date: UtcDatetime
+    end_date: UtcDatetime | None = None
     variants: list[ABVariantCreate] = Field(min_length=2, max_length=10)
+
+    @model_validator(mode="after")
+    def _dates_consistent(self):
+        if self.end_date is not None and self.end_date <= self.start_date:
+            raise ValueError("end_date must be strictly after start_date")
+        return self
 
     @model_validator(mode="after")
     def _weights_sum_to_one(self):
@@ -440,7 +485,8 @@ class RolePermissionsUpdate(BaseModel):
 
 class AdminUserCreate(BaseModel):
     email: str = Field(min_length=3, max_length=255)
-    password: _BcryptPassword = Field(min_length=6, max_length=128)
+    # Остальное — security.password_policy_violation, как при смене пароля.
+    password: _BcryptPassword = Field(min_length=12, max_length=128)
     full_name: str = Field(min_length=1, max_length=255)
     role: str = "ANALYST"
 
@@ -456,8 +502,17 @@ class AdminUserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     role: str | None = None
     is_active: bool | None = None
-    password: _BcryptPassword | None = Field(default=None, min_length=6,
+    password: _BcryptPassword | None = Field(default=None, min_length=12,
                                              max_length=128)
+
+    @field_validator("full_name", "role", "is_active", "password", mode="before")
+    @classmethod
+    def _not_null(cls, v: Any) -> Any:
+        # Валидатор вызывается только для присланных полей: «не менять» — это
+        # не прислать поле, а null нарушал NOT NULL → 500 (B37).
+        if v is None:
+            raise ValueError("must not be null")
+        return v
 
     @field_validator("role")
     @classmethod
@@ -527,9 +582,9 @@ class MlLimitItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     segment_bucket: str
-    min_rate: Decimal = Field(ge=0, le=100)
-    max_rate: Decimal = Field(ge=0, le=100)
-    daily_budget: Decimal = Field(ge=0)
+    min_rate: Rate
+    max_rate: Rate
+    daily_budget: Money = Field(ge=0)
     auto_approve: bool = False
     risk_level: str = "medium"
 

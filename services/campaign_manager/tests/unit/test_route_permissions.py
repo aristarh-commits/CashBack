@@ -282,7 +282,7 @@ def test_marketer_with_default_permissions_gets_no_analytics(client, auth, path)
 
 
 # ── учётки ADMIN: право users делегируемо, роль ADMIN — нет ──────────────────
-_PASSWORD = "s3cret-pass"
+_PASSWORD = "Temporary-pass-1"
 
 
 @pytest.fixture
