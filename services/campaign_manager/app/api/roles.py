@@ -83,7 +83,7 @@ async def update_permissions(
             detail=f"unknown permission keys: {sorted(unknown)}",
         )
 
-    stored = (await session.execute(_MERGE_PERMISSIONS, {
+    stored: dict[str, bool] = (await session.execute(_MERGE_PERMISSIONS, {
         "role": role,
         "patch": {k: bool(v) for k, v in payload.permissions.items()},
         "updated_at": datetime.now(UTC),

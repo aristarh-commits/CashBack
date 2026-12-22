@@ -59,14 +59,14 @@ def test_pick_variant_skewed_weights():
 def test_z_test_significant_difference():
     res = two_proportion_z_test(50, 1000, 80, 1000)
     assert res is not None
-    assert res["p_value"] < 0.01
-    assert res["diff"] == pytest.approx(0.03, abs=1e-6)
+    assert res.p_value < 0.01
+    assert res.diff == pytest.approx(0.03, abs=1e-6)
 
 
 def test_z_test_no_difference_returns_high_pvalue():
     res = two_proportion_z_test(50, 1000, 51, 1000)
     assert res is not None
-    assert res["p_value"] > 0.5
+    assert res.p_value > 0.5
 
 
 def test_z_test_zero_observations_returns_none():

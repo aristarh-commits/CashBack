@@ -50,7 +50,7 @@ async def _load_segments(session: AsyncSession) -> list[SegmentRef]:
 
     counts: dict[str, int] = {b: 0 for b in BUCKET_ORDER}
     for segment_id, n in rows:
-        bucket = bucket_of(int(segment_id))
+        bucket = bucket_of(segment_id)
         if bucket is not None:
             counts[bucket] += int(n)
 

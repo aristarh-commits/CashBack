@@ -109,7 +109,7 @@
 | **Таблица 27** — ресурсы / реплики / HPA               | [`helm/cashback/values.yaml`](../helm/cashback/values.yaml) |
 | Helm chart                                            | [`helm/cashback/`](../helm/cashback/) |
 | NetworkPolicy / Ingress                                | [`helm/cashback/templates/{networkpolicy,ingress}.yaml`](../helm/cashback/templates/) |
-| Pre-commit hooks (ruff + mypy + prettier + shellcheck) | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) |
+| Pre-commit hooks (ruff + prettier + shellcheck); mypy — `make typecheck` и CI | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) |
 | Dependabot — еженедельные обновления                  | [`.github/dependabot.yml`](../.github/dependabot.yml) |
 | CODEOWNERS                                             | [`.github/CODEOWNERS`](../.github/CODEOWNERS) |
 

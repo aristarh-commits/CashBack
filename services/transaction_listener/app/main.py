@@ -118,7 +118,7 @@ class NotificationConsumer:
         self._settings = settings
         self._selector = selector
         self._scheduler = scheduler
-        self._consumer: Optional[AIOKafkaConsumer] = None
+        self._consumer: Any = None            # AIOKafkaConsumer между start() и stop()
         self._stop = asyncio.Event()
 
     async def start(self) -> None:

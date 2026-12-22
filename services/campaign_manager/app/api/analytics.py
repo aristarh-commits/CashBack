@@ -512,12 +512,12 @@ async def daily_trend(
     # Свёртка децилей в 5 корзин на стороне API — фронтенд получает готовые
     # группы и не знает о децилях.
     agg: dict[tuple[str, str], int] = {}
-    for day, segment_id, accepted in rows:
-        bucket = bucket_of(segment_id)
+    for r in rows:
+        bucket = bucket_of(r.segment_id)
         if bucket is None:
             continue
-        key = (day.isoformat(), bucket)
-        agg[key] = agg.get(key, 0) + int(accepted)
+        key = (r.day.isoformat(), bucket)
+        agg[key] = agg.get(key, 0) + int(r.accepted)
 
     points = [
         DailyTrendPoint(date=d, segment_bucket=b, accepted=n)
@@ -573,7 +573,7 @@ async def channels(
     ).all()
     # pending (фаза 24): канал доставил, но откликов ещё нет.
     return [
-        ChannelStats(channel=ch, sent=int(s), opened=int(o), converted=int(c),
-                     pending=int(s) > 0 and int(o) == 0)
-        for ch, s, o, c in rows
+        ChannelStats(channel=r.channel, sent=r.sent, opened=r.opened,
+                     converted=r.converted, pending=r.sent > 0 and r.opened == 0)
+        for r in rows
     ]

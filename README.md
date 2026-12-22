@@ -117,7 +117,7 @@ Engine с шестью бизнес-правилами и оптимизиров
 | Orchestration      | Kubernetes + Helm                   | 1.27 / 3.13 | `helm/cashback/` |
 | CI/CD              | GitHub Actions + GHCR               | -         | `.github/workflows/` |
 | Observability      | Prometheus + OpenTelemetry          | -         | `services/*/app/main.py` |
-| Lint / Format      | ruff + mypy + prettier              | 0.6 / 1.11 / 3.3 | `ruff.toml`, `.pre-commit-config.yaml` |
+| Lint / Format      | ruff + mypy + prettier              | 0.6 / 1.11 / 3.3 | `ruff.toml`, `mypy.ini`, `.pre-commit-config.yaml` |
 
 ---
 

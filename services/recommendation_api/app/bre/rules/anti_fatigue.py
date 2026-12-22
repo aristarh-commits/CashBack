@@ -45,10 +45,12 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
 
 async def claim(ctx: RuleContext, result: RuleResult) -> bool:
     """Atomically mark the offer as shown; ``False`` — someone else just did."""
+    assert ctx.redis is not None        # PASS в evaluate бывает только с Redis
     return bool(await ctx.redis.set(result.metadata["key"], "1",
                                     ex=result.metadata["ttl"], nx=True))
 
 
 async def release(ctx: RuleContext, result: RuleResult) -> None:
     """Undo this request's own claim (the key was created by its ``SET NX``)."""
+    assert ctx.redis is not None
     await ctx.redis.delete(result.metadata["key"])

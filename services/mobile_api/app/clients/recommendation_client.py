@@ -158,6 +158,7 @@ class RecommendationClient:
                     response.raise_for_status()
                     await self._breaker.record_success()
                     return response.json()
+            raise AssertionError("unreachable: reraise=True")
         except UpstreamClientError:
             if probe:
                 await self._breaker.record_success()

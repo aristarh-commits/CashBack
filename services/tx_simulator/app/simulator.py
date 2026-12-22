@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, cast
 
 import click
 import numpy as np
@@ -252,7 +252,7 @@ def load_profiles(path: Path) -> list[UserProfile]:
         )
     profiles: list[UserProfile] = []
     with path.open("rb") as f:
-        for rec in avro_reader(f):
+        for rec in cast(Iterable[dict[str, Any]], avro_reader(f)):
             profiles.append(
                 UserProfile(
                     user_id=rec["user_id"],
@@ -368,7 +368,7 @@ def make_avro_serializer() -> AvroSerializer:
     return AvroSerializer(sr, _load_avro_schema_str())
 
 
-def _delivery_report_factory(counter: dict) -> callable:
+def _delivery_report_factory(counter: dict) -> Callable[[Any, Any], None]:
     def _on_delivery(err, msg):
         if err is not None:
             counter["err"] += 1

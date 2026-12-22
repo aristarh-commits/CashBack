@@ -213,9 +213,10 @@ class TransactionListener:
         self._settings = settings
         self._accrual = accrual_engine
         self._redis = redis_client
-        self._consumer: Optional[AIOKafkaConsumer] = None
-        self._registry: Optional[SchemaRegistryClient] = None
-        self._deserializer: Optional[AvroDeserializer] = None
+        # None — до start() и после остановки; методы ниже работают между ними.
+        self._consumer: Any = None            # AIOKafkaConsumer
+        self._registry: Any = None            # SchemaRegistryClient
+        self._deserializer: Any = None        # AvroDeserializer
         # The DLQ producer is injected (tests) or created, acks=all, on the
         # first dead letter and closed with the consumer.
         self._dlq_producer = dlq_producer

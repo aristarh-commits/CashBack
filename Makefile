@@ -28,7 +28,7 @@ endif
         tl-test tl-logs tl-emails \
         mobile-test mobile-logs mobile-shell \
         frontend-build frontend-logs frontend-types \
-        test-unit test-integration test-migrations test-e2e test-load test-all \
+        typecheck test-unit test-integration test-migrations test-e2e test-load test-all \
         helm-lint helm-template helm-package helm-deps
 
 help: ## Show this help.
@@ -300,6 +300,18 @@ frontend-types: ## Regenerate TypeScript types from the live FastAPI services.
 
 # Every suite runs even if an earlier one fails; the target fails at the end
 # and names the failed suites (set -e would hide the ones after the first).
+# Как в CI: mypy видит типы пакетов сервиса, поэтому его зависимости
+# (pip install -e "services/<svc>[dev]") должны быть установлены.
+typecheck: ## Run mypy (mypy.ini) on every service's app/.
+	@failed=""; \
+	for svc in etl recommendation_api campaign_manager transaction_listener \
+	           mobile_api ml_training tx_simulator; do \
+		echo ">>> $$svc"; \
+		( cd services/$$svc && python -m mypy --config-file ../../mypy.ini app ) \
+			|| failed="$$failed $$svc"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "!!! mypy failed:$$failed"; exit 1; fi
+
 test-unit: ## Run per-service unit suites with coverage gates.
 	@failed=""; \
 	for svc in etl recommendation_api campaign_manager transaction_listener \

@@ -157,7 +157,8 @@ class DataValidator:
     # ------------------------------------------------------------------ R5
     async def _fetch_recent_ids(self) -> set[str]:
         """Pull transaction_ids from the last 24h into ``self._recent_ids``."""
-        if self._ch is None:
+        ch = self._ch
+        if ch is None:
             self._recent_ids = set()
             return self._recent_ids
 
@@ -167,7 +168,7 @@ class DataValidator:
         )
 
         def _run() -> set[str]:
-            result = self._ch.query(sql)
+            result = ch.query(sql)
             return {row[0] for row in result.result_rows}
 
         try:

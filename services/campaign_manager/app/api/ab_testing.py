@@ -9,6 +9,7 @@ import hashlib
 import math
 import uuid
 from datetime import UTC, datetime, timezone
+from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from scipy.stats import norm
@@ -70,11 +71,18 @@ def pick_variant(bucket: float, variants: list[ABVariant]) -> ABVariant:
 # ---------------------------------------------------------------------------
 # Two-proportion z-test
 # ---------------------------------------------------------------------------
+class ZTestResult(NamedTuple):
+    z: float
+    p_value: float
+    diff: float
+    ci: tuple[float, float]
+
+
 def two_proportion_z_test(
     successes_a: int, n_a: int,
     successes_b: int, n_b: int,
     alpha: float = 0.05,
-) -> dict[str, float | tuple[float, float]] | None:
+) -> ZTestResult | None:
     if n_a == 0 or n_b == 0:
         return None
     p_a = successes_a / n_a
@@ -91,7 +99,7 @@ def two_proportion_z_test(
     z_alpha = norm.ppf(1 - alpha / 2)
     diff = p_b - p_a
     ci = (diff - z_alpha * se_diff, diff + z_alpha * se_diff)
-    return {"z": z, "p_value": p_value, "diff": diff, "ci": ci}
+    return ZTestResult(z=z, p_value=p_value, diff=diff, ci=ci)
 
 
 # ---------------------------------------------------------------------------
@@ -368,13 +376,12 @@ async def experiment_results(
     if control is None:
         raise HTTPException(status_code=409, detail="experiment has no control variant")
     others = [v for v in variants if not v.is_control]
-    if treatment_id is None:
-        treatment = others[0]
-    else:
-        treatment = next((v for v in others if v.variant_id == treatment_id), None)
-        if treatment is None:
+    if treatment_id is not None:
+        others = [v for v in others if v.variant_id == treatment_id]
+        if not others:
             raise HTTPException(status_code=404,
                                 detail="treatment variant not found in this experiment")
+    treatment = others[0]
 
     stats: dict[uuid.UUID, ABVariantStats] = {}
     total_n = 0
@@ -407,10 +414,8 @@ async def experiment_results(
         diff = stats[treatment.variant_id].rate - stats[control.variant_id].rate
         z = p = ci = None
     else:
-        diff = float(z_res["diff"])
-        z = float(z_res["z"])
-        p = float(z_res["p_value"])
-        ci = (round(z_res["ci"][0], 6), round(z_res["ci"][1], 6))
+        diff, z, p = float(z_res.diff), float(z_res.z), float(z_res.p_value)
+        ci = (round(z_res.ci[0], 6), round(z_res.ci[1], 6))
 
     badge = _significance_badge(
         p, total_n,

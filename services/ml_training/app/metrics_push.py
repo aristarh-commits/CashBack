@@ -33,7 +33,7 @@ def push_ml_metrics(
     gateway_url: str | None = None,
 ) -> bool:
     """Отправить итог промоушена: PSI (алерт ModelDriftDetected) и вердикт."""
-    url = gateway_url or os.getenv("PUSHGATEWAY_URL", "http://pushgateway:9091")
+    url = gateway_url or os.getenv("PUSHGATEWAY_URL") or "http://pushgateway:9091"
     registry = CollectorRegistry()
 
     if max_psi is not None:

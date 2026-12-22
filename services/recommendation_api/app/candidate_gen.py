@@ -92,7 +92,8 @@ class CandidateGenerator:
 
     def _swap(self, parts: dict[str, Any], run_id: str | None) -> None:
         """Replace every piece at once (no await in between)."""
-        self._user_emb = parts["user_emb"]
+        user_emb: np.ndarray = parts["user_emb"]
+        self._user_emb = user_emb
         self._item_emb = parts["item_emb"]
         self._index = parts["index"]
         self._user_to_idx = parts["user_to_idx"]
@@ -101,7 +102,7 @@ class CandidateGenerator:
         self._loaded = True
         log.info(
             "candidate_gen_loaded users=%d items=%d dim=%d",
-            len(self._user_to_idx), len(self._items), self._user_emb.shape[1],
+            len(self._user_to_idx), len(self._items), user_emb.shape[1],
         )
 
     def _load_from_dir(self, root: Path) -> None:

@@ -48,6 +48,7 @@ async def claim(ctx: RuleContext, result: RuleResult) -> bool:
     An over-limit ``INCR`` is not undone: the counter is at or above the cap
     either way, and a DECR racing the window's expiry could leave a key with
     no TTL."""
+    assert ctx.redis is not None        # PASS в evaluate бывает только с Redis
     key = _key(ctx.user_id)
     await ctx.redis.set(key, "0", ex=COUNTER_TTL, nx=True)
     return int(await ctx.redis.incr(key)) <= int(result.metadata["limit"])

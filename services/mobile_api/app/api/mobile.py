@@ -335,20 +335,20 @@ async def get_mobile_recommendations(
             campaign_name=(ctx or {}).get("name"),
         ))
 
-    for row in resurfaced:
-        info = lookup(row.mcc_code)
-        ctx = campaigns.get(row.campaign_id) or {}
+    for offer in resurfaced:
+        info = lookup(offer.mcc_code)
+        ctx = campaigns.get(offer.campaign_id) or {}
         mobile_items.append(MobileRecommendation(
-            recommendation_id=row.recommendation_id,
-            mcc_code=row.mcc_code,
+            recommendation_id=offer.recommendation_id,
+            mcc_code=offer.mcc_code,
             category_name=info.name,
-            category_icon_url=icon_url(settings.cdn_base_url, row.mcc_code),
+            category_icon_url=icon_url(settings.cdn_base_url, offer.mcc_code),
             cashback_rate=_format_rate(ctx.get("cashback_rate")),
-            expires_at=row.expires_at,
+            expires_at=offer.expires_at,
             terms_summary=_trim(info.terms_summary, 140),
             deeplink=settings.deeplink_template.format(
-                recommendation_id=str(row.recommendation_id)),
-            campaign_id=uuid.UUID(row.campaign_id),
+                recommendation_id=str(offer.recommendation_id)),
+            campaign_id=uuid.UUID(offer.campaign_id),
             campaign_name=ctx.get("name"),
             resurfaced=True,
         ))

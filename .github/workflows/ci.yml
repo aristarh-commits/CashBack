@@ -3,8 +3,8 @@
 #
 # Stages (chapter 3.3, listing 3.16):
 #
-#   1. lint-and-type — ruff + ruff format + mypy + frontend lint/tsc   ≤ 60 s
-#   2. unit          — per-service unit tests + coverage gate (matrix,
+#   1. lint-and-type — ruff + ruff format + frontend lint/tsc          ≤ 60 s
+#   2. unit          — mypy + unit tests + coverage gate (matrix,
 #                      one clean environment per service)
 #      integration   — repo-level tests/integration (testcontainers)
 #      service-integration — mobile_api / ml_training / etl /
@@ -51,7 +51,7 @@ env:
 
 jobs:
   # =====================================================================
-  # 1) lint-and-type — Python lint/format/mypy across 3.11+3.12,
+  # 1) lint-and-type — Python lint/format across 3.11+3.12,
   #     plus frontend lint + tsc --noEmit. Target: ≤60 s.
   # =====================================================================
   lint-and-type:
@@ -78,24 +78,13 @@ jobs:
       - name: Install lint tools
         run: |
           python -m pip install --upgrade pip
-          pip install \
-            "ruff==0.6.9" \
-            "mypy==1.11.2"
+          pip install "ruff==0.6.9"
 
       - name: Ruff lint
         run: ruff check services scripts tests db_migrations
 
       - name: Ruff format check
         run: ruff format --check services scripts tests db_migrations
-        continue-on-error: true   # not yet enforced repo-wide
-
-      - name: Mypy (best-effort, non-blocking)
-        run: |
-          for svc in services/*/app; do
-            echo ">>> mypy $svc"
-            mypy --ignore-missing-imports --no-strict-optional \
-                 --show-error-codes --pretty "$svc" || true
-          done
 
       - name: Set up Node 20
         if: matrix.python-version == '3.11'
@@ -164,6 +153,16 @@ jobs:
             pip install -r "$svc/requirements.lock"
           fi
           pip install -e "${svc}[dev]"
+
+      # Mypy — отдельное venv, а типы пакетов берёт из окружения сервиса: без
+      # них почти всё стало бы Any. Строгость — в mypy.ini.
+      - name: Mypy
+        working-directory: services/${{ matrix.service }}
+        run: |
+          python -m venv "$RUNNER_TEMP/mypy"
+          "$RUNNER_TEMP/mypy/bin/pip" install -q "mypy==1.11.2"
+          "$RUNNER_TEMP/mypy/bin/mypy" --config-file ../../mypy.ini \
+            --python-executable "$(which python)" --pretty app
 
       - name: Unit tests with coverage gate
         working-directory: services/${{ matrix.service }}

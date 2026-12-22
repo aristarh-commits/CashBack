@@ -34,25 +34,9 @@ repos:
         name: ruff (format)
         files: ^(services|scripts|tests|db_migrations)/
 
-  # ── Python — mypy on per-service `app/` packages ─────────────────
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.11.2
-    hooks:
-      - id: mypy
-        name: mypy (services/*/app)
-        args:
-          - --ignore-missing-imports
-          - --no-strict-optional
-          - --pretty
-          - --show-error-codes
-        files: ^services/[^/]+/app/.*\.py$
-        # Avoid building a giant type-graph on commit; one file at a time.
-        pass_filenames: true
-        require_serial: false
-        additional_dependencies:
-          - pydantic>=2.0
-          - types-redis
-          - types-PyYAML
+  # Mypy здесь нет намеренно: без пакетов сервиса он почти ничего не видит, а
+  # одноимённые пакеты `app` разных сервисов в одном запуске конфликтуют.
+  # Проверка — `make typecheck` и джоба unit в CI (mypy.ini).
 
   # ── Frontend — prettier (TS/TSX/JSON/MD) ─────────────────────────
   - repo: https://github.com/pre-commit/mirrors-prettier
