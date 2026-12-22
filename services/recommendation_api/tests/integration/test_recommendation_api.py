@@ -873,9 +873,8 @@ async def test_r7_falls_back_to_postgres_limits_when_snapshot_is_missing(stack, 
     """B52: снапшота в Redis нет (campaign_manager не работает дольше TTL) —
     R7 берёт ml_limits из Postgres: дефолты миграции 004 (mass — до 7%) и
     глобальный выключатель действуют. Раньше без снапшота R7 пропускал всё."""
-    from sqlalchemy import text
-
     from app.bre.rules import ml_rate_cap
+    from sqlalchemy import text
 
     await stack["redis"].delete("ml_limits:snapshot")
     ml_rate_cap._reset_cache()
