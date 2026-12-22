@@ -6,7 +6,13 @@
 """
 from __future__ import annotations
 
-from app.api.analytics import FUNNEL_STAGES, _deciles_for, _delta_pct, _funnel_steps
+from app.api.analytics import (
+    FUNNEL_STAGES,
+    MIN_TREND_BASE,
+    _deciles_for,
+    _delta_pct,
+    _funnel_steps,
+)
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -22,9 +28,17 @@ def test_deciles_for_none_without_filter():
 
 
 def test_delta_pct():
-    assert _delta_pct(110, 100) == 10.0
-    assert _delta_pct(80, 100) == -20.0
-    assert _delta_pct(5, 0) == 0.0      # нет базы → 0
+    assert _delta_pct(110, 100, n_now=110, n_prev=100) == 10.0
+    assert _delta_pct(80, 100, n_now=80, n_prev=100) == -20.0
+    assert _delta_pct(5, 0, n_now=50, n_prev=50) is None      # нет базы
+
+
+def test_delta_pct_is_none_on_small_base():
+    # B11: 194 показа против 14 — не «▲1286 %», а «—».
+    assert _delta_pct(194, 14, n_now=194, n_prev=14) is None
+    assert _delta_pct(14, 194, n_now=14, n_prev=194) is None
+    n = MIN_TREND_BASE
+    assert _delta_pct(0.2, 0.1, n_now=n, n_prev=n) == 100.0  # CTR: база — показы
 
 
 # ── funnel pending contract ───────────────────────────────────────────────────

@@ -1594,21 +1594,40 @@
         "type": "object"
       },
       "KpiTrends": {
+        "description": "% к предыдущему периоду той же длины; null — база слишком мала для\nсравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11).",
         "properties": {
           "ctr": {
-            "default": 0.0,
-            "title": "Ctr",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctr"
           },
           "reach": {
-            "default": 0.0,
-            "title": "Reach",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reach"
           },
           "spent": {
-            "default": 0.0,
-            "title": "Spent",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spent"
           }
         },
         "title": "KpiTrends",

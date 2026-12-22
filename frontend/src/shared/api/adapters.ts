@@ -253,7 +253,8 @@ export interface UiKpis {
   spent: number;
   budget: number;
   ctr: number;              // в процентах (18.4)
-  trends: { reach: number; spent: number; ctr: number };
+  // % к предыдущему периоду; null — база мала для сравнения (B11) → «—».
+  trends: { reach: number | null; spent: number | null; ctr: number | null };
   hasData: boolean;
 }
 
@@ -265,9 +266,9 @@ export function kpiFromApi(resp: import('./types').KpiResponse): UiKpis {
     budget: num(resp.budget),
     ctr: Math.round((resp.avg_ctr ?? 0) * 1000) / 10,  // доля → %
     trends: {
-      reach: resp.trends?.reach ?? 0,
-      spent: resp.trends?.spent ?? 0,
-      ctr: resp.trends?.ctr ?? 0,
+      reach: resp.trends?.reach ?? null,
+      spent: resp.trends?.spent ?? null,
+      ctr: resp.trends?.ctr ?? null,
     },
     hasData: !!resp.has_data,
   };

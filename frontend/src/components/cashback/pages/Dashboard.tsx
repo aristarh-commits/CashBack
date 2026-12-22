@@ -8,7 +8,7 @@ import {
   MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
 } from "@/data/mockData";
 import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
+  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel,
   Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
   STATUS_CONFIG,
 } from "../UI";
@@ -247,6 +247,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
           value={fmt(kpis.reach)}
           sub="уникальных клиентов"
           trend={isLive ? liveKpis?.trends.reach : trendReach}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 200)" icon="users"
         />
         <StatCard
@@ -254,6 +255,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
           value={fmtRub(kpis.spent)}
           sub={kpis.budget > 0 ? `из ${fmtRub(kpis.budget)} бюджета` : "бюджет не задан"}
           trend={isLive ? liveKpis?.trends.spent : trendSpent}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 30)" icon="banknote"
         />
         <StatCard
@@ -261,6 +263,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
           value={kpis.ctr.toFixed(1) + "%"}
           sub="по выбранным кампаниям"
           trend={isLive ? liveKpis?.trends.ctr : trendCTR}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 160)" icon="target"
         />
       </div>

@@ -51,8 +51,25 @@ export function Card({ children, style = {}, onClick, hover = false }) {
 }
 
 // ── Stat Card ─────────────────────────────────────────────────────────────────
-export function StatCard({ label, value, sub, trend, color = "oklch(0.65 0.18 230)", icon }) {
-  const up = trend > 0;
+/** Подпись тренда для выбранного периода: «vs пред. 30 дн.» (B11). */
+export function trendLabel(period) {
+  const days = { "7d": 7, "30d": 30, "90d": 90 }[period];
+  return days ? `vs пред. ${days} дн.` : "vs пред. период";
+}
+
+/** Значение тренда: null — «—» (база мала), больше 999 % — «>999%» (B11). */
+export function formatTrend(trend) {
+  if (trend == null || !Number.isFinite(trend)) return "—";
+  const abs = Math.abs(trend);
+  return abs > 999 ? ">999%" : `${abs}%`;
+}
+
+// trend: число — дельта в %; null — сравнивать не с чем («—»); undefined —
+// строки тренда нет вовсе.
+export function StatCard({ label, value, sub, trend, trendCaption = "vs пред. период",
+                           color = "oklch(0.65 0.18 230)", icon }) {
+  const known = trend != null && Number.isFinite(trend);
+  const up = known && trend > 0;
   return (
     <Card style={{ padding: "20px 24px" }}>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
@@ -75,11 +92,14 @@ export function StatCard({ label, value, sub, trend, color = "oklch(0.65 0.18 23
         )}
       </div>
       {trend !== undefined && (
-        <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 4 }}>
-          <span style={{ color: up ? "#16a34a" : "#dc2626", fontSize: 12, fontWeight: 600 }}>
-            {up ? "▲" : "▼"} {Math.abs(trend)}%
+        <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 4 }}
+             data-testid="stat-trend"
+             title={known ? undefined : "Мало данных для сравнения периодов"}>
+          <span style={{ color: !known ? "#8896a8" : up ? "#16a34a" : "#dc2626",
+                         fontSize: 12, fontWeight: 600 }}>
+            {known ? (up ? "▲ " : trend < 0 ? "▼ " : "") : ""}{formatTrend(trend)}
           </span>
-          <span style={{ fontSize: 12, color: "#8896a8" }}>vs прошлый месяц</span>
+          <span style={{ fontSize: 12, color: "#8896a8" }}>{trendCaption}</span>
         </div>
       )}
     </Card>

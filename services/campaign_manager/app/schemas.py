@@ -478,9 +478,11 @@ class ChannelStats(BaseModel):
 # чтобы цифры сходились (не считаются на клиенте).
 # ---------------------------------------------------------------------------
 class KpiTrends(BaseModel):
-    reach: float = 0.0           # % vs предыдущий период
-    spent: float = 0.0
-    ctr: float = 0.0
+    """% к предыдущему периоду той же длины; null — база слишком мала для
+    сравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11)."""
+    reach: float | None = None
+    spent: float | None = None
+    ctr: float | None = None
 
 
 class KpiResponse(BaseModel):

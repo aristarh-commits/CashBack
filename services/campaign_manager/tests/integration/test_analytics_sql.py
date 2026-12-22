@@ -318,3 +318,25 @@ async def test_top_campaigns_conversion_rate_is_paid_share_of_accepted(stack):
 
     assert await top("ctr") == {str(x): 0.5, str(y): 0.25}
     assert await top("conversion_rate") == {str(x): 0.5, str(y): 1.0}
+
+
+# ── B11: тренды KPI при малой базе — null, а не ▲1286 % ──────────────────────
+async def test_kpi_trends_need_a_base_in_both_periods(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5,))
+    uid = await _user(e, segment=5)
+    prev = _now() - timedelta(days=45)            # предыдущий 30-дневный период
+    for i in range(40):                           # текущий: 40 показов, 20 принято
+        await _rec(e, uid, cid, status="ACCEPTED" if i % 2 else "DECLINED")
+    for _ in range(5):                            # прошлый: 5 показов
+        await _rec(e, uid, cid, status="ACCEPTED", generated_at=prev)
+    k = await _kpis(stack)
+    assert k["trends"] == {"reach": None, "spent": None, "ctr": None}
+
+    for i in range(30):                           # прошлый: 35 показов, 10 принято
+        await _rec(e, uid, cid, status="ACCEPTED" if i < 5 else "DECLINED",
+                   generated_at=prev)
+    k = await _kpis(stack)
+    assert k["trends"]["reach"] == round((40 - 35) / 35 * 100, 1)
+    assert k["trends"]["ctr"] == round((0.5 - 10 / 35) / (10 / 35) * 100, 1)
+    assert k["trends"]["spent"] is None           # начислений нет ни в одном

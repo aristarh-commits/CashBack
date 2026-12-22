@@ -56,10 +56,17 @@ def _safe_pct(child: int, parent: int) -> float:
     return round((parent - child) / parent * 100.0, 2)
 
 
-def _delta_pct(now: float, prev: float) -> float:
-    """Дельта текущего периода к предыдущему, %."""
-    if prev <= 0:
-        return 0.0
+# Минимум наблюдений (показов / начислений) в КАЖДОМ из двух периодов, чтобы
+# дельта что-то значила (B11): сид кладёт почти всё в последние недели, и
+# сравнение с почти пустым прошлым периодом давало ▲1286 %.
+MIN_TREND_BASE = 30
+
+
+def _delta_pct(now: float, prev: float, *, n_now: int, n_prev: int) -> float | None:
+    """Дельта текущего периода к предыдущему, % — или None («—» в UI), если
+    в любом из периодов меньше ``MIN_TREND_BASE`` наблюдений или базы нет."""
+    if min(n_now, n_prev) < MIN_TREND_BASE or prev <= 0:
+        return None
     return round((now - prev) / prev * 100.0, 1)
 
 
@@ -190,8 +197,11 @@ async def _rec_count(session, *, since, until, campaign_ids, deciles,
     return int((await session.execute(q)).scalar_one() or 0)
 
 
-async def _accrual_sum(session, *, since, until, campaign_ids, deciles) -> float:
-    q = select(func.coalesce(func.sum(CashbackAccrual.cashback_amount), 0)).where(
+async def _accrual_sum(session, *, since, until, campaign_ids,
+                       deciles) -> tuple[float, int]:
+    """Сумма начислений за период и их число (база тренда)."""
+    q = select(func.coalesce(func.sum(CashbackAccrual.cashback_amount), 0),
+               func.count()).where(
         CashbackAccrual.accrued_at >= since,
         CashbackAccrual.accrued_at < until,
     )
@@ -200,7 +210,8 @@ async def _accrual_sum(session, *, since, until, campaign_ids, deciles) -> float
     if deciles is not None:
         q = q.where(CashbackAccrual.user_id.in_(
             select(User.user_id).where(User.segment_id.in_(deciles))))
-    return float((await session.execute(q)).scalar_one() or 0)
+    total, n = (await session.execute(q)).one()
+    return float(total or 0), int(n or 0)
 
 
 @router.get("/kpis", response_model=KpiResponse)
@@ -256,17 +267,18 @@ async def kpis(
     acc_prev = await _rec_count(session, since=prev_since, until=cur_since,
                                 campaign_ids=ids_filter, deciles=deciles,
                                 accepted=True)
-    spent_now = await _accrual_sum(session, since=cur_since, until=now,
-                                   campaign_ids=ids_filter, deciles=deciles)
-    spent_prev = await _accrual_sum(session, since=prev_since, until=cur_since,
-                                    campaign_ids=ids_filter, deciles=deciles)
+    spent_now, n_acc_now = await _accrual_sum(
+        session, since=cur_since, until=now, campaign_ids=ids_filter, deciles=deciles)
+    spent_prev, n_acc_prev = await _accrual_sum(
+        session, since=prev_since, until=cur_since, campaign_ids=ids_filter,
+        deciles=deciles)
 
     avg_ctr = round(acc_now / recv_now, 6) if recv_now else 0.0
     ctr_prev = acc_prev / recv_prev if recv_prev else 0.0
     trends = KpiTrends(
-        reach=_delta_pct(recv_now, recv_prev),
-        spent=_delta_pct(spent_now, spent_prev),
-        ctr=_delta_pct(avg_ctr, ctr_prev),
+        reach=_delta_pct(recv_now, recv_prev, n_now=recv_now, n_prev=recv_prev),
+        spent=_delta_pct(spent_now, spent_prev, n_now=n_acc_now, n_prev=n_acc_prev),
+        ctr=_delta_pct(avg_ctr, ctr_prev, n_now=recv_now, n_prev=recv_prev),
     )
     return KpiResponse(
         campaigns_count=len(campaigns),

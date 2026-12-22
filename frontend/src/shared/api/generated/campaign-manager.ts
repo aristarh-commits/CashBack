@@ -1380,23 +1380,18 @@ export interface components {
             spent: string;
             trends: components["schemas"]["KpiTrends"];
         };
-        /** KpiTrends */
+        /**
+         * KpiTrends
+         * @description % к предыдущему периоду той же длины; null — база слишком мала для
+         *     сравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11).
+         */
         KpiTrends: {
-            /**
-             * Ctr
-             * @default 0
-             */
-            ctr: number;
-            /**
-             * Reach
-             * @default 0
-             */
-            reach: number;
-            /**
-             * Spent
-             * @default 0
-             */
-            spent: number;
+            /** Ctr */
+            ctr?: number | null;
+            /** Reach */
+            reach?: number | null;
+            /** Spent */
+            spent?: number | null;
         };
         /** LoginRequest */
         LoginRequest: {

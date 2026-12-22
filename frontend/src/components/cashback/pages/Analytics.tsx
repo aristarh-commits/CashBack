@@ -8,7 +8,7 @@ import {
   MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
 } from "@/data/mockData";
 import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
+  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel,
   Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
   STATUS_CONFIG,
 } from "../UI";
@@ -362,10 +362,10 @@ function Analytics({ currentUser, campaigns: CAMPAIGNS, isLive, segments, mccCat
 
       {/* Summary KPIs — fully reactive. Фиктивные %-тренды скрываем в live. */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
-        <StatCard label="Целевая аудитория"    value={fmt(kpis.audience)}     sub="клиентов в выборке"           trend={isLive ? undefined : trendAudience} color="oklch(0.65 0.18 230)" icon="users" />
-        <StatCard label="Приняли предложение"  value={hasData ? fmt(kpis.accepted)  : "—"} sub={hasData ? `${kpis.acceptRate}% от охвата`    : "нет данных"} trend={hasData && !isLive ? trendAccepted : undefined} color="oklch(0.65 0.18 160)" icon="circle-check" />
-        <StatCard label="Совершили транзакцию" value={hasData ? fmt(kpis.transacted) : "—"} sub={hasData ? `${kpis.transRate}% от принявших`  : "нет данных"} trend={hasData && !isLive ? trendTransact : undefined} color="oklch(0.65 0.18 40)"  icon="credit-card" />
-        <StatCard label="Выдано кэшбэка"       value={hasData ? fmtRub(kpis.totalCashback) : "—"} sub={hasData ? `ср. ₽${kpis.avgCashback} на клиента` : "нет данных"} trend={hasData && !isLive ? trendCashback : undefined} color="oklch(0.65 0.18 200)" icon="wallet" />
+        <StatCard label="Целевая аудитория"    value={fmt(kpis.audience)}     sub="клиентов в выборке"           trend={isLive ? undefined : trendAudience} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 230)" icon="users" />
+        <StatCard label="Приняли предложение"  value={hasData ? fmt(kpis.accepted)  : "—"} sub={hasData ? `${kpis.acceptRate}% от охвата`    : "нет данных"} trend={hasData && !isLive ? trendAccepted : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 160)" icon="circle-check" />
+        <StatCard label="Совершили транзакцию" value={hasData ? fmt(kpis.transacted) : "—"} sub={hasData ? `${kpis.transRate}% от принявших`  : "нет данных"} trend={hasData && !isLive ? trendTransact : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 40)"  icon="credit-card" />
+        <StatCard label="Выдано кэшбэка"       value={hasData ? fmtRub(kpis.totalCashback) : "—"} sub={hasData ? `ср. ₽${kpis.avgCashback} на клиента` : "нет данных"} trend={hasData && !isLive ? trendCashback : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 200)" icon="wallet" />
       </div>
 
       {/* Pending banner for new campaigns */}

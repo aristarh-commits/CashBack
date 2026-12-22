@@ -126,10 +126,11 @@ export interface FunnelResponse {
 }
 
 // ── Aggregated KPIs (фаза 24) ───────────────────────────────────────────────
+/** % к предыдущему периоду; null — база слишком мала для сравнения (B11). */
 export interface KpiTrends {
-  reach: number;
-  spent: number;
-  ctr: number;
+  reach: number | null;
+  spent: number | null;
+  ctr: number | null;
 }
 
 export interface KpiResponse {
