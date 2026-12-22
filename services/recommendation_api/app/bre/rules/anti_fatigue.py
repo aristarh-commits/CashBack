@@ -4,10 +4,12 @@ Suppresses an offer that has already been shown to this user for the
 same campaign in the last ``ANTI_FATIGUE_TTL_DAYS`` (default 14).
 
 Implementation: Redis key ``recent_offer:{user_id}:{campaign_id}``
-with a TTL.  ``evaluate`` only *checks* the key; ``mark`` *sets* it, and
-the engine calls it once the whole chain has passed (B28), so that the
-very next inference run for the same pair returns REJECT while a
-candidate that R5/R6 reject stays unmarked.
+with a TTL.  ``evaluate`` only *checks* the key (a cheap pre-filter);
+``claim`` *takes* it with ``SET NX EX`` once the whole chain has passed
+(B28): a candidate that R5/R6 reject stays unmarked, and of two concurrent
+requests for the same pair only one shows the offer (the other gets
+``False`` — no duplicate push). ``release`` gives back a claim this request
+made when a later claim (R4) fails.
 """
 from __future__ import annotations
 
@@ -41,6 +43,12 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
     return RuleResult.passed_(RULE_NAME, key=key, ttl=ttl)
 
 
-async def mark(ctx: RuleContext, result: RuleResult) -> None:
-    """Mark the offer as shown so later calls within the TTL are filtered."""
-    await ctx.redis.setex(result.metadata["key"], result.metadata["ttl"], "1")
+async def claim(ctx: RuleContext, result: RuleResult) -> bool:
+    """Atomically mark the offer as shown; ``False`` — someone else just did."""
+    return bool(await ctx.redis.set(result.metadata["key"], "1",
+                                    ex=result.metadata["ttl"], nx=True))
+
+
+async def release(ctx: RuleContext, result: RuleResult) -> None:
+    """Undo this request's own claim (the key was created by its ``SET NX``)."""
+    await ctx.redis.delete(result.metadata["key"])

@@ -792,3 +792,17 @@ async def test_unknown_user_is_404_on_both_routes(client):
         resp = await _call(client, path, issuer)
         assert resp.status_code == 404
         assert "feature store" in resp.json()["detail"]
+
+
+async def test_concurrent_serving_shows_each_offer_once(stack, client):
+    """B28 на настоящем Redis: параллельные выдачи одному клиенту — каждый
+    оффер (клиент × кампания) показан один раз (SET NX), счётчик R4 равен
+    числу показов (INCR, без потерянных инкрементов) и не продлевает окно.
+    Раньше GET → SETEX: оба запроса видели «не показан» — дубль пуша."""
+    uid = await _seed_user(stack)
+    answers = await asyncio.gather(*(_offers(client, uid) for _ in range(6)))
+    shown = [cid for offers in answers for cid in offers.values()]
+    assert sorted(shown) == sorted(stack["campaigns"].values())   # каждый — ровно раз
+    r = stack["redis"]
+    assert await r.get(f"rec_count:{uid}") == str(len(shown))
+    assert 0 < await r.ttl(f"rec_count:{uid}") <= 24 * 3600

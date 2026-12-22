@@ -39,21 +39,48 @@ def _campaign(**overrides) -> dict:
 
 
 class FakeRedis:
-    """Trivial in-memory async Redis stub."""
-    def __init__(self) -> None:
+    """Trivial in-memory async Redis stub.
+
+    ``rival`` — keys a concurrent request writes right before this one's
+    claim of the same key (SET NX / INCR): a deterministic race (B28)."""
+    def __init__(self, rival: set[str] | None = None) -> None:
         self.data: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
         self.calls: list[tuple[str, str]] = []
+        self.rival = set(rival or ())
+
+    def _rival_first(self, key: str, value: str) -> None:
+        if key in self.rival and key not in self.data:   # соперник создал ключ
+            self.rival.discard(key)
+            self.data[key] = value
 
     async def get(self, key: str):
         self.calls.append(("get", key))
         return self.data.get(key)
 
-    async def setex(self, key: str, ttl: int, value: str):
-        self.calls.append(("setex", key))
+    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False):
+        self.calls.append(("set", key))
+        if nx:
+            self._rival_first(key, value)
+            if key in self.data:
+                return None
         self.data[key] = value
-        self.ttls[key] = ttl
+        if ex is not None:
+            self.ttls[key] = ex
         return True
+
+    async def incr(self, key: str) -> int:
+        self.calls.append(("incr", key))
+        if key in self.rival:      # соперник занял слот перед нами
+            self.rival.discard(key)
+            self.data[key] = str(int(self.data.get(key, "0")) + 1)
+        self.data[key] = str(int(self.data.get(key, "0")) + 1)
+        return int(self.data[key])
+
+    async def delete(self, key: str) -> int:
+        self.calls.append(("delete", key))
+        self.ttls.pop(key, None)
+        return 1 if self.data.pop(key, None) is not None else 0
 
     def writes(self) -> list[tuple[str, str]]:
         return [c for c in self.calls if c[0] != "get"]
@@ -285,7 +312,7 @@ async def test_channel_reject_does_not_hide_campaign_on_other_channel(settings):
 
 async def test_full_pass_marks_offer_and_counts_it(settings):
     redis = FakeRedis()
-    redis.data[COUNT_KEY] = "2"
+    redis.data[COUNT_KEY], redis.ttls[COUNT_KEY] = "2", 3600   # окно открыто ранее
 
     verdict = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
 
@@ -293,11 +320,41 @@ async def test_full_pass_marks_offer_and_counts_it(settings):
     assert redis.data[RECENT_KEY] == "1"
     assert redis.ttls[RECENT_KEY] == 14 * 24 * 3600
     assert redis.data[COUNT_KEY] == "3"
-    assert redis.ttls[COUNT_KEY] == 24 * 3600
+    assert redis.ttls[COUNT_KEY] == 3600       # показ не продлевает окно 24 ч
 
     again = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
     assert again.rule == "R3_anti_fatigue"
     assert again.outcome is RuleOutcome.REJECT
+
+
+async def test_first_show_opens_a_24h_window(settings):
+    redis = FakeRedis()
+    verdict = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
+    assert verdict.outcome is RuleOutcome.PASS
+    assert (redis.data[COUNT_KEY], redis.ttls[COUNT_KEY]) == ("1", 24 * 3600)
+
+
+async def test_concurrent_show_of_the_same_offer_is_rejected(settings):
+    """Соперник показал этот оффер между проверкой R3 и захватом: SET NX не
+    проходит → R3 REJECT, лимит R4 не тратится (раньше GET → SETEX: оба
+    запроса показывали оффер — дубль пуша)."""
+    redis = FakeRedis(rival={RECENT_KEY})
+    verdict = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
+    assert (verdict.outcome, verdict.rule) == (RuleOutcome.REJECT, "R3_anti_fatigue")
+    assert verdict.metadata["concurrent"] is True
+    assert COUNT_KEY not in redis.data
+
+
+async def test_last_slot_taken_concurrently_releases_the_offer(settings):
+    """Соперник занял последний слот R4 между проверкой и INCR: оффер не
+    показан — R4 REJECT, захват R3 отпущен (кампанию не прячем на 14 дней)."""
+    redis = FakeRedis(rival={COUNT_KEY})
+    redis.data[COUNT_KEY], redis.ttls[COUNT_KEY] = str(settings.frequency_gate_per_24h - 1), 600
+    verdict = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
+    assert (verdict.outcome, verdict.rule) == (RuleOutcome.REJECT, "R4_frequency_gate")
+    assert RECENT_KEY not in redis.data
+    assert int(redis.data[COUNT_KEY]) > settings.frequency_gate_per_24h
+    assert redis.ttls[COUNT_KEY] == 600
 
 
 async def test_skipped_rule_sets_no_mark(settings):
