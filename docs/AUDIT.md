@@ -247,10 +247,10 @@ Redis + реальные сервисы + Playwright по реальному UI)
 
 ### P2 — надёжность
 
-- [ ] **B37** PATCH кампании: явные `null` → 500 (`campaigns.py:316-330`); `rfm_min > rfm_max` коммитится, после чего **весь** `GET /campaigns` отдаёт 500 (`schemas.py:117-125`); `min_tx_amounts` без `mcc_codes` молча игнорируется (`:318`); список не возвращает минимумы по категориям → редактирование черновика их затирает (`:191-199`); смешанные naive/aware даты → 500 (`schemas.py:47-51`); нет `max_digits` у сумм (`schemas.py:157`); `PATCH /auth/users` с `null` → 500 (`auth.py:164-178`)
-- [ ] **B38** Гонки статусов: `patch_status` и планировщик пишут без compare-and-set → COMPLETED-кампания может «ожить» (`campaigns.py:388-397`, `scheduling.py:164-193`)
-- [ ] **B39** Kill-switch ML-лимитов «открыт при сбое»: ошибка публикации в Redis глотается, PUT отвечает 200; republish — последний шаг общего try в тике (`ml_limits.py:125-128`, `scheduling.py:219-226`)
-- [ ] **B40** Зависимости при старте: ClickHouse-клиент campaign_manager остаётся `None` навсегда → `/health/ready` 503 (`main.py:81-90`); readiness rec_api требует MLflow и ClickHouse (`health.py:193-209`); один CH-клиент с общим session_id из многих потоков → `SESSION_IS_LOCKED` → 404 (`feature_store.py:70-79`)
+- [x] **B37** PATCH кампании: явные `null` → 500 (`campaigns.py:316-330`); `rfm_min > rfm_max` коммитится, после чего **весь** `GET /campaigns` отдаёт 500 (`schemas.py:117-125`); `min_tx_amounts` без `mcc_codes` молча игнорируется (`:318`); список не возвращает минимумы по категориям → редактирование черновика их затирает (`:191-199`); смешанные naive/aware даты → 500 (`schemas.py:47-51`); нет `max_digits` у сумм (`schemas.py:157`); `PATCH /auth/users` с `null` → 500 (`auth.py:164-178`)
+- [x] **B38** Гонки статусов: `patch_status` и планировщик пишут без compare-and-set → COMPLETED-кампания может «ожить» (`campaigns.py:388-397`, `scheduling.py:164-193`)
+- [x] **B39** Kill-switch ML-лимитов «открыт при сбое»: ошибка публикации в Redis глотается, PUT отвечает 200; republish — последний шаг общего try в тике (`ml_limits.py:125-128`, `scheduling.py:219-226`)
+- [x] **B40** Зависимости при старте: ClickHouse-клиент campaign_manager остаётся `None` навсегда → `/health/ready` 503 (`main.py:81-90`); readiness rec_api требует MLflow и ClickHouse (`health.py:193-209`); один CH-клиент с общим session_id из многих потоков → `SESSION_IS_LOCKED` → 404 (`feature_store.py:70-79`)
 - [x] **B41** Реестр моделей: без `training_fingerprint.json` берутся ключи признаков как попало → shape error на каждом запросе (`recommendations.py:245`); после rollback holdout получает только что откаченную модель (`model_registry.py:172-178`); генератор кандидатов берёт последний run MLflow без фильтра `FINISHED` и не обновляется (`main.py:140-150`)
 - [x] **B42** Мелочи rec_api: в событии Kafka `campaign_name` всегда «Cashback offer» и нет `recommendation_id` (`recommendations.py:177-185,418`); `DISTINCT ON` берёт одну кампанию на MCC до BRE (`:177`); R6 делает `FOR UPDATE` на горячем пути без пользы (`budget_reservation.py:23-63`); `_to_prob` трактует log-odds из [0,1] как вероятность (`:126`); SKIP-семантика движка расходится с API (`:281`)
 
@@ -333,14 +333,14 @@ Redis + реальные сервисы + Playwright по реальному UI)
 | B52 | `recommendation_api/app/api/recommendations.py:267,410,422`, `mobile_api/app/scheduling.py:27-48`, `reference_data.py:30`, `ml_limits.py:49` | Контракты между сервисами: уведомления доставляются только в in-app очередь, которую никто не читает (и она растёт без LTRIM); `offer.accepted` никто не потребляет; SNOOZE не работает (задача в памяти процесса, реактивированная рекомендация не выдаётся); рекомендации без кампании публикуются как оффер с 0%; 5 из 12 категорий MCC вне словаря модели и симулятора; R1 (исключённые категории) мёртв; `ml_limits.enabled` игнорируется; A/B-назначения и события пишет только сидер |
 
 ### P2 — надёжность и мелочи
-- [ ] mobile_api: breaker не возвращается в open после неудачной пробы (`recommendation_client.py:63`); ретраи повторяют неидемпотентный GET (`:99`); возвращаются id откаченных рекомендаций (`mobile.py:171`); в ответ клиенту утекают внутренние URL (`:136`); второй принятый оффер в той же MCC молча заменяет первый (`:281`)
-- [ ] Никто не переводит рекомендации в EXPIRED (`mobile.py:272`)
-- [ ] tx_simulator: транзакции «из будущего» при backfill (`simulator.py:504`), неповторяемые `user_id` (`:235`), реестр MCC без 10 кодов симулятора (`mobile_api/app/mcc_registry.py:21`), MCC 7538 отвергается валидатором ETL (`etl/app/mcc_registry.py:43`)
-- [ ] Сидер: согласия для несуществующих пользователей (`seed_demo_data.py:237`), `budget_spent` может превысить `budget_total` (`:525`)
-- [ ] ETL: дедупликация в пределах одного файла (`validator.py:126`), RFM не пересчитывается для неактивных (`feature_eng.py:51`), lag-check меряет одноразовую группу (`cashback_daily_etl.py:65`), DAG-и на паузе при создании (`docker-compose.yml:211`)
-- [ ] compose монтирует несуществующий `infrastructure/clickhouse/init` (таблицы создаёт только `make migrate`) (`docker-compose.yml:84`); listener читает другие имена env/метрик, чем задаёт helm (`hpa-transaction-listener.yaml:31`, `config.py:41`, push через выведенный из эксплуатации FCM legacy)
-- [ ] Время активности OST сравнивается с UTC-часом (`notification/ost.py:117`); `accrued_at` в событии ≠ сохранённому (`engine.py:185`)
-- [ ] Фронт: SSE не обновляет плитки KPI и не переподключается после HTTP-ошибки (`live.ts:316-321`); фильтры дашборда по подстроке id и без влияния на итоги (`Dashboard.tsx:133,238`); иконка печатается текстом (`MlLimits.tsx:249`); «Неверный пароль» на любую ошибку (`Login.tsx:21`); `make frontend-types` пишет другие имена файлов, чем проверяет CI (`scripts/generate-api-types.sh:47`); Alembic offline-режим падает на 007
+- [x] mobile_api: breaker не возвращается в open после неудачной пробы (`recommendation_client.py:63`); ретраи повторяют неидемпотентный GET (`:99`); возвращаются id откаченных рекомендаций (`mobile.py:171`); в ответ клиенту утекают внутренние URL (`:136`); второй принятый оффер в той же MCC молча заменяет первый (`:281`)
+- [x] Никто не переводит рекомендации в EXPIRED (`mobile.py:272`)
+- [x] tx_simulator: транзакции «из будущего» при backfill (`simulator.py:504`), неповторяемые `user_id` (`:235`), реестр MCC без 10 кодов симулятора (`mobile_api/app/mcc_registry.py:21`), MCC 7538 отвергается валидатором ETL (`etl/app/mcc_registry.py:43`)
+- [x] Сидер: согласия для несуществующих пользователей (`seed_demo_data.py:237`), `budget_spent` может превысить `budget_total` (`:525`)
+- [x] ETL: дедупликация в пределах одного файла (`validator.py:126`), RFM не пересчитывается для неактивных (`feature_eng.py:51`), lag-check меряет одноразовую группу (`cashback_daily_etl.py:65`), DAG-и на паузе при создании (`docker-compose.yml:211`)
+- [x] compose монтирует несуществующий `infrastructure/clickhouse/init` (таблицы создаёт только `make migrate`) (`docker-compose.yml:84`); listener читает другие имена env/метрик, чем задаёт helm (`hpa-transaction-listener.yaml:31`, `config.py:41`, push через выведенный из эксплуатации FCM legacy)
+- [x] Время активности OST сравнивается с UTC-часом (`notification/ost.py:117`); `accrued_at` в событии ≠ сохранённому (`engine.py:185`)
+- [x] Фронт: SSE не обновляет плитки KPI и не переподключается после HTTP-ошибки (`live.ts:316-321`); фильтры дашборда по подстроке id и без влияния на итоги (`Dashboard.tsx:133,238`); иконка печатается текстом (`MlLimits.tsx:249`); «Неверный пароль» на любую ошибку (`Login.tsx:21`); `make frontend-types` пишет другие имена файлов, чем проверяет CI (`scripts/generate-api-types.sh:47`); Alembic offline-режим падает на 007
 
 ---
 
@@ -413,14 +413,14 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - [ ] **B52 — решения продукта** (§9): источник исключённых категорий для R1; что меняет A/B-вариант в serving (назначения пишет только сидер); реальная доставка push/e-mail/SMS (контактов и ключей FCM в событии нет)
 - [x] **B41 / B42** fingerprint → колонки из модели; holdout после rollback; фильтр FINISHED; `campaign_name` и `recommendation_id` в событии
 
-### Этап F — «надёжность и качество кода» (2–3 дня)
-- [ ] **B14 / B40** переподключение к Kafka и ClickHouse; readiness только по жёстким зависимостям
-- [ ] **B37** валидация PATCH (null, rfm, min_tx, даты, суммы)
-- [ ] **B17** mypy/format блокирующие; nightly без mlflow
-- [ ] **B15** снять `@ts-nocheck`, eslint = 0, eslint в CI
-- [ ] **B49** восстановление сессии после F5, single-flight refresh
-- [ ] **B48** починить и запустить в CI интеграционные тесты сервисов (DDL из миграций, токены, lifespan)
-- [ ] Мелочи P2 из раздела 2c
+### Этап F — «надёжность и качество кода» (2–3 дня) — ✅ выполнен, остаток в §10
+- [x] **B14 / B40** переподключение к Kafka и ClickHouse; readiness только по жёстким зависимостям (остальные — `degraded` и gauge `dependency_up`)
+- [x] **B37** валидация PATCH (null, rfm, min_tx, даты, суммы) — той же схемой, что и создание
+- [x] **B17** mypy (строгий, в окружении каждого сервиса) и `ruff format` блокирующие; «nightly без mlflow» устарело: с этапа A nightly обучает модель и без MLflow не проверил бы выдачу
+- [x] **B15** снят `@ts-nocheck`, eslint = 0 без подавлений и предупреждений, eslint блокирует CI
+- [x] **B49** восстановление сессии после F5, single-flight refresh — сделано на этапе B, закреплено e2e (`auth.spec.ts`)
+- [x] **B48** интеграционные наборы всех сервисов — на миграциях и в матрице CI; покрытие считает весь `app/` без исключений
+- [x] Мелочи P2 из раздела 2c
 
 ### Этап G — «Kubernetes-деплой» (1–2 дня, если нужен для защиты)
 - [ ] **B47** nginx-шаблон с upstream из env + unprivileged-образ; отдельный Ingress для фронта без rewrite; `global.imageTag`; DSN при externalSecrets; Airflow с metadata-БД и migrate-Job; `Chart.lock`; readiness без каскада
@@ -471,7 +471,7 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - **Этап E (остаток B44):** DAG `ml_retrain_pipeline` ходит в несуществующий HTTP-сервис и fail-open; PSI по квантилям взрывается
   на дискретных признаках; `promote_model` может оставить две Production-версии; `metrics_push` использует PUT;
   `libpq_dsn` не переносит asyncpg-параметры (`?ssl=require`); соединение psycopg2 не закрывается.
-- **Этап F:**
+- **Этап F** (✅ выполнен; не сделанное из списка — §10):
   - mobile_api: Redis-вызовы внутри открытой PG-транзакции (ограничены 1 с) — добавить `SET LOCAL idle_in_transaction_session_timeout`/`lock_timeout`,
     дожидаться `_background_voids` при остановке.
   - ETL: нет инструмента повторной загрузки `dead_letter_*/rejected_*/ch_rejected_*.jsonl`; у DAG нет `execution_timeout`;
@@ -497,7 +497,7 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 
 Источник — security-ревью этапа B (authn / authz / deploy).
 
-- **Этап F:** публичные дефолты UI инфраструктуры, опубликованных на хосте: `AIRFLOW__WEBSERVER__SECRET_KEY=please-change-me`
+- ✅ **Этап F:** публичные дефолты UI инфраструктуры, опубликованных на хосте: `AIRFLOW__WEBSERVER__SECRET_KEY=please-change-me`
   (ключ подписи сессий Airflow, :8080) и `AIRFLOW_ADMIN_PASSWORD=admin` в `.env.example`, `GF_SECURITY_ADMIN_PASSWORD: admin`
   у Grafana (:3001). `make env` их не трогает (заполняет только пустые значения). Сделать их пустыми в `.env.example`, добавить
   в `ENV_KEYS`/`ENV_PASSWORDS` и требовать в compose (`${…:?run make env}`) — вместе: новый ключ сессий при входе `admin/admin`
@@ -507,15 +507,15 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 
 Из финального критика этапа B (вердикт — одобрено; всё ниже — низкая серьёзность):
 
-- **Этап F (безопасность, остаток):** пароли, которые задаёт админ (`POST/PATCH /auth/users`), — минимум 6 символов, без проверки
+- ✅ **Этап F (безопасность, остаток):** пароли, которые задаёт админ (`POST/PATCH /auth/users`), — минимум 6 символов, без проверки
   по списку слабых и без `must_change_password`; политика «≥12, не email, не дефолт» действует только в `/auth/change-password`.
-- **Этап F:** через публичный nginx-прокси `/api/campaigns/` доступны `/metrics`, `/docs`, `/openapi.json` campaign_manager;
+- ✅ **Этап F:** через публичный nginx-прокси `/api/campaigns/` доступны `/metrics`, `/docs`, `/openapi.json` campaign_manager;
   прокси `/api/recommendations/` больше не нужен браузеру (rec_api — только сервисные токены); 502 mobile_api раскрывает
   внутренний URL rec_api. Закрыть в nginx и ingress.
-- **Этап F (тесты):** гейты покрытия не считают код безопасности: mobile_api меряет только `app.clients`/`app.mcc_registry`
+- ✅ **Этап F (тесты):** гейты покрытия не считают код безопасности: mobile_api меряет только `app.clients`/`app.mcc_registry`
   (вне — `app/security.py`, `app/api/mobile.py`, `app/config.py`), rec_api исключает `app/api/recommendations.py`, `app/config.py`,
   `app/feature_store.py`. Код покрыт тестами, но цифры 94%/92% его не включают — расширить `source`/убрать `omit`.
-- **Этап F (тесты):** `services/campaign_manager/tests/integration/test_campaigns_crud.py` сломан ещё до этапа B и не в CI.
+- ✅ **Этап F (тесты):** `services/campaign_manager/tests/integration/test_campaigns_crud.py` сломан ещё до этапа B и не в CI.
 - **Позже (архитектура ключей):** mobile_api и campaign_manager делят `SERVICE_JWT_SECRET` и могут подписать `iss` друг друга —
   ключ на издателя или асимметричные ключи; ротация с `kid` и окном перекрытия; отзыв customer-токенов; refresh-токен из
   `localStorage` в httpOnly-cookie; `fam` в access/sse-токенах, чтобы logout и обнаружение повтора гасили и текущий access (сейчас
@@ -535,9 +535,9 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
   kill-switch открыт; сделать fail-closed или fallback на снимок из PG. rec_api выбирает лучшую кампанию по MCC с
   `p_amount NULL` и лишь затем применяет R2 — передавать известную сумму в `eligible_campaigns` (остаток B42).~~ — ✅ этап E:
   fallback на `ml_limits` из Postgres; сумма и канал передаются в `eligible_campaigns`.
-- **Этап E → F:** ETL должен заполнять `users.rfm_score` — вне демо кампании с RFM-фильтром никому не платят (не сделано
+- ✅ **Этап E → F:** ETL должен заполнять `users.rfm_score` — вне демо кампании с RFM-фильтром никому не платят (не сделано
   на этапе E, см. §9).
-- **Этап F:** outbox для `cashback.accrued`; лимит повторов/parking-топик для «ядовитых» сообщений; инструмент повтора DLQ;
+- **Этап F** (сделано: Redis-клиенты; остальное — §10)**:** outbox для `cashback.accrued`; лимит повторов/parking-топик для «ядовитых» сообщений; инструмент повтора DLQ;
   RF DLQ > 1 вне демо. Redis-клиенты — один повтор на протухшем соединении из пула (accept в mobile_api отвечает 503
   сразу после рестарта Redis). Дневной лимит — по UTC, а не по часовому поясу банка; решить, нужны ли «банковские» сутки.
 - **Этап G:** порядок раскатки 009 закрепить в инструментах деплоя (helm-hook/Job миграции после нового listener-а), а не
@@ -590,3 +590,36 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
   Интеграционный тест промоушена использует file-реестр.
 - **MLflow stages.** Реестр живёт на стадиях (`Production`/`Archived`), которые MLflow объявил устаревшими с 2.9 — при
   переходе на MLflow 3 переписать на алиасы (`champion`/`previous`), промоушен и ModelWatcher вместе.
+
+## 10. Найдено при выполнении этапа F
+
+**Не сделано, перенесено:**
+- **Kafka, надёжность денег.** Нет outbox для `cashback.accrued` (начисление в Postgres и событие — не атомарны), лимита
+  повторов с parking-топиком для «ядовитых» сообщений и инструмента повтора DLQ; RF DLQ — 1.
+- **ETL, карантин.** `dead_letter_*`, `rejected_*`, `ch_rejected_*.jsonl` пока возвращают в загрузку вручную.
+- **mobile_api.** Redis-вызовы внутри PG-транзакции ограничены тайм-аутом, но `SET LOCAL
+  idle_in_transaction_session_timeout` и ожидание `_background_voids` при остановке не добавлены.
+- **Сборки.** У `ml_training` нет lock-файла (§9); образ ETL закреплён не полностью и не собирается в CI; service-integration
+  каждый раз тянет cp-schema-registry (~1 ГБ).
+- **Сидер.** Нет advisory lock, `cashback_campaigns.name` без UNIQUE: два одновременных запуска создадут дубли.
+- **Фронт.** `tsconfig` остаётся с `strict: false` — следующий шаг после снятия `@ts-nocheck`; компоненты
+  `src/features/*/ui/*` ни на одной странице не используются.
+
+**Нужны решения:**
+- **Сутки дневного лимита** — по UTC. Нужны ли «банковские» (по Москве)?
+- **Push.** Адаптер шлёт в FCM legacy API (`/fcm/send`), который Google отключил, а Helm передаёт ключ
+  под именем `FCM_SERVER_KEY`, хотя сервис читает `FCM_TOKEN`. Вместе с контактами клиентов (§9) нужен переход на HTTP v1.
+
+**Раскатка:**
+- `.env`, созданный раньше, надо дополнить вручную: `AIRFLOW__WEBSERVER__SECRET_KEY`, `AIRFLOW_ADMIN_PASSWORD`,
+  `GRAFANA_ADMIN_PASSWORD` — без них compose не стартует. `make env` существующий файл не меняет: перечисляет, чего не
+  хватает, и предупреждает о публичных значениях.
+  Пароль Grafana действует только при создании тома; в старом томе меняется через `grafana cli admin reset-admin-password`.
+- mobile_api отвечает 409 на второй принятый оффер в той же категории, пока первый действует, — клиент должен это показать.
+- DAG `cashback_daily_etl` включается сразу после создания; часы активности OST — по `OST_TIMEZONE` (`Europe/Moscow`).
+- `/metrics`, `/docs`, `/openapi.json` и `/api/recommendations/` снаружи закрыты: Prometheus должен ходить внутри сети.
+
+**Как проверено.** CI в этой копии репозитория не запускался. Локально на настоящих Postgres 16, Redis, Kafka 3.7.1 и
+ClickHouse 24.3 прошли все unit-гейты, интеграционные наборы сервисов, миграции, десять модулей `tests/integration` с
+`CI=true` и 80 сценариев Playwright. Вместо контейнеров — локальные процессы, вместо Confluent Schema Registry —
+заглушка его HTTP API. Не запускались: compose-стек целиком (nightly, `tests/e2e`), инициализация Airflow, Helm с сабчартами.
