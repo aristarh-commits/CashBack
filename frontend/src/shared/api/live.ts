@@ -172,6 +172,25 @@ export function statusToAction(newStatus: string): 'activate' | 'pause' | 'compl
   return null;
 }
 
+// ── Состояние live-панели (B10 / B50) ───────────────────────────────────────
+/**
+ * loading — ответа ещё нет; error — сервер ответил ошибкой или сеть упала
+ * (НЕ «данных нет»); empty — успешный ответ без строк; ready — данные есть.
+ * В live-режиме демо-данные не подставляются ни в одном из состояний.
+ */
+export type PanelState = 'loading' | 'error' | 'empty' | 'ready';
+
+export function panelState(
+  q: { isError: boolean; data?: unknown; isFetching?: boolean },
+  isEmpty: (data: any) => boolean = d => d == null || (Array.isArray(d) && d.length === 0),
+): PanelState {
+  // Ошибка повторного запроса при уже показанных данных — тоже ошибка:
+  // устаревшие цифры без пометки не лучше демо.
+  if (q.isError) return 'error';
+  if (q.data === undefined) return 'loading';
+  return isEmpty(q.data) ? 'empty' : 'ready';
+}
+
 // ── Аналитика ───────────────────────────────────────────────────────────────
 // segmentId — витринная корзина (premium/…) или null/'all' без фильтра (фаза 24).
 export function useLiveKpis(

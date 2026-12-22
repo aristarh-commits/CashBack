@@ -255,6 +255,7 @@ export interface UiKpis {
   ctr: number;              // в процентах (18.4)
   // % к предыдущему периоду; null — база мала для сравнения (B11) → «—».
   trends: { reach: number | null; spent: number | null; ctr: number | null };
+  accrued: number;          // начислено за период и сегмент, ₽ (B50)
   hasData: boolean;
 }
 
@@ -270,6 +271,7 @@ export function kpiFromApi(resp: import('./types').KpiResponse): UiKpis {
       spent: resp.trends?.spent ?? null,
       ctr: resp.trends?.ctr ?? null,
     },
+    accrued: num(resp.accrued ?? 0),
     hasData: !!resp.has_data,
   };
 }
@@ -322,13 +324,19 @@ export function channelsFromApi(stats: import('./types').ChannelStats[]):
 export interface UiMatrix {
   segments: string[];
   categories: string[];
-  values: number[][]; // values[segmentIdx][categoryIdx], проценты 0–99
+  values: number[][]; // values[segmentIdx][categoryIdx], проценты 0–100
+  // Конверсия, % от принявших: оплаченные / принятые (B50; в демо — модель).
+  conversion?: number[][];
   rows: Array<Record<string, string | number>>; // формат MccHeatmap
 }
 
+const pct = (part: number, whole: number) =>
+  whole > 0 ? Math.max(0, Math.min(100, Math.round((part / whole) * 100))) : 0;
+
 /**
  * Сворачивает децильные ячейки бэкенда в матрицу «5 корзин × категории»,
- * где значение — CTR (%) с весом по показам.
+ * где значение — CTR (%) с весом по показам, а conversion — доля принятых
+ * предложений, по которым прошла покупка с кэшбэком.
  */
 export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
   if (!cells || cells.length === 0) return null;
@@ -339,25 +347,26 @@ export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
   const mccCodes = [...new Set(cells.map(c => c.mcc_code))].sort();
   const categories = mccCodes.map(mccName);
 
-  // (bucket, mcc) → {impressions, accepted}
-  const agg = new Map<string, { imp: number; acc: number }>();
+  // (bucket, mcc) → {impressions, accepted, converted}
+  const agg = new Map<string, { imp: number; acc: number; conv: number }>();
   for (const cell of cells) {
     const bucket = DECILE_TO_BUCKET[cell.segment_id];
     if (!bucket) continue;
     const key = `${bucket}|${cell.mcc_code}`;
-    const cur = agg.get(key) ?? { imp: 0, acc: 0 };
+    const cur = agg.get(key) ?? { imp: 0, acc: 0, conv: 0 };
     cur.imp += cell.impressions;
     cur.acc += cell.accepted;
+    cur.conv += cell.converted ?? 0;
     agg.set(key, cur);
   }
 
-  const values = bucketKeys.map(bucket =>
-    mccCodes.map(code => {
+  const grid = (f: (c: { imp: number; acc: number; conv: number }) => number) =>
+    bucketKeys.map(bucket => mccCodes.map(code => {
       const cur = agg.get(`${bucket}|${code}`);
-      if (!cur || cur.imp === 0) return 0;
-      return Math.max(0, Math.min(99, Math.round((cur.acc / cur.imp) * 100)));
-    }),
-  );
+      return cur ? f(cur) : 0;
+    }));
+  const values = grid(c => pct(c.acc, c.imp));
+  const conversion = grid(c => pct(c.conv, c.acc));
 
   const rows = mccCodes.map((code, ci) => {
     const row: Record<string, string | number> = { category: mccName(code) };
@@ -365,7 +374,7 @@ export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
     return row;
   });
 
-  return { segments: bucketNames, categories, values, rows };
+  return { segments: bucketNames, categories, values, conversion, rows };
 }
 
 // ── SHAP-объяснения ─────────────────────────────────────────────────────────

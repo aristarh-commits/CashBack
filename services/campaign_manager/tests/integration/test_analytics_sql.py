@@ -340,3 +340,32 @@ async def test_kpi_trends_need_a_base_in_both_periods(stack):
     assert k["trends"]["reach"] == round((40 - 35) / 35 * 100, 1)
     assert k["trends"]["ctr"] == round((0.5 - 10 / 35) / (10 / 35) * 100, 1)
     assert k["trends"]["spent"] is None           # начислений нет ни в одном
+
+
+# ── B50: настоящие цифры вместо мок-подстановок UI ───────────────────────────
+async def test_kpis_accrued_respects_period_and_segment(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5, 9))
+    mass = await _user(e, segment=5)
+    premium = await _user(e, segment=9)
+    await _accrue(e, mass, cid)                                    # 50 сейчас
+    await _accrue(e, premium, cid)                                 # 50 сейчас
+    await _accrue(e, premium, cid, at=_now() - timedelta(days=40))  # вне 30 дн.
+    assert float((await _kpis(stack))["accrued"]) == 100.0
+    assert float((await _kpis(stack, segment_id="premium"))["accrued"]) == 50.0
+    assert float((await _kpis(stack, period=90))["accrued"]) == 150.0
+
+
+async def test_segment_matrix_counts_converted_offers(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5,))
+    uid = await _user(e, segment=5)
+    rid = await _rec(e, uid, cid, status="ACCEPTED")
+    await _accrue(e, uid, cid, rid)
+    await _rec(e, uid, cid, status="ACCEPTED")
+    await _rec(e, uid, cid, status="DECLINED")
+    await _rec(e, uid, cid, status="DECLINED")
+    r = await stack.client.get("/analytics/segment-matrix", params={"period": 30})
+    assert r.status_code == 200, r.text
+    assert [(c["segment_id"], c["mcc_code"], c["impressions"], c["accepted"],
+             c["ctr"], c["converted"]) for c in r.json()] == [(5, "5411", 4, 2, 0.5, 1)]

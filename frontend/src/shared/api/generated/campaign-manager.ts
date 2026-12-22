@@ -1363,6 +1363,11 @@ export interface components {
         };
         /** KpiResponse */
         KpiResponse: {
+            /**
+             * Accrued
+             * @default 0
+             */
+            accrued: string;
             /** Avg Ctr */
             avg_ctr: number;
             /** Budget */
@@ -1496,6 +1501,11 @@ export interface components {
         SegmentMatrixCell: {
             /** Accepted */
             accepted: number;
+            /**
+             * Converted
+             * @default 0
+             */
+            converted: number;
             /** Ctr */
             ctr: number;
             /** Impressions */

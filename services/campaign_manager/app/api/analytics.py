@@ -284,6 +284,7 @@ async def kpis(
         campaigns_count=len(campaigns),
         reach=reach, spent=spent, budget=budget, avg_ctr=avg_ctr,
         trends=trends,
+        accrued=Decimal(str(spent_now)),
         # Контракт фазы 24: есть расход ИЛИ отклики (B33: было «и» — кампания
         # с откликами, но без начислений, считалась пустой).
         has_data=(spent > 0 or avg_ctr > 0),
@@ -312,9 +313,12 @@ async def segment_matrix(
                r.mcc_code                      AS mcc_code,
                COUNT(*)                        AS impressions,
                SUM(CASE WHEN r.response_status = 'ACCEPTED' THEN 1 ELSE 0 END)
-                                               AS accepted
+                                               AS accepted,
+               -- recommendation_id в журнале UNIQUE: строки не множатся
+               COUNT(a.recommendation_id)      AS converted
           FROM recommendations r
           JOIN users u USING (user_id)
+          LEFT JOIN cashback_accruals a ON a.recommendation_id = r.recommendation_id
          WHERE r.generated_at >= :cutoff
            AND u.segment_id IS NOT NULL
            {seg_clause}
@@ -332,6 +336,7 @@ async def segment_matrix(
             segment_id=int(r["segment_id"]),
             mcc_code=str(r["mcc_code"]).strip(),
             impressions=impressions, accepted=accepted, ctr=round(ctr, 6),
+            converted=int(r["converted"] or 0),
         ))
     return out
 

@@ -1553,6 +1553,11 @@
       },
       "KpiResponse": {
         "properties": {
+          "accrued": {
+            "default": "0",
+            "title": "Accrued",
+            "type": "string"
+          },
           "avg_ctr": {
             "title": "Avg Ctr",
             "type": "number"
@@ -1918,6 +1923,11 @@
         "properties": {
           "accepted": {
             "title": "Accepted",
+            "type": "integer"
+          },
+          "converted": {
+            "default": 0,
+            "title": "Converted",
             "type": "integer"
           },
           "ctr": {

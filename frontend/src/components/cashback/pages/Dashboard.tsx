@@ -8,11 +8,11 @@ import {
   MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
 } from "@/data/mockData";
 import {
-  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel,
+  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel, LiveStatus,
   Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
   STATUS_CONFIG,
 } from "../UI";
-import { useLiveKpis, useLiveMatrix, useLiveTrend } from "@/shared/api/live";
+import { panelState, useLiveKpis, useLiveMatrix, useLiveTrend } from "@/shared/api/live";
 
 const AppData = {
   USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
@@ -145,15 +145,38 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
     periodDays[period] || 30, null, analyticsLive,
   );
   const liveKpis = isLive ? liveKpisQ.data : null;
-  const kpis = useMemo(() =>
-    liveKpis ?? computeKPIs(CAMPAIGNS, campaignFilter === "all" ? "all" : [campaignFilter], period),
-    [CAMPAIGNS, campaignFilter, period, liveKpis]
-  );
+  // B10 / B50: в live — только данные API; без права analytics — честное
+  // «нужно право», а не клиентская модель с множителями периода.
+  const NO_PERM = "noperm";
+  const kpisState   = !isLive ? "ready" : analyticsLive ? panelState(liveKpisQ) : NO_PERM;
+  const trendState  = !isLive ? "ready" : analyticsLive ? panelState(liveTrendQ) : NO_PERM;
+  const matrixState = !isLive ? "ready"
+    : analyticsLive ? panelState(liveMatrixQ, d => !d?.rows?.length) : NO_PERM;
+  const kpis = useMemo(() => {
+    if (!isLive) {
+      return computeKPIs(CAMPAIGNS, campaignFilter === "all" ? "all" : [campaignFilter], period);
+    }
+    if (liveKpis) return liveKpis;
+    // Без /kpis — только то, что есть в самих кампаниях: расход и бюджет
+    // за всё время (охват и CTR без права analytics не показываем).
+    const sel = campaignFilter === "all"
+      ? CAMPAIGNS.filter(c => c.status === "active" || c.status === "paused")
+      : CAMPAIGNS.filter(c => String(c.id) === campaignFilter);
+    return {
+      reach: 0, ctr: 0, count: sel.length, trends: null,
+      spent: sel.reduce((sum, c) => sum + c.spent, 0),
+      budget: sel.reduce((sum, c) => sum + c.budget, 0),
+    };
+  }, [isLive, CAMPAIGNS, campaignFilter, period, liveKpis]);
+  const kpiReady = kpisState === "ready";
+  const kpiSub = (text) => ({
+    [NO_PERM]: "нужно право «Аналитика»", error: "ошибка загрузки", loading: "загрузка…",
+  }[kpisState] ?? text);
 
-  // Reactive trend data: live-ряды из API, иначе — модельная динамика
+  // Reactive trend data: live-ряды из API, иначе — модельная динамика (демо)
   const liveTrend = isLive ? liveTrendQ.data : null;
   const trendData = useMemo(() => {
-    if (liveTrend?.length) return liveTrend;
+    if (isLive) return liveTrend ?? [];
     const days = periodDays[period] || 30;
     const selectedCampaigns = campaignFilter === "all"
       ? CAMPAIGNS.filter(c => c.status === "active")
@@ -163,11 +186,11 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
     if (hasData) return buildTrendData(days, 0);
     const reachMultiplier = selectedCampaigns.reduce((s,c) => s + c.reach, 0) / 1016500;
     return buildTrendData(days, Math.max(0.1, reachMultiplier));
-  }, [CAMPAIGNS, period, campaignFilter, liveTrend]);
+  }, [isLive, CAMPAIGNS, period, campaignFilter, liveTrend]);
 
-  // Reactive heatmap: live-строки из API, иначе mock-матрица
+  // Reactive heatmap: live-строки из API, иначе mock-матрица (демо)
   const heatmapData = useMemo(() => {
-    if (isLive && liveMatrixQ.data?.rows?.length) return liveMatrixQ.data.rows;
+    if (isLive) return liveMatrixQ.data?.rows ?? [];
     const selectedCampaign = campaignFilter === "all"
       ? null
       : CAMPAIGNS.find(c => String(c.id) === campaignFilter);
@@ -234,6 +257,12 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
         </div>
       </div>
 
+      {/* Ошибка /kpis — явная ошибка с повтором, а не «нет данных» (B10). */}
+      {kpisState === "error" && (
+        <LiveStatus state="error" onRetry={() => liveKpisQ.refetch()}
+          errorText="Сводные показатели не загрузились: сервер ответил ошибкой." />
+      )}
+
       {/* KPI Row — reactive. Фиктивные %-тренды скрываем в live-режиме. */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
         <StatCard
@@ -244,25 +273,27 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
         />
         <StatCard
           label="Охват аудитории"
-          value={fmt(kpis.reach)}
-          sub="уникальных клиентов"
-          trend={isLive ? liveKpis?.trends.reach : trendReach}
+          value={kpiReady ? fmt(kpis.reach) : "—"}
+          sub={kpiSub("уникальных клиентов")}
+          trend={!isLive ? trendReach : kpiReady ? liveKpis?.trends.reach : undefined}
           trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 200)" icon="users"
         />
         <StatCard
           label="Израсходовано"
-          value={fmtRub(kpis.spent)}
-          sub={kpis.budget > 0 ? `из ${fmtRub(kpis.budget)} бюджета` : "бюджет не задан"}
-          trend={isLive ? liveKpis?.trends.spent : trendSpent}
+          value={kpiReady || kpisState === NO_PERM ? fmtRub(kpis.spent) : "—"}
+          sub={kpiReady || kpisState === NO_PERM
+            ? (kpis.budget > 0 ? `из ${fmtRub(kpis.budget)} бюджета` : "бюджет не задан")
+            : kpiSub("")}
+          trend={!isLive ? trendSpent : kpiReady ? liveKpis?.trends.spent : undefined}
           trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 30)" icon="banknote"
         />
         <StatCard
           label="Средний CTR"
-          value={kpis.ctr.toFixed(1) + "%"}
-          sub="по выбранным кампаниям"
-          trend={isLive ? liveKpis?.trends.ctr : trendCTR}
+          value={kpiReady ? kpis.ctr.toFixed(1) + "%" : "—"}
+          sub={kpiSub("по выбранным кампаниям")}
+          trend={!isLive ? trendCTR : kpiReady ? liveKpis?.trends.ctr : undefined}
           trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 160)" icon="target"
         />
@@ -270,8 +301,10 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
 
       {/* Trend Chart + Heatmap — reactive */}
       <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16 }}>
-        <TrendChart data={trendData} period={period} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} isLiveData={!!liveTrend?.length} />
-        <MccHeatmap data={heatmapData} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} />
+        <TrendChart data={trendData} period={period} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} isLiveData={!!liveTrend?.length}
+          state={trendState} onRetry={() => liveTrendQ.refetch()} />
+        <MccHeatmap data={heatmapData} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive}
+          state={matrixState} onRetry={() => liveMatrixQ.refetch()} />
       </div>
 
       {/* Top Campaigns — reactive to status filter */}
@@ -287,7 +320,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
 }
 
 // ── Trend Chart ───────────────────────────────────────────────────────────────
-function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveData }) {
+function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveData, state = "ready", onRetry }) {
   const colors = {
     premium:  "oklch(0.65 0.18 230)",
     mass:     "oklch(0.65 0.18 160)",
@@ -314,9 +347,8 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
         <div>
           <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929" }}>Динамика принятых предложений</div>
           <div style={{ fontSize: 12, color: "#8896a8", marginTop: 2 }}>
-            {campaignName ? `Кампания: ${campaignName}` : `Последние ${data.length} дней`}
+            {campaignName ? `Кампания: ${campaignName}` : `Последние ${({ "7d": 7, "30d": 30, "90d": 90 })[period] || data.length} дней`}
             {isLive && isLiveData && <> · <strong style={{ color: "oklch(0.45 0.15 160)" }}>live API</strong></>}
-            {isLive && !isLiveData ? " · модельная динамика (демо)" : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
@@ -328,6 +360,11 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
           ))}
         </div>
       </div>
+      {state !== "ready" ? (
+        <LiveStatus state={state === "noperm" ? "empty" : state} onRetry={onRetry}
+          emptyText={state === "noperm" ? "Нужно право «Аналитика»" : "Нет принятых предложений за выбранный период"}
+          style={{ minHeight: 120, justifyContent: "center" }} />
+      ) : (
       <Recharts.ResponsiveContainer width="100%" height={220}>
         <Recharts.LineChart data={data} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
           <Recharts.CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
@@ -342,12 +379,13 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
           ))}
         </Recharts.LineChart>
       </Recharts.ResponsiveContainer>
+      )}
     </Card>
   );
 }
 
 // ── MCC Heatmap ───────────────────────────────────────────────────────────────
-function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
+function MccHeatmap({ data, campaignFilter, campaigns, isLive, state = "ready", onRetry }) {
   const segments = ["premium", "mass", "young", "senior", "business"];
   const segLabels = { premium: "Прем", mass: "Масс", young: "Мол", senior: "Сред", business: "Бизн" };
 
@@ -370,8 +408,12 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
     <Card style={{ padding: 24 }}>
       <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929", marginBottom: 4 }}>Активность по MCC</div>
       <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 16 }}>
-        {isLive ? "CTR по данным API, %" : campaignFilter !== "all" ? "По выбранной кампании" : "Тепловая карта отклика, %"}
+        {isLive ? "CTR по всем кампаниям (API), %" : campaignFilter !== "all" ? "По выбранной кампании" : "Тепловая карта отклика, %"}
       </div>
+      {state !== "ready" ? (
+        <LiveStatus state={state === "noperm" ? "empty" : state} onRetry={onRetry}
+          emptyText={state === "noperm" ? "Нужно право «Аналитика»" : "Нет показов предложений за выбранный период"} />
+      ) : (<>
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "2px", fontSize: 11 }}>
           <thead>
@@ -428,6 +470,7 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
           </div>
         )}
       </div>
+      </>)}
     </Card>
   );
 }

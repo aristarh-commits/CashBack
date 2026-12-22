@@ -599,6 +599,104 @@ test('аналитика: выбор сегмента сужает цифры н
   await expect(page.getByText('3К').first()).toBeVisible();
 });
 
+// ── B10 / B50: ошибка ≠ «нет данных», в live — никаких мок-данных ───────────
+/** Стаб отвечает 500 / «пусто» на перечисленных эндпоинтах аналитики. */
+async function analyticsStub(cfg: { fail?: string[]; empty?: string[] }) {
+  await stubControl('config', { analytics_fail: cfg.fail ?? [], analytics_empty: cfg.empty ?? [] });
+}
+const NAN = /\bNaN\b/;
+/** Страница заново (фильтры по умолчанию): уход на другую и возврат. */
+async function openFresh(label: 'Аналитика' | 'Дашборд') {
+  await page.locator(`aside >> text=${label === 'Аналитика' ? 'Дашборд' : 'Кампании'}`).first().click();
+  await page.locator(`aside >> text=${label}`).first().click();
+}
+
+test('аналитика: 500 /channels → ошибка с «Повторить», а не демо-каналы (B10)', async () => {
+  await analyticsStub({ fail: ['channels'] });
+  try {
+    await openFresh('Аналитика');
+    await page.getByRole('button', { name: '7 дн.' }).click();   // новый ключ запроса
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByTestId('live-error').first()).toBeVisible();
+    await expect(page.getByText('модельные')).toHaveCount(0);
+    await expect(page.getByText('Отправлено / Открыто / Конверсия')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+  // Сервер ожил → «Повторить» загружает настоящие каналы.
+  await page.getByTestId('live-error').first().getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByText('Данные каналов — из /analytics/channels (live API)')).toBeVisible();
+  await expect(page.getByTestId('live-error')).toHaveCount(0);
+  await expect(page.locator('main')).not.toContainText(NAN);
+});
+
+test('аналитика: кампания без каналов — «нет данных», а не NaN из демо-генератора (B50)', async () => {
+  // Раньше пустой ответ подменялся buildChannels(seededRng(uuid * 13)) → NaN
+  // во всех карточках каналов выбранной кампании.
+  await analyticsStub({ empty: ['channels'] });
+  try {
+    await openFresh('Аналитика');
+    await page.locator('select').first().selectOption({ index: 1 });
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByText('Нет данных о каналах доставки за выбранный период')).toBeVisible();
+    await expect(page.locator('main')).not.toContainText(NAN);
+  } finally {
+    await analyticsStub({});
+  }
+  // С данными — каналы из API (PUSH: 4 200 отправлено в стабе).
+  await page.getByRole('button', { name: '90 дн.' }).click();
+  await expect(page.getByText('Данные каналов — из /analytics/channels (live API)')).toBeVisible();
+  await expect(page.getByText(/^4\s200$/).first()).toBeVisible();
+  await expect(page.locator('main')).not.toContainText(NAN);
+});
+
+test('аналитика: пустой ответ → «нет данных», а не демо-матрица и каналы (B10)', async () => {
+  await analyticsStub({ empty: ['channels', 'segment-matrix'] });
+  try {
+    await openFresh('Аналитика');
+    // Ещё не запрошенные фильтры: ответ из кэша react-query тест бы не проверил.
+    await page.locator('select').nth(1).selectOption('young');
+    await page.getByRole('button', { name: '90 дн.' }).click();
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByText('Нет данных о каналах доставки за выбранный период')).toBeVisible();
+    await page.getByText('Матрица сегмент × категория').first().click();
+    await expect(page.getByText('Нет показов предложений за выбранный период')).toBeVisible();
+    await expect(page.getByTestId('live-error')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+});
+
+test('дашборд: 500 /kpis → «ошибка загрузки» и «Повторить», без чужих цифр (B10)', async () => {
+  await analyticsStub({ fail: ['kpis'] });
+  try {
+    await openFresh('Дашборд');
+    // Ключ /kpis общий с аналитикой — берём ещё не запрошенный (кампания + 7 дн.).
+    await page.locator('select').first().selectOption({ index: 1 });
+    await page.getByRole('button', { name: '7 дн.' }).click();
+    await expect(page.getByText('Сводные показатели не загрузились: сервер ответил ошибкой.')).toBeVisible();
+    await expect(page.getByText('ошибка загрузки').first()).toBeVisible();
+    await expect(page.getByText('1.2М')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+  await page.getByTestId('live-error').first().getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByText('1.2М').first()).toBeVisible();
+});
+
+test('дашборд: тренд без базы — «—» с подписью периода, а не ▲1286% (B11)', async () => {
+  await analyticsStub({ empty: ['kpis'] });
+  try {
+    await openFresh('Дашборд');
+    await page.getByRole('button', { name: '90 дн.' }).click();
+    const trend = page.getByTestId('stat-trend').first();
+    await expect(trend).toContainText('—');
+    await expect(trend).toContainText('vs пред. 90 дн.');
+  } finally {
+    await analyticsStub({});
+  }
+});
+
 test('logout возвращает на страницу логина; в live нет демо-переключателя (фаза 27)', async () => {
   await page.locator('header').getByText('Аристарх').click();
   // В live профиль-меню (Выйти), а не демо-переключатель ролей.

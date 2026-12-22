@@ -8,12 +8,14 @@ import {
   MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
 } from "@/data/mockData";
 import {
-  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel,
+  StatusBadge, Card, StatCard, ProgressBar, Table, trendLabel, LiveStatus,
   Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
   STATUS_CONFIG,
 } from "../UI";
 import { Icon } from "../Icon";
-import { useLiveChannels, useLiveFunnel, useLiveKpis, useLiveMatrix } from "@/shared/api/live";
+import {
+  panelState, useLiveChannels, useLiveFunnel, useLiveKpis, useLiveMatrix,
+} from "@/shared/api/live";
 
 const AppData = {
   USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
@@ -230,23 +232,36 @@ function Analytics({ currentUser, campaigns: CAMPAIGNS, isLive, segments, mccCat
   const liveChannels = isLive ? channelsQ.data : null;
   const liveKpis = isLive ? kpisQ.data : null;
 
+  // B10 / B50: в live каждая панель — данные API, «загрузка», «ошибка с
+  // повтором» или «нет данных»; демо-генераторы только в mock-режиме.
+  const funnelState   = isLive ? panelState(funnelQ) : "ready";
+  const matrixState   = isLive ? panelState(matrixQ) : "ready";
+  const channelsState = isLive ? panelState(channelsQ) : "ready";
+  const kpisState     = isLive ? panelState(kpisQ) : "ready";
+  const summaryState  = [funnelState, kpisState].includes("error") ? "error"
+    : [funnelState, kpisState].includes("loading") ? "loading" : "ready";
+  const anyError = [funnelState, matrixState, channelsState, kpisState].includes("error");
+  const retryAll = () => {
+    for (const q of [funnelQ, matrixQ, channelsQ, kpisQ]) if (q.isError) q.refetch();
+  };
+
   const hasData = useMemo(() => {
-    // Серверный контракт (фаза 24): has_data из /kpis; иначе — эвристика.
-    if (liveKpis) return liveKpis.hasData;
-    if (liveFunnel) return liveFunnel.slice(2).some(s => s.value > 0);
+    // Серверный контракт (фаза 24): has_data из /kpis; до ответа — нет.
+    if (isLive) return !!liveKpis?.hasData;
     return campaignHasData(campaign);
-  }, [selectedCampaign, segment, liveFunnel, liveKpis]);
+  }, [isLive, selectedCampaign, segment, liveKpis]);
 
   // All derived data — recomputed on filter change (campaign, period, segment)
   const funnel   = useMemo(
-    () => liveFunnel ?? buildFunnel(campaign, periodMult, segment),
-    [selectedCampaign, period, segment, liveFunnel],
+    () => isLive ? (liveFunnel ?? []) : buildFunnel(campaign, periodMult, segment),
+    [isLive, selectedCampaign, period, segment, liveFunnel],
   );
   const channels = useMemo(
-    () => liveChannels ?? buildChannels(campaign, periodMult, segment),
-    [selectedCampaign, period, segment, liveChannels],
+    () => isLive ? (liveChannels ?? []) : buildChannels(campaign, periodMult, segment),
+    [isLive, selectedCampaign, period, segment, liveChannels],
   );
   const matrix   = useMemo(() => {
+    if (isLive && !liveMatrix) return null;
     if (liveMatrix) {
       // подсветка активных сегментов/категорий выбранной кампании
       const activeSegments = new Set(
@@ -261,21 +276,28 @@ function Analytics({ currentUser, campaigns: CAMPAIGNS, isLive, segments, mccCat
       return { ...liveMatrix, activeSegments, activeCategories };
     }
     return AppData.computeActivityMatrix(campaign, period);
-  }, [selectedCampaign, period, liveMatrix]);
+  }, [isLive, selectedCampaign, period, liveMatrix]);
   const kpis     = useMemo(() => {
     const base = funnelKPIs(funnel, hasData);
-    if (!liveFunnel) return base;
-    // в live-режиме сумма кэшбэка берётся из статистики кампаний, а не из эвристики
-    const cashbackPaid = campaign
-      ? (campaign.stats?.cashbackPaid ?? 0)
-      : CAMPAIGNS.reduce((s, c) => s + (c.stats?.cashbackPaid ?? 0), 0);
-    const paidUsers = funnel[5]?.value || 0;
+    if (!isLive) return base;
+    // B50: начислено за выбранные период, кампанию и сегмент (/kpis), а не
+    // budget_spent кампаний за всё время; среднее — на клиента с начислением.
+    const accrued = liveKpis?.accrued ?? 0;
+    const transacted = funnel[4]?.value || 0;
     return {
       ...base,
-      totalCashback: cashbackPaid,
-      avgCashback: paidUsers > 0 ? Math.round(cashbackPaid / paidUsers) : 0,
+      totalCashback: accrued,
+      avgCashback: transacted > 0 ? Math.round(accrued / transacted) : 0,
     };
-  }, [funnel, hasData, liveFunnel, selectedCampaign, CAMPAIGNS]);
+  }, [isLive, funnel, hasData, liveKpis]);
+
+  // Подпись KPI-карточки: в live при ошибке / загрузке — это, а не «нет данных».
+  const cardSub = (text) => {
+    if (isLive && summaryState === "error") return "ошибка загрузки";
+    if (isLive && summaryState === "loading") return "загрузка…";
+    return hasData ? text : "нет данных";
+  };
+  const cardValue = (text) => (hasData && summaryState === "ready" ? text : "—");
 
   const fmt    = n => n >= 1000000 ? (n/1000000).toFixed(1)+"М" : n >= 1000 ? (n/1000).toFixed(0)+"К" : String(n);
   const fmtRub = n => n >= 1000000 ? "₽"+(n/1000000).toFixed(1)+"М" : "₽"+(n/1000).toFixed(0)+"К";
@@ -362,14 +384,20 @@ function Analytics({ currentUser, campaigns: CAMPAIGNS, isLive, segments, mccCat
 
       {/* Summary KPIs — fully reactive. Фиктивные %-тренды скрываем в live. */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
-        <StatCard label="Целевая аудитория"    value={fmt(kpis.audience)}     sub="клиентов в выборке"           trend={isLive ? undefined : trendAudience} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 230)" icon="users" />
-        <StatCard label="Приняли предложение"  value={hasData ? fmt(kpis.accepted)  : "—"} sub={hasData ? `${kpis.acceptRate}% от охвата`    : "нет данных"} trend={hasData && !isLive ? trendAccepted : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 160)" icon="circle-check" />
-        <StatCard label="Совершили транзакцию" value={hasData ? fmt(kpis.transacted) : "—"} sub={hasData ? `${kpis.transRate}% от принявших`  : "нет данных"} trend={hasData && !isLive ? trendTransact : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 40)"  icon="credit-card" />
-        <StatCard label="Выдано кэшбэка"       value={hasData ? fmtRub(kpis.totalCashback) : "—"} sub={hasData ? `ср. ₽${kpis.avgCashback} на клиента` : "нет данных"} trend={hasData && !isLive ? trendCashback : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 200)" icon="wallet" />
+        <StatCard label="Целевая аудитория"    value={funnelState === "ready" ? fmt(kpis.audience) : "—"} sub={isLive && funnelState !== "ready" ? cardSub("") : "клиентов в выборке"} trend={isLive ? undefined : trendAudience} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 230)" icon="users" />
+        <StatCard label="Приняли предложение"  value={cardValue(fmt(kpis.accepted))} sub={cardSub(`${kpis.acceptRate}% от охвата`)} trend={hasData && !isLive ? trendAccepted : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 160)" icon="circle-check" />
+        <StatCard label="Совершили транзакцию" value={cardValue(fmt(kpis.transacted))} sub={cardSub(`${kpis.transRate}% от принявших`)} trend={hasData && !isLive ? trendTransact : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 40)"  icon="credit-card" />
+        <StatCard label="Начислено кэшбэка"    value={cardValue(fmtRub(kpis.totalCashback))} sub={cardSub(`ср. ₽${kpis.avgCashback} на клиента`)} trend={hasData && !isLive ? trendCashback : undefined} trendCaption={trendLabel(period)} color="oklch(0.65 0.18 200)" icon="wallet" />
       </div>
 
+      {/* Ошибка бэкенда — явная ошибка с повтором, а не «данных ещё нет» (B10). */}
+      {isLive && anyError && (
+        <LiveStatus state="error" onRetry={retryAll}
+          errorText="Часть отчётов не загрузилась: сервер ответил ошибкой. Показано только то, что загрузилось." />
+      )}
+
       {/* Pending banner for new campaigns */}
-      {!hasData && campaign && <PendingBanner />}
+      {!hasData && campaign && summaryState === "ready" && <PendingBanner />}
 
       {/* Tabs */}
       <Tabs
@@ -382,9 +410,17 @@ function Analytics({ currentUser, campaigns: CAMPAIGNS, isLive, segments, mccCat
         onChange={setActiveTab}
       />
 
-      {activeTab === "funnel"   && <FunnelView   data={funnel}    campaign={campaign} period={period} segment={segment} hasData={hasData} isLive={!!liveFunnel} />}
-      {activeTab === "matrix"   && <MatrixView   data={matrix}    campaign={campaign} segment={segment} period={period} hasData={hasData} isLive={!!liveMatrix} />}
-      {activeTab === "channels" && <ChannelsView data={channels}  campaign={campaign} period={period} segment={segment} hasData={hasData} isLive={isLive} isLiveData={!!liveChannels} />}
+      {activeTab === "funnel" && (funnelState === "ready"
+        ? <FunnelView   data={funnel}    campaign={campaign} period={period} segment={segment} hasData={hasData} isLive={!!liveFunnel} />
+        : <LiveStatus state={funnelState} onRetry={() => funnelQ.refetch()} />)}
+      {activeTab === "matrix" && (matrixState === "ready"
+        ? <MatrixView   data={matrix}    campaign={campaign} segment={segment} period={period} hasData={hasData} isLive={!!liveMatrix} />
+        : <LiveStatus state={matrixState} onRetry={() => matrixQ.refetch()}
+            emptyText="Нет показов предложений за выбранный период" />)}
+      {activeTab === "channels" && (channelsState === "ready"
+        ? <ChannelsView data={channels}  campaign={campaign} period={period} segment={segment} hasData={hasData} isLive={isLive} isLiveData={!!liveChannels} />
+        : <LiveStatus state={channelsState} onRetry={() => channelsQ.refetch()}
+            emptyText="Нет данных о каналах доставки за выбранный период" />)}
     </div>
   );
 }
@@ -514,6 +550,10 @@ function MatrixView({ data, campaign, segment, period, hasData, isLive }) {
     return { bg: "white", color: "#cbd5e1", fw: 400 };
   }
 
+  // «Конверсия»: live — оплаченные / принятые из API (B50); демо — модель.
+  const cellValue = (si, ci) => metric !== "conversion" ? data.values[si][ci]
+    : data.conversion ? data.conversion[si][ci] : Math.round(data.values[si][ci] * 0.65);
+
   // Filter columns if segment is selected (compare via id → name lookup)
   const segName = segment !== "all"
     ? AppData.SEGMENTS.find(s => s.id === segment)?.name
@@ -527,7 +567,7 @@ function MatrixView({ data, campaign, segment, period, hasData, isLive }) {
   let worstVal = 100, worstCat = "", worstSeg = "";
   data.categories.forEach((cat, ci) => {
     data.segments.forEach((seg, si) => {
-      const v = metric === "conversion" ? Math.round(data.values[si][ci] * 0.65) : data.values[si][ci];
+      const v = cellValue(si, ci);
       if (v > bestVal) { bestVal = v; bestCat = cat; bestSeg = seg; }
       if (v < worstVal) { worstVal = v; worstCat = cat; worstSeg = seg; }
     });
@@ -547,7 +587,7 @@ function MatrixView({ data, campaign, segment, period, hasData, isLive }) {
           <div>
             <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929" }}>Матрица сегмент × категория</div>
             <div style={{ fontSize: 12, color: "#8896a8", marginTop: 2 }}>
-              {campaign ? campaign.name : "Все кампании"} · {periodLabel} — показатель: {metric === "response" ? "отклик" : "конверсия"}, %
+              {isLive ? "Все кампании" : campaign ? campaign.name : "Все кампании"} · {periodLabel} — показатель: {metric === "response" ? "отклик" : "конверсия, % от принявших"}, %
               {isLive && <> · <strong style={{ color: "oklch(0.45 0.15 160)" }}>live API</strong></>}
             </div>
           </div>
@@ -588,8 +628,7 @@ function MatrixView({ data, campaign, segment, period, hasData, isLive }) {
                     </td>
                     {displaySegments.map((seg, si) => {
                       const realSi = data.segments.indexOf(seg);
-                      const v = data.values[realSi][ci];
-                      const adj = metric === "conversion" ? Math.round(v * 0.65) : v;
+                      const adj = cellValue(realSi, ci);
                       const c = heatColor(adj);
                       const isHov = hovered === `${ci}-${si}`;
                       return (
@@ -673,11 +712,6 @@ function ChannelsView({ data, campaign, period, segment, hasData, isLive, isLive
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      {isLive && !isLiveData && (
-        <div style={{ background: "#fef9c3", border: "1px solid #fde68a", borderRadius: 10, padding: "10px 14px", fontSize: 12, color: "#92400e" }}>
-          ⚠ Канал доставки ещё не накопился в БД (recommendations.channel) — ниже модельные (демо) данные.
-        </div>
-      )}
       {isLive && isLiveData && (
         <div style={{ background: "oklch(0.95 0.05 160)", border: "1px solid oklch(0.85 0.08 160)", borderRadius: 10, padding: "10px 14px", fontSize: 12, color: "oklch(0.35 0.15 160)" }}>
           Данные каналов — из /analytics/channels (live API)

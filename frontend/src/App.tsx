@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { Toaster, toast } from "sonner";
 
 import { AppShell } from "./components/cashback/Layout";
+import { LiveStatus } from "./components/cashback/UI";
 import Dashboard from "./components/cashback/pages/Dashboard";
 import Campaigns from "./components/cashback/pages/Campaigns";
 import Analytics from "./components/cashback/pages/Analytics";
@@ -106,6 +107,10 @@ function RealtimeIndicator({ lastEventAt }: { lastEventAt: number }) {
 
 // Демо-режим: тот же признак, что starts_in_future бэкенда — старт (полночь
 // UTC дня startDate) ещё не наступил.
+// Одна и та же ссылка, пока список кампаний грузится: страницы мемоизируют
+// расчёты по списку, новый [] на каждый рендер сбрасывал бы их.
+const NO_CAMPAIGNS: any[] = [];
+
 function startsInFuture(c: { startDate?: string }): boolean {
   return !!c.startDate && c.startDate > new Date().toISOString().slice(0, 10);
 }
@@ -183,8 +188,11 @@ function AppContent() {
   const mlLimits = useMlLimits(session && !!livePerms.analytics);
   const rolePerms = useRolePermissions(canManageUsers);
 
-  const isLive = session && Array.isArray(liveQ.data);
-  const listedCampaigns = isLive ? liveQ.data : localCampaigns;
+  // Live — это полноценная сессия, а не «список кампаний пришёл» (B50): при
+  // ошибке или загрузке списка UI остаётся в live с пустым списком и явной
+  // ошибкой, а не подменяет данные банка демо-кампаниями.
+  const isLive = session;
+  const listedCampaigns = isLive ? (liveQ.data ?? NO_CAMPAIGNS) : localCampaigns;
   // Архивные кампании видны только на странице кампаний под «Показать архив»;
   // дашборд, аналитика и счётчик в сайдбаре их не учитывают. useMemo — та же
   // ссылка между рендерами (страницы мемоизируют расчёты по списку).
@@ -436,6 +444,11 @@ function AppContent() {
       onLogout={health.campaigns && authed ? handleLogout : null}
       campaigns={campaigns}
     >
+      {isLive && liveQ.isError && (
+        <LiveStatus state="error" onRetry={() => liveQ.refetch()}
+          errorText="Не удалось загрузить кампании: сервер ответил ошибкой. Демо-данные в live-режиме не показываются."
+          style={{ marginBottom: 16 }} />
+      )}
       <ErrorBoundary>
         {page === "dashboard"    && <Dashboard onNavigate={setPage} currentUser={currentUser} campaigns={campaigns} isLive={isLive} />}
         {page === "campaigns"    && <Campaigns currentUser={currentUser} wizardVariant="steps" campaigns={showArchived ? listedCampaigns : campaigns} ops={campaignOps} segments={segments} mccCategories={mccCategories} />}

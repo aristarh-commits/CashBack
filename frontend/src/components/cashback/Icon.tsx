@@ -7,7 +7,7 @@ import {
   ShoppingCart, Pill, Fuel, Utensils, Store, Hotel, Bus, Laptop, Shirt,
   Clapperboard, Hammer, Sparkles, Megaphone, Users, Banknote, Target,
   CircleCheck, CreditCard, Wallet, Trophy, TrendingUp, TriangleAlert,
-  ShieldCheck, ChartColumn, Zap, Hourglass, Rocket, Tag,
+  ShieldCheck, ChartColumn, Zap, Hourglass, Rocket, Tag, Inbox,
 } from "lucide-react";
 
 const REGISTRY = {
@@ -20,7 +20,7 @@ const REGISTRY = {
   "circle-check": CircleCheck, "credit-card": CreditCard, "wallet": Wallet,
   "trophy": Trophy, "trending-up": TrendingUp, "triangle-alert": TriangleAlert,
   "shield-check": ShieldCheck, "chart-column": ChartColumn, "zap": Zap,
-  "hourglass": Hourglass, "rocket": Rocket,
+  "hourglass": Hourglass, "rocket": Rocket, "inbox": Inbox,
 };
 
 export function Icon({ name, size = 18, color = "currentColor", strokeWidth = 1.7, style }) {

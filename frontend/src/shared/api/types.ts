@@ -140,6 +140,7 @@ export interface KpiResponse {
   budget: string;
   avg_ctr: number;            // доля 0..1
   trends: KpiTrends;
+  accrued?: string;           // начислено за период (Decimal-строка, B50)
   has_data: boolean;
 }
 
@@ -149,6 +150,7 @@ export interface SegmentMatrixCell {
   impressions: number;
   accepted: number;
   ctr: number;
+  converted?: number;         // принятые и оплаченные (B50)
 }
 
 export interface CohortRetentionCell {

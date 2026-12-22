@@ -217,7 +217,8 @@ FUNNEL_STEPS = [
 
 MATRIX = [
     {"segment_id": seg, "mcc_code": mcc, "impressions": 800 + seg * 100,
-     "accepted": int((800 + seg * 100) * rate), "ctr": rate}
+     "accepted": int((800 + seg * 100) * rate), "ctr": rate,
+     "converted": int((800 + seg * 100) * rate * 0.6)}
     for seg in range(1, 11)
     for mcc, rate in [("5411", 0.55 + 0.02 * seg), ("5912", 0.30 + 0.03 * seg), ("5541", 0.20 + 0.01 * seg)]
 ]
@@ -245,8 +246,24 @@ KPIS = {
     "budget": "1500000.00",
     "avg_ctr": 0.184,
     "trends": {"reach": 8.2, "spent": -3.1, "ctr": 5.8},
+    "accrued": "52300.00",
     "has_data": True,
 }
+
+def analytics_empty(name, q):
+    """Успешный ответ «данных нет» — форма ответа сервиса без строк."""
+    period = int((q.get("period") or ["30"])[0])
+    campaign_id = (q.get("campaign_id") or [None])[0]
+    if name == "kpis":
+        return {**KPIS, "reach": 0, "spent": "0", "avg_ctr": 0.0, "accrued": "0",
+                "trends": {"reach": None, "spent": None, "ctr": None}, "has_data": False}
+    if name == "funnel":
+        return {"campaign_id": campaign_id, "period_days": period,
+                "steps": [{**s, "count": 0, "drop_off_pct": 0.0} for s in FUNNEL_STEPS]}
+    if name == "daily-trend":
+        return {"campaign_id": campaign_id, "period_days": period, "points": []}
+    return []
+
 
 EXPERIMENTS = [
     {
@@ -473,7 +490,10 @@ SSE_STREAMS = set()    # открытые потоки (threading.Event на п�
 THROTTLE = {}          # ключ → [счётчик, начало окна]
 CONTROL = {"refresh_delay_ms": 0, "session_store_down": False, "sse_stats_event": True,
            # «Redis serving-пути недоступен»: PUT /ml-limits → 503, снапшот не обновляется.
-           "ml_limits_publish_down": False}
+           "ml_limits_publish_down": False,
+           # Аналитика (B10/B50): эндпоинты (kpis, funnel, …), которые отвечают
+           # 500, и те, что отдают «пусто» — UI должен различать эти случаи.
+           "analytics_fail": [], "analytics_empty": []}
 TRACE = {              # наблюдаемые побочные эффекты — для E2E (/__stub/state)
     "refresh_ok": 0, "refresh_reuse": 0, "logout_tokens": [],
     "sse_tokens": [], "sse_connects": [], "explain_calls": [], "rec_calls": 0,
@@ -758,6 +778,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._explain(m.group(1))
         if p == "/ml-limits":
             return self._send(200, ML_LIMITS)
+        m = re.fullmatch(r"/analytics/([a-z-]+)", p)
+        if m and m.group(1) in CONTROL["analytics_fail"]:
+            return self._send(500, {"detail": "Internal Server Error"})
+        if m and m.group(1) in CONTROL["analytics_empty"]:
+            return self._send(200, analytics_empty(m.group(1), q))
         if p == "/analytics/kpis":
             seg = (q.get("segment_id") or [None])[0]
             # Сегмент-фильтр сужает охват — цифры меняются (фаза 24).

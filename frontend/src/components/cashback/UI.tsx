@@ -106,6 +106,45 @@ export function StatCard({ label, value, sub, trend, trendCaption = "vs пред
   );
 }
 
+// ── Live-статус панели (B10 / B50) ────────────────────────────────────────────
+// Ошибка бэкенда — явная ошибка с повтором, «пусто» — «нет данных»; в
+// live-режиме панель никогда не подменяет их демо-цифрами.
+export function LiveStatus({ state, onRetry, emptyText = "Нет данных за выбранный период",
+                             errorText = "Не удалось загрузить данные с сервера", style = {} }) {
+  if (state === "ready") return null;
+  const base = { borderRadius: 10, padding: "14px 16px", fontSize: 13,
+                 display: "flex", alignItems: "center", gap: 10, ...style };
+  if (state === "loading") {
+    return (
+      <div data-testid="live-loading" style={{ ...base, color: "#94a3b8", background: "#f8fafc" }}>
+        Загрузка…
+      </div>
+    );
+  }
+  if (state === "error") {
+    return (
+      <div data-testid="live-error" role="alert"
+           style={{ ...base, color: "#991b1b", background: "#fef2f2", border: "1px solid #fecaca" }}>
+        <Icon name="triangle-alert" size={16} color="#991b1b" />
+        <span style={{ flex: 1 }}>{errorText}</span>
+        {onRetry && (
+          <button onClick={onRetry} style={{
+            border: "1px solid #fca5a5", background: "white", color: "#991b1b", borderRadius: 6,
+            padding: "4px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+          }}>Повторить</button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="live-empty"
+         style={{ ...base, color: "#64748b", background: "#f8fafc", border: "1px dashed #e2e8f0" }}>
+      <Icon name="inbox" size={16} color="#94a3b8" />
+      {emptyText}
+    </div>
+  );
+}
+
 // ── Progress Bar ──────────────────────────────────────────────────────────────
 export function ProgressBar({ value, max, color = "oklch(0.65 0.18 230)", height = 6 }) {
   const pct = Math.min(100, Math.round((value / max) * 100));

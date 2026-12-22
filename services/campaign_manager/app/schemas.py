@@ -268,6 +268,9 @@ class SegmentMatrixCell(BaseModel):
     impressions: int
     accepted: int
     ctr: float
+    # Принятые предложения ячейки, по которым прошла покупка с кэшбэком
+    # (начисление с recommendation_id) — база «Конверсии» в UI (B50).
+    converted: int = 0
 
 
 class CohortRetentionCell(BaseModel):
@@ -492,7 +495,10 @@ class KpiResponse(BaseModel):
     budget: Decimal
     avg_ctr: float               # доля 0..1
     trends: KpiTrends
-    # «Нет данных», пока spent==0 && avg_ctr==0 (контракт API.md).
+    # Начислено кэшбэка за период с учётом кампании и сегмента (B50: карточка
+    # «Начислено кэшбэка» брала budget_spent кампании за всё время).
+    accrued: Decimal = Decimal("0")
+    # «Нет данных», пока spent==0 и avg_ctr==0 (контракт фазы 24).
     has_data: bool = True
 
 
