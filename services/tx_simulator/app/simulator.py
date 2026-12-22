@@ -232,7 +232,8 @@ class UserProfile:
 
 
 def generate_profile(idx: int, rng: np.random.Generator) -> UserProfile:
-    user_id = str(uuid.uuid4())
+    # Из rng, а не uuid4(): один --seed — одни и те же пользователи.
+    user_id = str(uuid.UUID(bytes=rng.bytes(16), version=4))
     external_id = f"sim_{idx:08d}"
     segment_id = int(rng.integers(1, 11))
     # Three favourite MCCs, sampled by the global probability (so popular MCCs
@@ -395,6 +396,11 @@ def pg_conn() -> Iterator[psycopg2.extensions.connection]:
 
 
 def insert_users(profiles: list[UserProfile]) -> None:
+    """Создаёт недостающих пользователей; профили получают ``user_id`` из БД.
+
+    Пользователь с таким external_id уже есть (повторный init-users) — его
+    user_id в БД другой, и транзакции шли бы несуществующему клиенту.
+    """
     sql = (
         "INSERT INTO users (user_id, external_id, segment_id) "
         "VALUES (%s, %s, %s) ON CONFLICT (external_id) DO NOTHING"
@@ -402,6 +408,11 @@ def insert_users(profiles: list[UserProfile]) -> None:
     rows = [(p.user_id, p.external_id, p.segment_id) for p in profiles]
     with pg_conn() as conn, conn.cursor() as cur:
         execute_batch(cur, sql, rows, page_size=1000)
+        cur.execute("SELECT external_id, user_id::text FROM users "
+                    "WHERE external_id = ANY(%s)", ([p.external_id for p in profiles],))
+        stored = dict(cur.fetchall())
+    for profile in profiles:
+        profile.user_id = stored[profile.external_id]
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +513,12 @@ def iter_backfill_events(
             # Reweight: rejection-resample hour with the joint weight.
             h, m, s = sample_hour_minute_second(rng, ts.weekday())
             ts = ts.replace(hour=h, minute=m, second=s)
+            # Час выбран заново — первый и последний день могли выйти за окно
+            # (сегодня вечером — «будущее», ETL такое отвергает).
+            if ts > end:
+                ts -= timedelta(days=1)
+            elif ts < start:
+                ts += timedelta(days=1)
             yield build_transaction(profile, ts, rng, mcc_probs)
 
 

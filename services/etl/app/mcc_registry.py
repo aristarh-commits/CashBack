@@ -41,6 +41,8 @@ _MCC_CODES: tuple[str, ...] = (
     "7011",
     # Personal services
     "7211", "7216", "7230", "7298", "7299",
+    # Auto repair (a feature column and a tx_simulator code)
+    "7538",
     # Recreation
     "7832", "7841", "7995",
     # Health care

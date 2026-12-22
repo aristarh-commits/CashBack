@@ -290,3 +290,30 @@ def test_rules_are_six():
         "R5_deduplication",
         "R6_iso4217_currency",
     ]
+
+
+async def test_deduplication_across_files_of_one_run():
+    """Файлы пачки проверяются до загрузки: в ClickHouse первого ещё нет."""
+    v = DataValidator(ch_client=FakeCHClient())
+    first = await v.validate_batch([_good_record(transaction_id="tx-1")])
+    second = await v.validate_batch([_good_record(transaction_id="tx-1"),
+                                     _good_record(transaction_id="tx-2")])
+    assert len(first.valid) == 1
+    assert [r["transaction_id"] for r in second.valid] == ["tx-2"]
+    assert second.errors[0].rule == "R5_deduplication"
+
+
+async def test_a_rejected_record_does_not_claim_the_id():
+    v = DataValidator(ch_client=None)
+    report = await v.validate_batch([_good_record(transaction_id="tx-1", currency="???"),
+                                     _good_record(transaction_id="tx-1")])
+    assert [e.rule for e in report.errors] == ["R6_iso4217_currency"]
+    assert len(report.valid) == 1
+
+
+def test_registry_covers_the_feature_codes():
+    """Код признака вне реестра — столбец, который всегда пуст (было с 7538)."""
+    from app.feature_eng import TOP50_MCC
+    from app.mcc_registry import MCC_REGISTRY
+
+    assert set(TOP50_MCC) - MCC_REGISTRY == set()

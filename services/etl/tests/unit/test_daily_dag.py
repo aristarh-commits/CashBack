@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from aiokafka import TopicPartition
-from app import feature_eng, kafka_consumer
+from app import feature_eng, kafka_consumer, rfm_score
 from app import settings as settings_mod
 from app.kafka_consumer import ExtractManifest
 
@@ -55,6 +55,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(kafka_consumer, "AvroDeserializer", FakeAvroDeserializer)
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **_kw: ch)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
+    monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
 
     async def no_sleep(_seconds):  # drain() idles between empty polls
         return None
@@ -142,7 +143,7 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
 
     monkeypatch.setattr(feature_eng.RFMComputer, "run", boom)
     _results, failed = _run(nodes, LAG)
-    assert failed == {"compute_rfm_features"}
+    assert failed == {"compute_rfm_features", "update_rfm_scores"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1,
                                          TopicPartition(TOPIC, 1): 1}
 
@@ -252,3 +253,17 @@ def test_rows_clickhouse_rejects_are_quarantined_and_offsets_commit(nodes, env):
     # Set aside, so the run is red and points at the file.
     assert set(failed) == {"check_quarantine"}
     assert loaded["quarantine_files"][0] in str(failed["check_quarantine"])
+
+
+def test_lag_check_measures_the_etl_group(nodes, env, monkeypatch):
+    calls = []
+
+    async def lag(topic, group, bootstrap):
+        calls.append((topic, group, bootstrap))
+        return {0: 5, 1: 7}
+
+    monkeypatch.setattr(kafka_consumer, "consumer_group_lag", lag)
+
+    assert nodes["check_kafka_lag"].fn() == {
+        "topic": TOPIC, "lag": 12, "lag_per_partition": {"0": 5, "1": 7}}
+    assert calls == [(TOPIC, env.cfg.kafka_consumer_group, "kafka:9092")]

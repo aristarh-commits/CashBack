@@ -362,6 +362,7 @@ jobs:
       LISTENER_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
       MOBILE_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
       MIGRATIONS_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
+      ETL_IT_POSTGRES_DSN: postgresql://cashback:cashback@localhost:5432/postgres
       ALLOWED_SKIPS: ""
 
     steps:

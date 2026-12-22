@@ -449,3 +449,42 @@ async def commit_offsets(
         return committed
     finally:
         await consumer.stop()
+
+
+async def consumer_group_lag(
+    topic: str,
+    group_id: str,
+    bootstrap_servers: str,
+    *,
+    consumer_factory: Callable[..., Any] | None = None,
+) -> dict[int, int]:
+    """Messages the ETL group still has to read, per partition.
+
+    Reads the group's committed offsets without joining it: a subscribed
+    consumer would trigger a rebalance, and one in a throwaway group (as
+    before) measures its own position, not the pipeline's. A partition with
+    no commit counts from its beginning (``auto_offset_reset=earliest``).
+    """
+    consumer = (consumer_factory or AIOKafkaConsumer)(
+        bootstrap_servers=bootstrap_servers,
+        group_id=group_id,
+        enable_auto_commit=False,
+    )
+    await consumer.start()
+    try:
+        await consumer.topics()          # fetches the cluster metadata
+        partitions = [TopicPartition(topic, p)
+                      for p in sorted(consumer.partitions_for_topic(topic) or ())]
+        if not partitions:
+            return {}
+        consumer.assign(partitions)
+        ends = await consumer.end_offsets(partitions)
+        starts = await consumer.beginning_offsets(partitions)
+        lag: dict[int, int] = {}
+        for tp in partitions:
+            committed = await consumer.committed(tp)
+            position = starts[tp] if committed is None else max(committed, starts[tp])
+            lag[tp.partition] = max(0, ends[tp] - position)
+        return lag
+    finally:
+        await consumer.stop()

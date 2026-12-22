@@ -149,6 +149,9 @@ class DataValidator:
         self._recent_window_hours = recent_window_hours
         self._table = table
         self._recent_ids: set[str] = set()
+        # Accepted by this validator: a run validates several staged files
+        # before anything is loaded, so ClickHouse does not know them yet.
+        self._accepted_ids: set[str] = set()
         self._currency_set = frozenset(currency_set) if currency_set else ISO_4217
 
     # ------------------------------------------------------------------ R5
@@ -234,9 +237,9 @@ class DataValidator:
         if not tid:
             return None  # caught by R1
         if tid in self._recent_ids:
-            return f"duplicate transaction_id '{tid}' seen in last 24h"
-        # Track within this batch as well.
-        self._recent_ids.add(tid)
+            return f"duplicate transaction_id '{tid}' seen in last {self._recent_window_hours}h"
+        if tid in self._accepted_ids:
+            return f"duplicate transaction_id '{tid}' within this run"
         return None
 
     # ------------------------------------------------------------------ R6
@@ -275,6 +278,7 @@ class DataValidator:
                     error = ValidationError(rec, rule_name, reason)
                     break
             if error is None:
+                self._accepted_ids.add(rec["transaction_id"])
                 report.valid.append(rec)
             else:
                 report.errors.append(error)

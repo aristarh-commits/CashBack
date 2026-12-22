@@ -22,12 +22,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
-from app import feature_eng
+from app import feature_eng, rfm_score
 from app import settings as settings_mod
 from app.ch_loader import ClickHouseLoader, SchemaMismatchError
 from app.kafka_consumer import ExtractManifest, StagingWriter
@@ -46,6 +47,8 @@ CH_USER = os.getenv("ETL_IT_CLICKHOUSE_USER", "cashback")
 CH_PASSWORD = os.getenv("ETL_IT_CLICKHOUSE_PASSWORD", "cashback")
 KAFKA = os.getenv("ETL_IT_KAFKA_BOOTSTRAP")
 SCHEMA_REGISTRY = os.getenv("ETL_IT_SCHEMA_REGISTRY_URL")
+
+POSTGRES = os.getenv("ETL_IT_POSTGRES_DSN")
 
 needs_clickhouse = pytest.mark.skipif(not CH_PORT, reason="ETL_IT_CLICKHOUSE_PORT is not set")
 needs_kafka = pytest.mark.skipif(
@@ -184,6 +187,94 @@ def test_loader_rejects_file_without_required_column(ch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# RFM: признаки ушедших клиентов и users.rfm_score (этап F)
+# ---------------------------------------------------------------------------
+class _NullRedis:
+    def pipeline(self):
+        return self
+
+    def set(self, *_a, **_kw) -> None: ...
+
+    def execute(self) -> None: ...
+
+
+def _features(client) -> dict[str, tuple[int, int, Decimal]]:
+    return {row[0]: row[1:] for row in client.query(rfm_score.FEATURES_SQL).result_rows}
+
+
+@needs_clickhouse
+def test_inactive_client_features_go_to_zero_and_the_rest_do_not(ch):
+    """Клиент без покупок в окне: строка признаков обновляется нулями, а не
+    остаётся навсегда такой, какой была в последний активный день."""
+    left, active, never = (str(uuid.uuid4()) for _ in range(3))
+    old, recent = datetime.now(UTC) - timedelta(days=200), datetime.now(UTC) - timedelta(days=2)
+    ch.insert("transactions_raw",
+              [["t1", uuid.UUID(left), old, Decimal("500.00"), "5411"],
+               ["t2", uuid.UUID(active), old, Decimal("70.00"), "5411"],
+               ["t3", uuid.UUID(active), recent, Decimal("30.00"), "5812"],
+               ["t4", uuid.UUID(never), old, Decimal("10.00"), "5411"]],
+              column_names=["transaction_id", "user_id", "transaction_date", "amount", "mcc_code"])
+    for uid in (left, active):         # признаки, посчитанные, когда оба покупали
+        ch.command("INSERT INTO user_rfm_features (user_id, computed_at, recency_days, "
+                   "frequency_total, monetary_total, freq_5411) VALUES "
+                   f"('{uid}', now() - INTERVAL 150 DAY, 1, 9, 900, 9)")
+
+    computer = feature_eng.RFMComputer(ch, _NullRedis())
+    assert computer.run(window_days=90) == 1
+
+    features = _features(ch)
+    assert features[left] == (200, 0, Decimal("0"))
+    assert features[active] == (2, 1, Decimal("30.00"))
+    assert never not in features        # строки признаков не было — и не появилась
+    # Повторный запуск даёт то же самое.
+    assert computer.run(window_days=90) == 1
+    assert _features(ch) == features
+
+
+@needs_clickhouse
+@pytest.mark.skipif(not POSTGRES, reason="ETL_IT_POSTGRES_DSN is not set")
+def test_rfm_scores_reach_postgres(ch):
+    import psycopg2
+
+    users = [str(uuid.uuid4()) for _ in range(10)]
+    ch.insert("user_rfm_features",
+              [[uuid.UUID(u), 90 - i * 9, i, Decimal(i * 100)] for i, u in enumerate(users)],
+              column_names=["user_id", "recency_days", "frequency_total", "monetary_total"])
+    name = f"etl_it_{uuid.uuid4().hex[:10]}"
+    admin = psycopg2.connect(POSTGRES)
+    admin.autocommit = True
+    dsn = urlunsplit(urlsplit(POSTGRES)._replace(path=f"/{name}"))
+    unknown = str(uuid.uuid4())
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f'CREATE DATABASE "{name}"')
+        conn = psycopg2.connect(dsn)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute("CREATE TABLE users (user_id uuid PRIMARY KEY, rfm_score smallint "
+                            "CHECK (rfm_score BETWEEN 1 AND 5))")      # миграции 001 + 009
+                cur.execute("INSERT INTO users SELECT unnest(%s::uuid[]), NULL",
+                            ([*users[1:], unknown],))
+                cur.execute("UPDATE users SET rfm_score = 4 WHERE user_id = %s", (unknown,))
+
+            service_dsn = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
+            assert rfm_score.update_users(ch, service_dsn) == 9
+            assert rfm_score.update_users(ch, service_dsn) == 0       # без лишних записей
+
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT user_id::text, rfm_score FROM users")
+                stored = dict(cur.fetchall())
+        finally:
+            conn.close()
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        admin.close()
+    assert [stored[u] for u in users[1:]] == [1, 2, 2, 3, 3, 4, 4, 5, 5]
+    assert stored[unknown] == 4                    # клиента без признаков не трогает
+
+
+# ---------------------------------------------------------------------------
 # (b) + (d): the DAG's task code against real Kafka / Schema Registry / ClickHouse
 # ---------------------------------------------------------------------------
 async def _create_topic(topic: str, partitions: int) -> None:
@@ -305,6 +396,7 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
     )
     monkeypatch.setattr(settings_mod, "get_settings", lambda: cfg)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
+    monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     return load_dag(monkeypatch), {"check_kafka_lag": {"lag_per_partition": {}, "topic": topic}}
 
 

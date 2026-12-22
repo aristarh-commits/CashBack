@@ -55,6 +55,19 @@ GROUP BY user_id
 """.strip()
 
 
+# Клиенты без покупок в окне в RFM_QUERY не попадают, и без этой строки за ними
+# навсегда остались бы признаки последнего активного дня: модель и RFM-фильтр
+# кампаний видели бы ушедшего клиента «свежим». Счётчики — 0 (DEFAULT столбцов).
+INACTIVE_USERS_SQL: str = """
+INSERT INTO user_rfm_features (user_id, recency_days)
+SELECT user_id, dateDiff('day', max(transaction_date), now())
+FROM transactions_raw
+WHERE user_id IN (SELECT user_id FROM user_rfm_features)
+GROUP BY user_id
+HAVING max(transaction_date) < now() - INTERVAL {window_days} DAY
+""".strip()
+
+
 class RFMComputer:
     """Materialise the RFM feature store from ClickHouse, mirror to Redis."""
 
@@ -87,6 +100,7 @@ class RFMComputer:
             Number of user rows materialised.
         """
         sql = self._build_query(window_days)
+        self._ch.command(INACTIVE_USERS_SQL.format(window_days=window_days))
         log.info("rfm_query_start", window_days=window_days)
         df = self._ch.query_df(sql)
         if df.empty:
