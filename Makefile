@@ -29,7 +29,7 @@ endif
         mobile-test mobile-logs mobile-shell \
         frontend-build frontend-logs frontend-types \
         typecheck test-unit test-integration test-migrations test-e2e test-load test-all \
-        helm-lint helm-template helm-package helm-deps
+        helm-lint helm-template helm-package k8s-smoke k8s-smoke-down
 
 help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -363,24 +363,31 @@ test-all: test-unit test-integration test-migrations test-e2e ## Full pyramid in
 
 # The chart has no built-in secrets (`required` in templates/secret.yaml)
 # and, with the ingress on, needs the ingress controller's pod CIDR
-# (campaignManager.forwardedAllowIps): lint/template render it with
-# throwaway random secrets and an example CIDR.
+# (campaignManager.forwardedAllowIps) and an image tag: lint/template render
+# it with throwaway random secrets, an example CIDR and tag.
 HELM_SECRETS = --set secrets.jwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.serviceJwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.mobileJwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.adminBootstrapPassword=$$(openssl rand -hex 12) \
-	--set campaignManager.forwardedAllowIps=10.244.0.0/16
+	--set secrets.postgresPassword=$$(openssl rand -hex 12) \
+	--set secrets.airflowPostgresPassword=$$(openssl rand -hex 12) \
+	--set secrets.airflowSecretKey=$$(openssl rand -hex 32) \
+	--set secrets.airflowAdminPassword=$$(openssl rand -hex 12) \
+	--set campaignManager.forwardedAllowIps=10.244.0.0/16 \
+	--set image.tag=example
 
 helm-lint: ## Lint the cashback Helm chart.
 	helm lint helm/cashback $(HELM_SECRETS)
+	helm lint helm/cashback $(HELM_SECRETS) -f helm/cashback/values-demo.yaml
 
 helm-template: ## Render the chart (sanity-check the manifests).
 	helm template cashback helm/cashback $(HELM_SECRETS) | head -200
 
-helm-package: ## Package the chart into dist/cashback-<ver>.tgz.
+helm-package: ## Package the chart into dist/ (APP_VERSION=<sha>: default image tag).
 	@bash scripts/helm-package.sh
 
-# Subcharts come from OCI (oci://registry-1.docker.io/bitnamicharts in
-# Chart.yaml): no `helm repo add` needed.
-helm-deps: ## Pull subchart dependencies (Postgres / Redis / Kafka / ClickHouse).
-	helm dependency build helm/cashback
+k8s-smoke: ## Chart on a local kind cluster: install, train, e2e, upgrade, ingress.
+	@bash scripts/k8s-smoke.sh
+
+k8s-smoke-down: ## Delete the kind cluster of k8s-smoke.
+	@bash scripts/k8s-smoke.sh down

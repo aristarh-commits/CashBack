@@ -1,18 +1,25 @@
-"""Integration: helm-чарт (stage B, ADR-0013) — настоящий ``helm template``.
+"""Integration: helm-чарт — настоящий ``helm template`` (кластер не нужен).
+
+Доступ (stage B, ADR-0013):
 
 * За ingress каждый клиент приходит в campaign-manager с адреса пода
   контроллера: без ``campaignManager.forwardedAllowIps`` троттлинг логина
   считал всех одним IP (5 неверных паролей блокировали email для всех,
   30 попыток — вход вообще). С ingress значение обязательно, «*» — отказ.
 * Секрет из одних пробелов не проходит проверку длины (``trim`` до ``len``).
+
+Деплой (stage G, B47): чарт, который рендерится, — ещё не чарт, который
+работает. Здесь закреплено то, что ломало кластер; сам кластер проверяет
+``scripts/k8s-smoke.sh``.
 """
 
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 import yaml
@@ -22,39 +29,37 @@ pytestmark = pytest.mark.integration
 CHART = Path(__file__).resolve().parents[2] / "helm" / "cashback"
 CM_TEMPLATE = "templates/deployment-campaign-manager.yaml"
 INGRESS_CIDR = "10.244.0.0/16"
+FULL = "cashback-cashback"
+# Знаки, которые без кодирования меняют смысл URL.
+PASSWORD = "p@ss/w%rd:1#+? x"
 SECRETS = {
     "secrets.jwtSecret": "a" * 64,
     "secrets.serviceJwtSecret": "b" * 64,
     "secrets.mobileJwtSecret": "c" * 64,
     "secrets.adminBootstrapPassword": "Bootstrap-chosen-42",
+    "secrets.postgresPassword": PASSWORD,
+    "secrets.redisPassword": PASSWORD,
+    "secrets.airflowPostgresPassword": PASSWORD,
+    "secrets.airflowSecretKey": "d" * 64,
+    "secrets.airflowAdminPassword": "Airflow-chosen-42",
 }
+DEFAULTS = {**SECRETS, "image.tag": "abc123"}
+SCHEMA_READERS = ["recommendation-api", "campaign-manager", "mobile-api", "transaction-listener"]
 
 
 @pytest.fixture(scope="module")
-def helm_template(require_tool, tmp_path_factory):
+def helm_template(require_tool):
     helm = require_tool("helm")
-    # Архивы сабчартов (charts/*.tgz) не хранятся в git (.gitignore), а без
-    # них `helm template` падает раньше наших проверок. `helm dependency build`
-    # тянет их из OCI Docker Hub и ловит 429 на общих IP раннеров. Тестам
-    # сабчарты не нужны (проверяются наши шаблоны, сабчарты выключены), поэтому
-    # рендерим копию чарта без секции dependencies — офлайн и детерминированно.
-    chart = tmp_path_factory.mktemp("helm") / "cashback"
-    shutil.copytree(CHART, chart, ignore=shutil.ignore_patterns("charts", "Chart.lock"))
-    meta = yaml.safe_load((chart / "Chart.yaml").read_text())
-    defaults = yaml.safe_load((chart / "values.yaml").read_text())
-    for dep in meta.get("dependencies", []):
-        # condition «<name>.enabled»: по умолчанию сабчарт выключен — без него
-        # рендер наших шаблонов тот же, что и с ним.
-        section, _, flag = dep["condition"].partition(".")
-        assert defaults[section][flag] is False, dep["name"]
-    meta.pop("dependencies", None)
-    (chart / "Chart.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
 
-    def _run(*, show_only: str | None = None, **values: str) -> subprocess.CompletedProcess:
-        cmd = [helm, "template", "cashback", str(chart)]
-        for key, value in {**SECRETS, **values}.items():
-            # --set-string: секреты всегда строки; булевы (ingress.enabled) — --set.
-            flag = "--set-string" if key.startswith("secrets.") else "--set"
+    def _run(
+        *, show_only: str | None = None, files: tuple[str, ...] = (), **values: str
+    ) -> subprocess.CompletedProcess:
+        cmd = [helm, "template", "cashback", str(CHART)]
+        for name in files:
+            cmd += ["-f", str(CHART / name)]
+        for key, value in {**DEFAULTS, **values}.items():
+            # --set-string: секреты и теги всегда строки; булевы — --set.
+            flag = "--set-string" if key.startswith("secrets.") or key.endswith("tag") else "--set"
             cmd += [flag, f"{key}={value}"]
         if show_only:
             cmd += ["--show-only", show_only]
@@ -101,3 +106,285 @@ def test_whitespace_only_secret_is_refused(helm_template, key):
     proc = helm_template(**{key: " " * 40, "campaignManager.forwardedAllowIps": INGRESS_CIDR})
     assert proc.returncode != 0
     assert f"{key} must be at least 32 bytes" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Деплой (B47)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def render(helm_template) -> Callable[..., dict[tuple[str, str], dict]]:
+    """Отрендеренные объекты: (kind, имя без префикса релиза) → манифест."""
+
+    def _render(**kwargs) -> dict[tuple[str, str], dict]:
+        kwargs.setdefault("campaignManager.forwardedAllowIps", INGRESS_CIDR)
+        proc = helm_template(**kwargs)
+        assert proc.returncode == 0, proc.stderr
+        objects = [doc for doc in yaml.safe_load_all(proc.stdout) if doc]
+        return {
+            (o["kind"], o["metadata"]["name"].removeprefix(FULL).lstrip("-")): o for o in objects
+        }
+
+    return _render
+
+
+def pod_spec(obj: dict) -> dict:
+    spec = obj["spec"]
+    if obj["kind"] == "CronJob":
+        spec = spec["jobTemplate"]["spec"]
+    return spec["template"]["spec"]
+
+
+def pods(objects: dict) -> dict[str, dict]:
+    kinds = ("Deployment", "StatefulSet", "Job", "CronJob")
+    return {name: pod_spec(o) for (kind, name), o in objects.items() if kind in kinds}
+
+
+def containers(spec: dict) -> list[dict]:
+    return spec.get("initContainers", []) + spec["containers"]
+
+
+def env_of(container: dict) -> dict[str, str | None]:
+    return {e["name"]: e.get("value") for e in container.get("env", [])}
+
+
+def test_image_tag_is_required_and_reaches_every_image(helm_template, render):
+    """Тег был только в appVersion (0.1.0), а CI пушит образы по sha."""
+    proc = helm_template(**{"image.tag": "", "campaignManager.forwardedAllowIps": INGRESS_CIDR})
+    assert proc.returncode != 0
+    assert "image.tag is required" in proc.stderr
+
+    images = {c["image"] for spec in pods(render()).values() for c in containers(spec)}
+    assert images == {
+        f"ghcr.io/aristarkhpanin-ctrl/cashback/{name}:abc123"
+        for name in [*SCHEMA_READERS, "ml-training", "etl", "frontend", "db-migrations"]
+    }
+
+
+def test_component_tag_wins_over_the_common_one(render):
+    objects = render(**{"mobileApi.image.tag": "hotfix"})
+    tags = {
+        name: pods(objects)[name]["containers"][0]["image"].rpartition(":")[2]
+        for name in ("mobile-api", "campaign-manager")
+    }
+    assert tags == {"mobile-api": "hotfix", "campaign-manager": "abc123"}
+
+
+def test_scheduling_and_pull_secrets_apply_to_every_pod(render):
+    """imagePullSecrets/nodeSelector получал только recommendation-api."""
+    objects = render(
+        **{
+            "global.imagePullSecrets[0].name": "ghcr",
+            "global.nodeSelector.pool": "apps",
+            "demoDatastores.enabled": "true",
+        }
+    )
+    for name, spec in pods(objects).items():
+        assert spec["imagePullSecrets"] == [{"name": "ghcr"}], name
+        assert spec["nodeSelector"] == {"pool": "apps"}, name
+        assert spec["automountServiceAccountToken"] is False, name
+        assert spec["enableServiceLinks"] is False, name
+
+
+def test_passwords_survive_the_connection_urls(render):
+    objects = render(**{"config.redisTls": "true"})
+    data = objects["Secret", "secrets"]["stringData"]
+    dsn = urlsplit(data["POSTGRES_DSN"])
+    assert (dsn.scheme, dsn.hostname, dsn.path) == ("postgresql+asyncpg", "postgres", "/cashback")
+    assert unquote(dsn.password) == PASSWORD
+    redis = urlsplit(data["REDIS_URL"])
+    assert (redis.scheme, unquote(redis.password)) == ("rediss", PASSWORD)
+    airflow = urlsplit(
+        objects["Secret", "airflow"]["stringData"]["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+    )
+    assert unquote(airflow.password) == PASSWORD
+
+
+def test_no_redis_password_means_no_credentials_in_the_url(render):
+    data = render(**{"secrets.redisPassword": ""})["Secret", "secrets"]["stringData"]
+    assert data["REDIS_URL"] == "redis://redis:6379/0"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["secrets.postgresPassword", "secrets.airflowPostgresPassword", "secrets.airflowSecretKey"],
+)
+def test_connection_secrets_are_required(helm_template, key):
+    proc = helm_template(**{key: "", "campaignManager.forwardedAllowIps": INGRESS_CIDR})
+    assert proc.returncode != 0
+    assert key in proc.stderr
+
+
+def test_external_secrets_build_the_same_keys(render):
+    """Оператор отдавал только пароли: сервисы оставались без POSTGRES_DSN."""
+    inline = render()
+    external = render(
+        **{"externalSecrets.enabled": "true", **dict.fromkeys(SECRETS, "")},
+    )
+    assert not [name for kind, name in external if kind == "Secret"]
+    for name in ("secrets", "auth", "airflow"):
+        spec = external["ExternalSecret", name]["spec"]
+        template = spec["target"].get("template", {}).get("data")
+        keys = set(template) if template else {item["secretKey"] for item in spec["data"]}
+        assert keys == set(inline["Secret", name]["stringData"]), name
+    template = external["ExternalSecret", "secrets"]["spec"]["target"]["template"]["data"]
+    assert template["POSTGRES_DSN"] == (
+        'postgresql+asyncpg://cashback:{{ .pg | urlquery | replace "+" "%20" }}'
+        "@postgres:5432/cashback"
+    )
+
+
+def test_services_wait_for_the_schema_of_their_release(render):
+    objects = render()
+    job = objects["Job", "migrate-1"]
+    assert "helm.sh/hook" not in job["metadata"].get("annotations", {})
+    assert pod_spec(job)["containers"][0]["args"] == ["upgrade"]
+    waiting = {
+        name
+        for name, spec in pods(objects).items()
+        if any(c["name"] == "wait-for-schema" for c in spec.get("initContainers", []))
+    }
+    assert waiting == set(SCHEMA_READERS)
+
+    without = render(**{"migrations.enabled": "false"})
+    assert ("Job", "migrate-1") not in without
+    assert not any(
+        c["name"] == "wait-for-schema"
+        for spec in pods(without).values()
+        for c in spec.get("initContainers", [])
+    )
+
+
+def test_auth_keys_reach_only_their_readers(render):
+    readers: dict[str, set[str]] = {}
+    for name, spec in pods(render()).items():
+        for container in containers(spec):
+            for source in container.get("envFrom", []):
+                assert source.get("secretRef", {}).get("name") != f"{FULL}-auth", name
+            for env in container.get("env", []):
+                ref = env.get("valueFrom", {}).get("secretKeyRef", {})
+                if ref.get("name") == f"{FULL}-auth":
+                    readers.setdefault(ref["key"], set()).add(name)
+    assert readers == {
+        "JWT_SECRET": {"campaign-manager"},
+        "SERVICE_JWT_SECRET": {"campaign-manager", "recommendation-api", "mobile-api"},
+        "MOBILE_JWT_SECRET": {"mobile-api"},
+        "ADMIN_BOOTSTRAP_PASSWORD": {"migrate-1"},
+    }
+
+
+def test_airflow_has_its_own_metadata_db_and_secret(render):
+    """Без метаданных в Postgres и `airflow db migrate` планировщик не стартовал."""
+    specs = pods(render())
+    for name in ("etl-scheduler", "etl-webserver"):
+        for container in containers(specs[name]):
+            refs = [src["secretRef"]["name"] for src in container["envFrom"] if "secretRef" in src]
+            assert refs == [f"{FULL}-secrets", f"{FULL}-airflow"], name
+            assert env_of(container)["AIRFLOW__CORE__EXECUTOR"] == "LocalExecutor"
+    init = specs["etl-scheduler"]["initContainers"][0]
+    assert "airflow db migrate" in init["args"][0]
+    others = {name for name in specs if not name.startswith("etl-")}
+    for name in others:
+        assert f"{FULL}-airflow" not in yaml.safe_dump(specs[name]), name
+
+
+def test_only_api_paths_are_rewritten(render):
+    """Один Ingress с rewrite превращал /assets/*.js в index.html."""
+    objects = render()
+    web, api, events = (objects["Ingress", name] for name in ("", "api", "events"))
+    prefix = "nginx.ingress.kubernetes.io/"
+    assert not {f"{prefix}rewrite-target", f"{prefix}use-regex"} & set(
+        web["metadata"]["annotations"]
+    )
+    assert api["metadata"]["annotations"][f"{prefix}rewrite-target"] == "/$2"
+
+    def paths(ingress: dict) -> list[tuple[str, str]]:
+        return [
+            (p["path"], p["backend"]["service"]["name"].removeprefix(f"{FULL}-"))
+            for p in ingress["spec"]["rules"][0]["http"]["paths"]
+        ]
+
+    assert paths(web) == [("/", "frontend")]
+    (campaign, service), (mobile, _) = paths(api)
+    assert service == "campaign-manager"
+    # Как nginx: регулярное выражение от начала пути, $2 — путь для сервиса.
+    assert re.match(campaign, "/api/campaigns/auth/login").group(2) == "auth/login"
+    assert re.match(mobile, "/api/mobile/v1/mobile/offers").group(2) == "v1/mobile/offers"
+    for closed in ("/api/campaigns/metrics", "/api/campaigns/docs", "/api/mobile/openapi.json"):
+        assert not any(re.match(path, closed) for path, _ in paths(api)), closed
+
+    # Поток событий: длинный таймаут, без буфера и без токена в access-логе.
+    annotations = events["metadata"]["annotations"]
+    assert int(annotations[f"{prefix}proxy-read-timeout"]) >= 600
+    assert annotations[f"{prefix}proxy-buffering"] == "off"
+    assert annotations[f"{prefix}enable-access-log"] == "false"
+    ((events_path, _),) = paths(events)
+    assert re.match(events_path, "/api/campaigns/events/stream").group(1) == "stream"
+    # ingress-nginx проверяет длинные регулярные пути раньше коротких.
+    assert len(events_path) > len("/api/campaigns(/|$)")
+
+
+def test_frontend_proxies_to_the_services_of_the_release(render):
+    """nginx ждал compose-имён campaign-manager/mobile-api и падал в CrashLoop."""
+    objects = render()
+    container = pods(objects)["frontend"]["containers"][0]
+    for variable, name in (
+        ("CAMPAIGN_API_UPSTREAM", "campaign-manager"),
+        ("MOBILE_API_UPSTREAM", "mobile-api"),
+    ):
+        service = objects["Service", name]
+        address = f"{service['metadata']['name']}:{service['spec']['ports'][0]['port']}"
+        assert env_of(container)[variable] == address
+    # Без сервиса nginx не нашёл бы имя и не запустился.
+    alone = pods(render(**{"mobileApi.enabled": "false"}))["frontend"]["containers"][0]
+    assert env_of(alone)["MOBILE_API_UPSTREAM"] == "127.0.0.1:1"
+
+
+def test_autoscaled_deployments_do_not_reset_replicas(render):
+    objects = render()
+    scaled = {name for kind, name in objects if kind == "HorizontalPodAutoscaler"}
+    assert scaled
+    for name in scaled:
+        assert "replicas" not in objects["Deployment", name]["spec"], name
+    off = render(**{"mobileApi.hpa.enabled": "false"})
+    assert off["Deployment", "mobile-api"]["spec"]["replicas"] >= 1
+
+
+def test_network_policy_lets_pods_reach_managed_datastores(render):
+    """namespaceSelector пускал только к подам: БД вне кластера была закрыта."""
+    policies = [o for (kind, _), o in render().items() if kind == "NetworkPolicy"]
+    rules = [rule for p in policies for rule in p["spec"].get("egress", [])]
+    external = [r for r in rules if any("ipBlock" in peer for peer in r.get("to", []))]
+    ports = {port["port"] for rule in external for port in rule["ports"]}
+    assert {5432, 6379, 9092, 8123, 443} <= ports
+
+
+def test_demo_datastores_replace_the_external_addresses(render):
+    default = render()
+    assert not [name for kind, name in default if kind == "StatefulSet"]
+    demo = render(files=("values-demo.yaml",))
+    stores = {name for kind, name in demo if kind == "StatefulSet"}
+    assert stores == {"postgres", "redis", "kafka", "schema-registry", "clickhouse", "mlflow"}
+    config = demo["ConfigMap", "config"]["data"]
+    assert config["KAFKA_BOOTSTRAP_SERVERS"] == f"{FULL}-kafka:9092"
+    assert config["CLICKHOUSE_HOST"] == f"{FULL}-clickhouse"
+    dsn = urlsplit(demo["Secret", "secrets"]["stringData"]["POSTGRES_DSN"])
+    assert dsn.hostname == f"{FULL}-postgres"
+    for store in stores:
+        assert ("Service", store) in demo
+
+
+def test_bundled_postgres_only(render):
+    """Хранилища включаются по одному: остальные — по адресам из config.*."""
+    objects = render(
+        **{
+            "demoDatastores.enabled": "true",
+            **{
+                f"demoDatastores.{store}.enabled": "false"
+                for store in ("redis", "kafka", "schemaRegistry", "clickhouse", "mlflow")
+            },
+        }
+    )
+    assert [name for kind, name in objects if kind == "StatefulSet"] == ["postgres"]
+    assert objects["ConfigMap", "config"]["data"]["KAFKA_BOOTSTRAP_SERVERS"] == "kafka:9092"

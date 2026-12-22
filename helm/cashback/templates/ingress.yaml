@@ -1,50 +1,57 @@
 {{- if .Values.ingress.enabled }}
+{{- /* Three Ingress objects: annotations apply to a whole object, and
+       rewrite-target must cut the /api/<service> prefix but leave the UI's
+       own paths alone (/assets/*.js used to turn into /).
+       ingress-nginx sorts the regex paths of one host by length across
+       objects, so the longer /api/campaigns/events wins over /api/campaigns
+       and both over /. */ -}}
+{{- $root := . }}
+{{- $campaign := dict "name" "campaign-manager" "port" .Values.campaignManager.service.port "enabled" .Values.campaignManager.enabled }}
+{{- $mobile := dict "name" "mobile-api" "port" .Values.mobileApi.service.port "enabled" .Values.mobileApi.enabled }}
+{{- $web := dict "name" "frontend" "port" .Values.webFrontend.service.port "enabled" .Values.webFrontend.enabled }}
+{{- $objects := list
+      (dict "suffix" "-api" "annotations" .Values.ingress.apiAnnotations "paths" (list
+        (dict "path" .Values.ingress.paths.campaignApi "type" "ImplementationSpecific" "backend" $campaign)
+        (dict "path" .Values.ingress.paths.mobileApi "type" "ImplementationSpecific" "backend" $mobile)))
+      (dict "suffix" "-events" "annotations" .Values.ingress.eventsAnnotations "paths" (list
+        (dict "path" .Values.ingress.paths.campaignEvents "type" "ImplementationSpecific" "backend" $campaign)))
+      (dict "suffix" "" "annotations" dict "paths" (list
+        (dict "path" .Values.ingress.paths.web "type" "Prefix" "backend" $web))) }}
+{{- range $objects }}
+{{- $paths := list }}
+{{- range .paths }}{{ if .backend.enabled }}{{ $paths = append $paths . }}{{ end }}{{ end }}
+{{- if $paths }}
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "cashback.fullname" . }}
+  name: {{ include "cashback.fullname" $root }}{{ .suffix }}
   labels:
-    {{- include "cashback.commonLabels" (dict "root" . "component" "ingress") | nindent 4 }}
+    {{- include "cashback.commonLabels" (dict "root" $root "component" "ingress") | nindent 4 }}
+  {{- with merge (dict) .annotations $root.Values.ingress.annotations }}
   annotations:
-    nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /$2
-    {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
-    {{- end }}
+  {{- end }}
 spec:
-  ingressClassName: {{ .Values.ingress.className }}
-  {{- if .Values.ingress.tls.enabled }}
+  ingressClassName: {{ $root.Values.ingress.className }}
+  {{- if $root.Values.ingress.tls.enabled }}
   tls:
     - hosts:
-        - {{ .Values.ingress.host }}
-      secretName: {{ .Values.ingress.tls.secretName }}
+        - {{ $root.Values.ingress.host }}
+      secretName: {{ $root.Values.ingress.tls.secretName }}
   {{- end }}
   rules:
-    - host: {{ .Values.ingress.host }}
+    - host: {{ $root.Values.ingress.host }}
       http:
         paths:
-          {{- if .Values.campaignManager.enabled }}
-          - path: {{ .Values.ingress.paths.campaignApi }}
-            pathType: ImplementationSpecific
+          {{- range $paths }}
+          - path: {{ .path }}
+            pathType: {{ .type }}
             backend:
               service:
-                name: {{ include "cashback.componentName" (dict "root" . "name" "campaign-manager") }}
-                port: { number: {{ .Values.campaignManager.service.port }} }
+                name: {{ include "cashback.componentName" (dict "root" $root "name" .backend.name) }}
+                port: { number: {{ .backend.port }} }
           {{- end }}
-          {{- if .Values.mobileApi.enabled }}
-          - path: {{ .Values.ingress.paths.mobileApi }}
-            pathType: ImplementationSpecific
-            backend:
-              service:
-                name: {{ include "cashback.componentName" (dict "root" . "name" "mobile-api") }}
-                port: { number: {{ .Values.mobileApi.service.port }} }
-          {{- end }}
-          {{- if .Values.webFrontend.enabled }}
-          - path: {{ .Values.ingress.paths.web }}
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "cashback.componentName" (dict "root" . "name" "frontend") }}
-                port: { number: {{ .Values.webFrontend.service.port }} }
-          {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

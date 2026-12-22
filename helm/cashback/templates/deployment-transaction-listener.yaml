@@ -8,7 +8,9 @@ metadata:
   labels:
     {{- include "cashback.commonLabels" (dict "root" . "component" $name) | nindent 4 }}
 spec:
+  {{- if not $svc.hpa.enabled }}
   replicas: {{ $svc.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "cashback.componentSelector" (dict "root" . "component" $name) | nindent 6 }}
@@ -20,10 +22,12 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/path: /metrics
         prometheus.io/port: {{ $svc.metricsPort | quote }}
+        {{- include "cashback.configChecksum" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "cashback.serviceAccount" . }}
+      {{- include "cashback.podDefaults" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.global.podSecurityContext | nindent 8 }}
+      {{- include "cashback.waitForSchema" . | nindent 6 }}
       containers:
         - name: {{ $name }}
           image: {{ include "cashback.image" (dict "root" . "name" $name "image" $svc.image) }}
@@ -54,4 +58,10 @@ spec:
             periodSeconds: 15
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # SENT_EMAILS_DIR: root's in the image, the pod runs as uid 1000.
+            - { name: sent-emails, mountPath: /tmp/sent_emails }
+      volumes:
+        - name: sent-emails
+          emptyDir: {}
 {{- end }}

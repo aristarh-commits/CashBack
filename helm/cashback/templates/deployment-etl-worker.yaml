@@ -1,97 +1,196 @@
 {{- $svc := .Values.etlWorker -}}
-{{- $name := "etl" -}}
+{{- $scheduler := "etl-scheduler" -}}
+{{- $webserver := "etl-webserver" -}}
+{{- /* The scheduler runs the tasks itself (LocalExecutor) and serves their
+       logs; the webserver only reads the metadata DB and those logs. */ -}}
+{{- define "cashback.airflowEnv" -}}
+envFrom:
+  - configMapRef: { name: {{ include "cashback.configMapName" . }} }
+  - secretRef:    { name: {{ include "cashback.secretName" . }} }
+  - secretRef:    { name: {{ include "cashback.airflowSecretName" . }} }
+env:
+  - { name: AIRFLOW__CORE__EXECUTOR,          value: LocalExecutor }
+  - { name: AIRFLOW__CORE__LOAD_EXAMPLES,     value: "False" }
+  - { name: AIRFLOW__CORE__DAGS_FOLDER,       value: /opt/etl/dags }
+  - { name: AIRFLOW__WEBSERVER__EXPOSE_CONFIG, value: "False" }
+  - { name: AIRFLOW__API__AUTH_BACKENDS,      value: "airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session" }
+  # The webserver fetches task logs from the scheduler pod by this address:
+  # pod names do not resolve in the cluster DNS.
+  - { name: AIRFLOW__CORE__HOSTNAME_CALLABLE, value: airflow.utils.net.get_host_ip_address }
+  {{- range $k, $v := .Values.etlWorker.env }}
+  - name: {{ $k }}
+    value: {{ $v | quote }}
+  {{- end }}
+{{- end -}}
 {{- if $svc.enabled }}
 {{- if $svc.scheduler.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "cashback.componentName" (dict "root" . "name" (printf "%s-scheduler" $name)) }}
+  name: {{ include "cashback.componentName" (dict "root" . "name" $scheduler) }}
   labels:
-    {{- include "cashback.commonLabels" (dict "root" . "component" (printf "%s-scheduler" $name)) | nindent 4 }}
+    {{- include "cashback.commonLabels" (dict "root" . "component" $scheduler) | nindent 4 }}
 spec:
   replicas: {{ $svc.scheduler.replicas }}
   strategy: { type: Recreate }    # only one Airflow scheduler at a time
   selector:
     matchLabels:
-      {{- include "cashback.componentSelector" (dict "root" . "component" (printf "%s-scheduler" $name)) | nindent 6 }}
+      {{- include "cashback.componentSelector" (dict "root" . "component" $scheduler) | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "cashback.commonLabels" (dict "root" . "component" (printf "%s-scheduler" $name)) | nindent 8 }}
+        {{- include "cashback.commonLabels" (dict "root" . "component" $scheduler) | nindent 8 }}
+      annotations:
+        {{- include "cashback.configChecksum" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "cashback.serviceAccount" . }}
+      {{- include "cashback.podDefaults" . | nindent 6 }}
       securityContext:
-        {{- toYaml .Values.global.podSecurityContext | nindent 8 }}
-      containers:
-        - name: scheduler
+        {{- toYaml $svc.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Metadata DB: schema (idempotent, Airflow takes its own DB lock) and
+        # the UI admin; reset-password applies a password changed later.
+        - name: airflow-migrate
           image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
-          command: ["airflow"]
-          args: ["scheduler"]
-          envFrom:
-            - configMapRef: { name: {{ include "cashback.configMapName" . }} }
-            - secretRef:    { name: {{ include "cashback.secretName" . }} }
-          {{- range $k, $v := $svc.env }}
-            - name: {{ $k }}
-              value: {{ $v | quote }}
-          {{- end }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              airflow db check --retry 60 --retry-delay 5
+              airflow db migrate
+              airflow users create --role Admin --username admin \
+                --password "$AIRFLOW_ADMIN_PASSWORD" \
+                --email admin@cashback.local --firstname Admin --lastname User
+              airflow users reset-password --username admin --password "$AIRFLOW_ADMIN_PASSWORD"
+          {{- include "cashback.airflowEnv" . | nindent 10 }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+      containers:
+        - name: scheduler
+          image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          args: ["scheduler"]
+          ports:
+            - { containerPort: 8793, name: task-logs, protocol: TCP }
+          {{- include "cashback.airflowEnv" . | nindent 10 }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: ["airflow", "jobs", "check", "--job-type", "SchedulerJob", "--local"]
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # staging + dead_letter_*/rejected_*/ch_rejected_* of the ETL
+            - { name: data, mountPath: /data }
+            - { name: logs, mountPath: /opt/airflow/logs }
+      volumes:
+        - name: data
+          {{- if $svc.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "cashback.componentName" (dict "root" . "name" "etl-data") }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: logs
+          emptyDir: {}
+{{- if $svc.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "cashback.componentName" (dict "root" . "name" "etl-data") }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" $scheduler) | nindent 4 }}
+  annotations:
+    # Quarantined records live here: not deleted with the release.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $svc.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $svc.persistence.size }}
+{{- end }}
 {{- end }}
 {{- if $svc.webserver.enabled }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "cashback.componentName" (dict "root" . "name" (printf "%s-webserver" $name)) }}
+  name: {{ include "cashback.componentName" (dict "root" . "name" $webserver) }}
   labels:
-    {{- include "cashback.commonLabels" (dict "root" . "component" (printf "%s-webserver" $name)) | nindent 4 }}
+    {{- include "cashback.commonLabels" (dict "root" . "component" $webserver) | nindent 4 }}
 spec:
   replicas: {{ $svc.webserver.replicas }}
   selector:
     matchLabels:
-      {{- include "cashback.componentSelector" (dict "root" . "component" (printf "%s-webserver" $name)) | nindent 6 }}
+      {{- include "cashback.componentSelector" (dict "root" . "component" $webserver) | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "cashback.commonLabels" (dict "root" . "component" (printf "%s-webserver" $name)) | nindent 8 }}
+        {{- include "cashback.commonLabels" (dict "root" . "component" $webserver) | nindent 8 }}
+      annotations:
+        {{- include "cashback.configChecksum" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "cashback.serviceAccount" . }}
+      {{- include "cashback.podDefaults" . | nindent 6 }}
+      securityContext:
+        {{- toYaml $svc.podSecurityContext | nindent 8 }}
+      initContainers:
+        # The scheduler pod migrates the metadata DB.
+        - name: wait-for-airflow-db
+          image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - airflow db check --retry 60 --retry-delay 5 && airflow db check-migrations --migration-wait-timeout 600
+          {{- include "cashback.airflowEnv" . | nindent 10 }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
       containers:
         - name: webserver
           image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
-          command: ["airflow"]
           args: ["webserver"]
           ports:
-            - { containerPort: {{ $svc.webserver.port }}, name: http }
-          envFrom:
-            - configMapRef: { name: {{ include "cashback.configMapName" . }} }
-            - secretRef:    { name: {{ include "cashback.secretName" . }} }
+            - { containerPort: {{ $svc.webserver.port }}, name: http, protocol: TCP }
+          {{- include "cashback.airflowEnv" . | nindent 10 }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
           livenessProbe:
             httpGet: { path: /health, port: http }
             initialDelaySeconds: 60
             periodSeconds: 30
+            timeoutSeconds: 10
           readinessProbe:
             httpGet: { path: /health, port: http }
-            initialDelaySeconds: 30
+            initialDelaySeconds: 15
             periodSeconds: 15
+            timeoutSeconds: 10
+          securityContext:
+            {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "cashback.componentName" (dict "root" . "name" (printf "%s-webserver" $name)) }}
+  name: {{ include "cashback.componentName" (dict "root" . "name" $webserver) }}
   labels:
-    {{- include "cashback.commonLabels" (dict "root" . "component" (printf "%s-webserver" $name)) | nindent 4 }}
+    {{- include "cashback.commonLabels" (dict "root" . "component" $webserver) | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
-    - { name: http, port: {{ $svc.webserver.port }}, targetPort: http }
+    - { name: http, port: {{ $svc.webserver.port }}, targetPort: http, protocol: TCP }
   selector:
-    {{- include "cashback.componentSelector" (dict "root" . "component" (printf "%s-webserver" $name)) | nindent 4 }}
+    {{- include "cashback.componentSelector" (dict "root" . "component" $webserver) | nindent 4 }}
 {{- end }}
 {{- end }}

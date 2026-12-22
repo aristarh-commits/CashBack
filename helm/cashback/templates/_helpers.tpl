@@ -46,17 +46,112 @@ app.kubernetes.io/component: {{ .component }}
 {{/* Resolve the image reference for a component. Order:
      1. <component>.image.repository if set (full path expected)
      2. {image.registry}/{image.repository}/<component>
-     The app registry is deliberately not global.imageRegistry: Bitnami
-     subcharts apply that to their own images too (and it wins over their
-     image.registry). global.imageRegistry, when set, overrides every
-     registry (ours included) — the usual Bitnami meaning (a mirror).
-     Tag defaults to .Chart.AppVersion. */}}
+     The app registry is deliberately not under `global`: see values.yaml.
+     Tag: <component>.image.tag → image.tag → .Chart.AppVersion. In git the
+     appVersion is the placeholder 0.0.0-dev, which no registry has: CI
+     pushes images as :<commit sha>, so the tag must be given explicitly
+     (or baked in by `APP_VERSION=<sha> scripts/helm-package.sh`). */}}
 {{- define "cashback.image" -}}
 {{- $registry := default .root.Values.image.registry .root.Values.global.imageRegistry -}}
 {{- $defaultRepo := printf "%s/%s/%s" $registry .root.Values.image.repository .name -}}
 {{- $repo := default $defaultRepo .image.repository -}}
-{{- $tag := default .root.Chart.AppVersion .image.tag -}}
+{{- $tag := default (default .root.Chart.AppVersion .root.Values.image.tag) .image.tag -}}
+{{- if eq $tag "0.0.0-dev" -}}
+{{- fail "image.tag is required: the commit sha CI pushed the images with (--set image.tag=<sha>)" -}}
+{{- end -}}
 {{- printf "%s:%s" $repo $tag -}}
+{{- end -}}
+
+{{/* Settings every pod shares. enableServiceLinks is off: Kubernetes would
+     add <SERVICE>_PORT=tcp://… variables of every Service in the namespace,
+     and the services read their settings from the environment. */}}
+{{- define "cashback.podDefaults" -}}
+serviceAccountName: {{ include "cashback.serviceAccount" . }}
+automountServiceAccountToken: false
+enableServiceLinks: false
+{{- with .Values.global.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.global.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.global.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.global.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* A changed ConfigMap / inline Secret restarts the pods that read it.
+     Secrets of the external-secrets operator are not visible here. */}}
+{{- define "cashback.configChecksum" -}}
+checksum/config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum }}
+{{- if not .Values.externalSecrets.enabled }}
+checksum/secrets: {{ include (print .Template.BasePath "/secret.yaml") . | sha256sum }}
+{{- end }}
+{{- end -}}
+
+{{/* initContainers that hold a pod until the Postgres schema is not older
+     than this release (the migration Job brings it there): new pods never
+     run on an old schema, the old ones keep serving meanwhile. */}}
+{{- define "cashback.waitForSchema" -}}
+{{- if .Values.migrations.enabled -}}
+initContainers:
+  - name: wait-for-schema
+    image: {{ include "cashback.image" (dict "root" . "name" "db-migrations" "image" .Values.migrations.image) }}
+    imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+    args: ["wait"]
+    env:
+      - name: POSTGRES_DSN
+        valueFrom:
+          secretKeyRef: { name: {{ include "cashback.secretName" . }}, key: POSTGRES_DSN }
+    resources:
+      {{- toYaml .Values.migrations.resources | nindent 6 }}
+    securityContext:
+      {{- toYaml .Values.global.containerSecurityContext | nindent 6 }}
+{{- end -}}
+{{- end -}}
+
+{{/* Where a datastore lives: the demo one of this release or config.*. */}}
+{{- define "cashback.demoStore" -}}
+{{- $demo := .root.Values.demoDatastores -}}
+{{- if and $demo.enabled (index $demo .store).enabled -}}
+{{- include "cashback.componentName" (dict "root" .root "name" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "cashback.postgresHost" -}}
+{{- default .Values.config.postgresHost (include "cashback.demoStore" (dict "root" . "store" "postgres" "name" "postgres")) -}}
+{{- end -}}
+
+{{- define "cashback.redisHost" -}}
+{{- default .Values.config.redisHost (include "cashback.demoStore" (dict "root" . "store" "redis" "name" "redis")) -}}
+{{- end -}}
+
+{{- define "cashback.clickhouseHost" -}}
+{{- default .Values.config.clickhouseHost (include "cashback.demoStore" (dict "root" . "store" "clickhouse" "name" "clickhouse")) -}}
+{{- end -}}
+
+{{- define "cashback.kafkaBootstrapServers" -}}
+{{- with include "cashback.demoStore" (dict "root" . "store" "kafka" "name" "kafka") }}{{ . }}:9092{{ else }}{{ .Values.config.kafkaBootstrapServers }}{{ end -}}
+{{- end -}}
+
+{{- define "cashback.schemaRegistryUrl" -}}
+{{- with include "cashback.demoStore" (dict "root" . "store" "schemaRegistry" "name" "schema-registry") }}http://{{ . }}:8081{{ else }}{{ .Values.config.schemaRegistryUrl }}{{ end -}}
+{{- end -}}
+
+{{- define "cashback.mlflowTrackingUri" -}}
+{{- with include "cashback.demoStore" (dict "root" . "store" "mlflow" "name" "mlflow") }}http://{{ . }}:5000{{ else }}{{ .Values.config.mlflowTrackingUri }}{{ end -}}
+{{- end -}}
+
+{{/* A value inside a URL: a password may hold any character. */}}
+{{- define "cashback.urlEncode" -}}
+{{- . | toString | urlquery | replace "+" "%20" -}}
 {{- end -}}
 
 {{/* ConfigMap reference name (one shared CM for env wiring). */}}
@@ -66,6 +161,11 @@ app.kubernetes.io/component: {{ .component }}
 
 {{- define "cashback.secretName" -}}
 {{- printf "%s-secrets" (include "cashback.fullname" .) -}}
+{{- end -}}
+
+{{/* Airflow's metadata DB, session key and admin password: only its pods. */}}
+{{- define "cashback.airflowSecretName" -}}
+{{- printf "%s-airflow" (include "cashback.fullname" .) -}}
 {{- end -}}
 
 {{/* Auth keys live in their own Secret (B19): the shared one above is

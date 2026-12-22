@@ -1,0 +1,24 @@
+CashBack {{ .Chart.Version }} ({{ default .Chart.AppVersion .Values.image.tag }}) → {{ .Release.Namespace }}/{{ .Release.Name }}
+{{- $ns := .Release.Namespace }}
+{{- $full := include "cashback.fullname" . }}
+{{ if .Values.migrations.enabled }}
+Schema: Job {{ include "cashback.componentName" (dict "root" . "name" (printf "migrate-%d" (int .Release.Revision))) }}; the services' pods wait for it.
+{{- else }}
+migrations.enabled=false: apply db_migrations/ and the ClickHouse SQL yourself.
+{{- end }}
+{{- if .Values.recommendationApi.enabled }}
+
+recommendation-api becomes Ready only once MLflow has a Production model.
+On a first install load data, then train one now instead of waiting for the
+schedule ({{ .Values.mlTraining.schedule }}):
+
+  kubectl -n {{ $ns }} create job --from=cronjob/{{ $full }}-ml-training first-train
+{{- end }}
+{{ if .Values.ingress.enabled }}
+UI: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/ — admin@bank.ru with secrets.adminBootstrapPassword
+{{- else if .Values.webFrontend.enabled }}
+UI: kubectl -n {{ $ns }} port-forward svc/{{ $full }}-frontend 3000:{{ .Values.webFrontend.service.port }} — admin@bank.ru with secrets.adminBootstrapPassword
+{{- end }}
+{{- if and .Values.etlWorker.enabled .Values.etlWorker.webserver.enabled }}
+Airflow: kubectl -n {{ $ns }} port-forward svc/{{ $full }}-etl-webserver 8080:{{ .Values.etlWorker.webserver.port }} — admin with secrets.airflowAdminPassword
+{{- end }}

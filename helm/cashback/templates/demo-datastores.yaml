@@ -1,0 +1,228 @@
+{{- /* Datastores for a self-contained demo cluster: single replicas on the
+       images of docker-compose.yml, no backups, no TLS. Production points
+       config.* at managed or operator-run services and leaves this off. */ -}}
+{{- $demo := .Values.demoDatastores }}
+{{- if $demo.enabled }}
+{{- $root := . }}
+{{- $secret := include "cashback.secretName" . }}
+{{- if .Values.externalSecrets.enabled }}
+{{- fail "demoDatastores need the inline secrets.* values (externalSecrets.enabled=false)" }}
+{{- end }}
+{{- $stores := dict }}
+{{- if $demo.postgres.enabled }}
+{{- $_ := set $stores "postgres" (dict "image" $demo.postgres.image "uid" 70 "mount" "/var/lib/postgresql/data" "resources" $demo.postgres.resources "ports" (list (dict "name" "postgres" "port" 5432))) }}
+{{- end }}
+{{- if $demo.redis.enabled }}
+{{- $_ := set $stores "redis" (dict "image" $demo.redis.image "uid" 999 "mount" "/data" "resources" $demo.redis.resources "ports" (list (dict "name" "redis" "port" 6379))) }}
+{{- end }}
+{{- if $demo.kafka.enabled }}
+{{- $_ := set $stores "kafka" (dict "image" $demo.kafka.image "uid" 1000 "mount" "/var/lib/kafka/data" "resources" $demo.kafka.resources "ports" (list (dict "name" "kafka" "port" 9092) (dict "name" "external" "port" 9094))) }}
+{{- end }}
+{{- if $demo.schemaRegistry.enabled }}
+{{- $_ := set $stores "schema-registry" (dict "image" $demo.schemaRegistry.image "uid" 1000 "mount" "" "resources" $demo.schemaRegistry.resources "ports" (list (dict "name" "http" "port" 8081))) }}
+{{- end }}
+{{- if $demo.clickhouse.enabled }}
+{{- $_ := set $stores "clickhouse" (dict "image" $demo.clickhouse.image "uid" 101 "mount" "/var/lib/clickhouse" "resources" $demo.clickhouse.resources "ports" (list (dict "name" "http" "port" 8123) (dict "name" "native" "port" 9000))) }}
+{{- end }}
+{{- if $demo.mlflow.enabled }}
+{{- $_ := set $stores "mlflow" (dict "image" $demo.mlflow.image "uid" 1000 "mount" "/mlflow" "resources" $demo.mlflow.resources "ports" (list (dict "name" "http" "port" 5000))) }}
+{{- end }}
+{{- if $demo.postgres.enabled }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "cashback.fullname" . }}-demo-datastores
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" "demo-datastores") | nindent 4 }}
+type: Opaque
+stringData:
+  POSTGRES_USER: {{ .Values.secrets.postgresUser | quote }}
+  POSTGRES_PASSWORD: {{ .Values.secrets.postgresPassword | quote }}
+  POSTGRES_DB: {{ .Values.config.postgresDb | quote }}
+  AIRFLOW_USER: {{ .Values.config.airflowPostgresUser | quote }}
+  AIRFLOW_PASSWORD: {{ .Values.secrets.airflowPostgresPassword | quote }}
+  AIRFLOW_DB: {{ .Values.config.airflowPostgresDb | quote }}
+  REDIS_PASSWORD: {{ .Values.secrets.redisPassword | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cashback.fullname" . }}-demo-postgres-init
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" "demo-datastores") | nindent 4 }}
+data:
+  # Runs once, on an empty volume. psql quotes the values itself (:'…', :"…").
+  01-airflow.sh: |
+    #!/bin/sh
+    set -eu
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+      -v user="$AIRFLOW_USER" -v password="$AIRFLOW_PASSWORD" -v db="$AIRFLOW_DB" <<'SQL'
+    CREATE USER :"user" WITH PASSWORD :'password';
+    CREATE DATABASE :"db" OWNER :"user";
+    SQL
+{{- end }}
+{{- range $name, $store := $stores }}
+{{- $full := include "cashback.componentName" (dict "root" $root "name" $name) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    {{- range $store.ports }}
+    - { name: {{ .name }}, port: {{ .port }}, targetPort: {{ .name }}, protocol: TCP }
+    {{- end }}
+  selector:
+    {{- include "cashback.componentSelector" (dict "root" $root "component" $name) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ $full }}
+  selector:
+    matchLabels:
+      {{- include "cashback.componentSelector" (dict "root" $root "component" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- /* no chart version here: a chart bump must not restart the data */}}
+        {{- include "cashback.componentSelector" (dict "root" $root "component" $name) | nindent 8 }}
+        app.kubernetes.io/part-of: cashback
+    spec:
+      {{- include "cashback.podDefaults" $root | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $store.uid }}
+        fsGroup: {{ $store.uid }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $store.image }}
+          imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          ports:
+            {{- range $store.ports }}
+            - { name: {{ .name }}, containerPort: {{ .port }}, protocol: TCP }
+            {{- end }}
+          {{- if eq $name "postgres" }}
+          env:
+            # Not the mount point itself: a fresh disk has lost+found in it.
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            {{- range list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_DB" "AIRFLOW_USER" "AIRFLOW_PASSWORD" "AIRFLOW_DB" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef: { name: {{ include "cashback.fullname" $root }}-demo-datastores, key: {{ . }} }
+            {{- end }}
+          readinessProbe:
+            exec: { command: ["sh", "-c", "pg_isready -q -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""] }
+            periodSeconds: 5
+          {{- else if eq $name "redis" }}
+          command: ["sh", "-c"]
+          args: ["exec redis-server --save 60 1 --requirepass \"$REDIS_PASSWORD\""]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ include "cashback.fullname" $root }}-demo-datastores, key: REDIS_PASSWORD }
+          readinessProbe:
+            tcpSocket: { port: redis }
+            periodSeconds: 5
+          {{- else if eq $name "kafka" }}
+          env:
+            - { name: CLUSTER_ID,                    value: "m0fPzfelTjSXE-sbwO0Wtw" }
+            - { name: KAFKA_NODE_ID,                 value: "1" }
+            - { name: KAFKA_PROCESS_ROLES,           value: "broker,controller" }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093" }
+            - { name: KAFKA_LISTENERS,               value: "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094" }
+            # EXTERNAL is for `kubectl port-forward svc/{{ $full }} 9094`.
+            - { name: KAFKA_ADVERTISED_LISTENERS,    value: "INTERNAL://{{ $full }}:9092,EXTERNAL://localhost:9094" }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT" }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER" }
+            - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: "INTERNAL" }
+            - { name: KAFKA_LOG_DIRS,                value: /var/lib/kafka/data/logs }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1" }
+            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0" }
+            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "true" }
+            - { name: KAFKA_HEAP_OPTS,               value: {{ $demo.kafka.heapOpts | quote }} }
+          readinessProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 5
+          {{- else if eq $name "schema-registry" }}
+          env:
+            - { name: SCHEMA_REGISTRY_HOST_NAME, value: {{ $full }} }
+            - { name: SCHEMA_REGISTRY_LISTENERS, value: "http://0.0.0.0:8081" }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS, value: "PLAINTEXT://{{ include "cashback.kafkaBootstrapServers" $root }}" }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC, value: _schemas }
+            - { name: SCHEMA_REGISTRY_HEAP_OPTS, value: "-Xms128m -Xmx256m" }
+          readinessProbe:
+            httpGet: { path: /subjects, port: http }
+            periodSeconds: 5
+          {{- else if eq $name "clickhouse" }}
+          env:
+            - { name: CLICKHOUSE_DB, value: {{ $root.Values.config.clickhouseDb | quote }} }
+            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1" }
+            {{- range list "CLICKHOUSE_USER" "CLICKHOUSE_PASSWORD" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef: { name: {{ $secret }}, key: {{ . }} }
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 5
+          {{- else if eq $name "mlflow" }}
+          command: ["mlflow", "server"]
+          args:
+            - --host=0.0.0.0
+            - --port=5000
+            - --backend-store-uri=sqlite:////mlflow/mlflow.db
+            - --artifacts-destination=/mlflow/artifacts
+            - --serve-artifacts
+            - --workers=1
+          env:
+            - { name: HOME, value: /tmp }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          {{- end }}
+          resources:
+            {{- toYaml $store.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $root.Values.global.containerSecurityContext | nindent 12 }}
+          {{- if $store.mount }}
+          volumeMounts:
+            - { name: data, mountPath: {{ $store.mount }} }
+            {{- if eq $name "postgres" }}
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+            {{- end }}
+          {{- end }}
+      {{- if eq $name "postgres" }}
+      volumes:
+        - name: init
+          configMap:
+            name: {{ include "cashback.fullname" $root }}-demo-postgres-init
+      {{- end }}
+  {{- if $store.mount }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $demo.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $demo.storageSize }}
+  {{- end }}
+{{- end }}
+{{- end }}
