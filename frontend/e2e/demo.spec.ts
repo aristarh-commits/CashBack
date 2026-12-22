@@ -92,7 +92,7 @@ test('визард не пускает дальше при несогласов�
   await expect(next).toBeEnabled();
   await next.click();
   // Шаг 3 → 4: дневной лимит больше бюджета.
-  await page.getByText('Косметика', { exact: true }).click();
+  await page.getByText('Книги', { exact: true }).click();
   await next.click();
   await page.locator('input[type="number"]').first().fill('100000');
   await page.locator('input[type="number"]').nth(1).fill('200000');

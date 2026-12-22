@@ -38,14 +38,14 @@ export const MCC_CATEGORIES = [
   { code: "5912", name: "Аптеки", icon: "pill" },
   { code: "5541", name: "АЗС", icon: "fuel" },
   { code: "5812", name: "Рестораны", icon: "utensils" },
-  { code: "5999", name: "Прочая розница", icon: "store" },
+  { code: "5311", name: "Универмаги", icon: "store" },
   { code: "7011", name: "Отели", icon: "hotel" },
   { code: "4111", name: "Транспорт", icon: "bus" },
-  { code: "5045", name: "Электроника", icon: "laptop" },
-  { code: "5600", name: "Одежда", icon: "shirt" },
+  { code: "5732", name: "Электроника", icon: "laptop" },
+  { code: "5651", name: "Одежда", icon: "shirt" },
   { code: "7832", name: "Кинотеатры", icon: "clapperboard" },
-  { code: "5251", name: "DIY / Строительство", icon: "hammer" },
-  { code: "5122", name: "Косметика", icon: "sparkles" },
+  { code: "5814", name: "Фастфуд", icon: "sandwich" },
+  { code: "5942", name: "Книги", icon: "book-open" },
 ];
 
 export const SEGMENTS = [
@@ -80,7 +80,7 @@ export const CAMPAIGNS: MockCampaign[] = [
   { id: 2, name: "Аптечный кэшбэк — Премиум",    status: "active",   startDate: "2026-03-15", endDate: "2026-05-31", cashbackRate: 7,  budget: 2000000, spent: 1650000, dailyLimit: 50000,  segments: ["premium"],              categories: ["5912"], minTxAmount: 300,  reach: 124500,  ctr: 24.1, roi: 3.1, createdBy: 2 },
   { id: 3, name: "АЗС — Молодежь и Массовый",    status: "paused",   startDate: "2026-04-15", endDate: "2026-07-15", cashbackRate: 3,  budget: 3000000, spent: 780000,  dailyLimit: 80000,  segments: ["young", "mass"],        categories: ["5541"], minTxAmount: 1000, reach: 1232000, ctr: 12.7, roi: 1.8, createdBy: 4 },
   { id: 4, name: "Рестораны выходного дня",      status: "completed",startDate: "2026-02-01", endDate: "2026-03-31", cashbackRate: 10, budget: 1500000, spent: 1500000, dailyLimit: 30000,  segments: ["premium", "young"],     categories: ["5812"], minTxAmount: 1500, reach: 464500,  ctr: 31.2, roi: 4.2, createdBy: 2 },
-  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5045"], minTxAmount: 5000, reach: 87000,   ctr: 0,    roi: 0,   createdBy: 4 },
+  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5732"], minTxAmount: 5000, reach: 87000,   ctr: 0,    roi: 0,   createdBy: 4 },
 ];
 
 // Dashboard: daily offers accepted (last 30 days)

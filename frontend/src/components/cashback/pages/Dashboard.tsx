@@ -73,8 +73,8 @@ function buildHeatmap(campaignIds, allCampaigns, period = "30d") {
 
   const catNameMap = {
     "5411": "Супермаркеты", "5912": "Аптеки", "5541": "АЗС",
-    "5812": "Рестораны", "5045": "Электроника", "5600": "Одежда",
-    "4111": "Транспорт", "5999": "Прочая розница",
+    "5812": "Рестораны", "5732": "Электроника", "5651": "Одежда",
+    "4111": "Транспорт", "5311": "Универмаги",
   };
   const boostedNames = new Set(selectedCats.map(c => catNameMap[c]).filter(Boolean));
   const segs = ["premium","mass","young","senior","business"];
@@ -400,7 +400,7 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive, state = "ready", 
   const selectedCats = new Set();
   if (campaignFilter !== "all") {
     const camp = (campaigns || []).find(c => String(c.id) === campaignFilter);
-    const catNameMap = { "5411":"Супермаркеты","5912":"Аптеки","5541":"АЗС","5812":"Рестораны","5045":"Электроника","5600":"Одежда","4111":"Транспорт" };
+    const catNameMap = { "5411":"Супермаркеты","5912":"Аптеки","5541":"АЗС","5812":"Рестораны","5732":"Электроника","5651":"Одежда","4111":"Транспорт" };
     camp?.categories.forEach(code => { if (catNameMap[code]) selectedCats.add(catNameMap[code]); });
   }
 

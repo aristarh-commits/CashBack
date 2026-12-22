@@ -519,12 +519,75 @@ def _snapshot(global_enabled=True, **buckets) -> str:
 
 
 async def test_r7_skips_without_snapshot(settings):
-    """Redis пуст → SKIP: отсутствие конфига не гасит выдачу."""
+    """Redis пуст и Postgres недоступен → SKIP: отсутствие конфига не гасит
+    выдачу."""
     redis = FakeRedis()
-    ctx = _ctx(redis=redis, settings=settings)
+    ctx = _ctx(redis=redis, db=_LimitsDB(fail=True), settings=settings)
     verdict = await ml_rate_cap.evaluate(ctx)
     assert verdict.outcome is RuleOutcome.SKIP
     assert ("get", "ml_limits:snapshot") in redis.calls
+
+
+class _LimitsDB:
+    """Postgres с таблицей ml_limits (строки — как у SELECT правила R7)."""
+
+    def __init__(self, rows=(), fail=False):
+        from types import SimpleNamespace
+
+        self.rows = [SimpleNamespace(segment_bucket=b, min_rate=mn, max_rate=mx,
+                                     enabled=en) for b, mn, mx, en in rows]
+        self.fail = fail
+        self.queries = 0
+
+    def connect(self):
+        db = self
+
+        class _Conn:
+            async def __aenter__(self):
+                if db.fail:
+                    raise ConnectionError("postgres down")
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def execute(self, clause, params=None):
+                db.queries += 1
+                assert "FROM ml_limits" in str(clause)
+                from types import SimpleNamespace
+                return SimpleNamespace(fetchall=lambda: list(db.rows))
+
+        return _Conn()
+
+
+async def test_r7_without_snapshot_reads_limits_from_postgres(settings):
+    """B52: снапшот истёк (campaign_manager не работает дольше TTL) — лимиты
+    из той же таблицы ml_limits: выключатель и потолки продолжают
+    действовать. Postgres — раз в TTL кэша, не на каждого кандидата."""
+    db = _LimitsDB(rows=[("__global__", 0, 100, True), ("mass", 1, 7, True)])
+    ctx = _ctx(redis=FakeRedis(), db=db, settings=settings,
+               user_segment_id=5, campaign=_campaign(cashback_rate=9.0))
+    verdict = await ml_rate_cap.evaluate(ctx)
+    assert verdict.outcome is RuleOutcome.REJECT
+    assert "above segment cap" in verdict.reason
+    await ml_rate_cap.evaluate(ctx)
+    assert db.queries == 1
+
+    ml_rate_cap._reset_cache()
+    db = _LimitsDB(rows=[("__global__", 0, 100, False)])
+    verdict = await ml_rate_cap.evaluate(_ctx(redis=FakeRedis(), db=db, settings=settings))
+    assert verdict.outcome is RuleOutcome.REJECT
+    assert "disabled globally" in verdict.reason
+
+
+async def test_r7_snapshot_wins_over_postgres(settings):
+    redis = FakeRedis()
+    redis.data["ml_limits:snapshot"] = _snapshot()
+    db = _LimitsDB(rows=[("__global__", 0, 100, False)])
+    ctx = _ctx(redis=redis, db=db, settings=settings,
+               user_segment_id=5, campaign=_campaign(cashback_rate=3.0))
+    assert (await ml_rate_cap.evaluate(ctx)).outcome is RuleOutcome.PASS
+    assert db.queries == 0
 
 
 async def test_r7_global_kill_switch_rejects_everything(settings):

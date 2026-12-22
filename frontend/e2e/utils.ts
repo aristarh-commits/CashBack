@@ -55,7 +55,7 @@ export async function fillWizardToReview(
   await page.getByRole('button', { name: /Далее/ }).click();    // → аудитория
   await page.getByText('Премиум', { exact: true }).click();
   await page.getByRole('button', { name: /Далее/ }).click();    // → категории
-  await page.getByText('Косметика', { exact: true }).click();
+  await page.getByText('Книги', { exact: true }).click();
   await page.getByRole('button', { name: /Далее/ }).click();    // → бюджет
   await page.getByRole('button', { name: /Далее/ }).click();    // → ревью
   await expect(page.getByText(/Шаг 5 из 5/)).toBeVisible();

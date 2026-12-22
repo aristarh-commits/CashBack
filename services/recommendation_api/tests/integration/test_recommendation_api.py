@@ -867,3 +867,34 @@ async def test_best_campaign_is_chosen_among_those_fitting_amount_and_channel(st
     assert await offer(transaction_amount=6000, channel="ONLINE") == rich
     assert await offer(transaction_amount=500) == plain
     assert await offer(transaction_amount=6000, channel="POS") == plain
+
+
+async def test_r7_falls_back_to_postgres_limits_when_snapshot_is_missing(stack, client):
+    """B52: снапшота в Redis нет (campaign_manager не работает дольше TTL) —
+    R7 берёт ml_limits из Postgres: дефолты миграции 004 (mass — до 7%) и
+    глобальный выключатель действуют. Раньше без снапшота R7 пропускал всё."""
+    from sqlalchemy import text
+
+    from app.bre.rules import ml_rate_cap
+
+    await stack["redis"].delete("ml_limits:snapshot")
+    ml_rate_cap._reset_cache()
+    await _seed_campaign(stack, {"5651": None}, segments=(8,), rate="9.00")
+    fits = await _seed_campaign(stack, {"5921": None}, segments=(8,), rate="6.00")
+
+    offers = await _offers(client, await _seed_user(stack, segment_id=8), explain=True)
+    assert "5651" not in offers                       # выше потолка корзины mass
+    assert offers["5921"] == fits
+
+    async def global_enabled(value: bool) -> None:
+        async with stack["engine"].begin() as conn:
+            await conn.execute(text("UPDATE ml_limits SET enabled = :v "
+                                    "WHERE segment_bucket = '__global__'"), {"v": value})
+        ml_rate_cap._reset_cache()
+
+    await global_enabled(False)
+    try:
+        assert await _offers(client, await _seed_user(stack, segment_id=8),
+                             explain=True) == {}
+    finally:
+        await global_enabled(True)

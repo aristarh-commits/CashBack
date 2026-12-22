@@ -151,7 +151,7 @@ function buildMatrix(campaign, period = "30d") {
 
   const catNameMap = {
     "5411":"Супермаркеты","5912":"Аптеки","5541":"АЗС",
-    "5812":"Рестораны","5045":"Электроника","5600":"Одежда","4111":"Транспорт",
+    "5812":"Рестораны","5732":"Электроника","5651":"Одежда","4111":"Транспорт",
   };
 
   const activeCatNames = new Set(campaign.categories.map(c => catNameMap[c]).filter(Boolean));

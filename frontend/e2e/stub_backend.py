@@ -443,14 +443,14 @@ MCC_REF = [
     {"code": "5912", "name": "Аптеки",              "icon": "pill"},
     {"code": "5541", "name": "АЗС",                 "icon": "fuel"},
     {"code": "5812", "name": "Рестораны",           "icon": "utensils"},
-    {"code": "5999", "name": "Прочая розница",      "icon": "store"},
+    {"code": "5311", "name": "Универмаги",          "icon": "store"},
     {"code": "7011", "name": "Отели",               "icon": "hotel"},
     {"code": "4111", "name": "Транспорт",           "icon": "bus"},
-    {"code": "5045", "name": "Электроника",         "icon": "laptop"},
-    {"code": "5600", "name": "Одежда",              "icon": "shirt"},
+    {"code": "5732", "name": "Электроника",         "icon": "laptop"},
+    {"code": "5651", "name": "Одежда",              "icon": "shirt"},
     {"code": "7832", "name": "Кинотеатры",          "icon": "clapperboard"},
-    {"code": "5251", "name": "DIY / Строительство", "icon": "hammer"},
-    {"code": "5122", "name": "Косметика",           "icon": "sparkles"},
+    {"code": "5814", "name": "Фастфуд",             "icon": "sandwich"},
+    {"code": "5942", "name": "Книги",               "icon": "book-open"},
 ]
 
 # ── Пользователи админки и сессии (этап B, STAGE_B_CONTRACT §2–§5) ──────────

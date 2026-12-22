@@ -268,8 +268,8 @@ test('визард кампании берёт MCC-категории из сп�
   await page.getByRole('button', { name: /Далее/ }).click();     // → аудитория
   await page.getByText('Премиум').first().click();               // сегмент из справочника
   await page.getByRole('button', { name: /Далее/ }).click();     // → категории
-  await expect(page.getByText('Косметика')).toBeVisible();       // MCC 5122 из reference API
-  await expect(page.getByText('MCC 5122')).toBeVisible();
+  await expect(page.getByText('Книги')).toBeVisible();       // MCC 5942 из reference API
+  await expect(page.getByText('MCC 5942')).toBeVisible();
   // закрываем визард, чтобы модалка не перехватывала клики следующих тестов
   await page.locator('button:has-text("×")').first().click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
@@ -287,7 +287,7 @@ test('визард сохраняет дневной лимит; он виден
   await page.getByText('Премиум').first().click();
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 3: категория
-  await page.getByText('Косметика').first().click();
+  await page.getByText('Книги').first().click();
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 4: бюджет — задаём отличимый дневной лимит 80 000 (2-й number-инпут)
   await page.locator('input[type="number"]').nth(1).fill('80000');
