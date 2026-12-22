@@ -1,7 +1,9 @@
 """SSE-брокер и Kafka-мост для realtime-дашборда (фаза 19; этап B — B14, B36).
 
-Источник событий — существующий топик ``cashback.accrued`` (его пишет
-transaction_listener при каждом начислении). Наружу Kafka не выставляется,
+Источники событий — топики ``cashback.accrued`` (его пишет
+transaction_listener при каждом начислении) и ``offer.accepted`` (mobile_api
+при принятии оффера, B52: раньше этот топик не читал никто, а
+``accepted_delta`` считал начисления). Наружу Kafka не выставляется,
 поэтому фронт не слушает её напрямую: лёгкий consumer в campaign_manager
 ретранслирует агрегаты подписчикам SSE через in-process брокер.
 
@@ -173,19 +175,25 @@ def default_group_id() -> str:
 
 
 class AccrualStreamBridge:
-    """Kafka consumer ``cashback.accrued`` → агрегатор → брокер."""
+    """Kafka consumer ``cashback.accrued`` + ``offer.accepted`` → агрегатор →
+    брокер. В снапшоте кампании за окно: ``spent_delta`` и ``accrued_delta``
+    (сумма и число начислений), ``accepted_delta`` (число принятых офферов)."""
 
     def __init__(self, broker: EventBroker, *, bootstrap: str,
                  topic: str = "cashback.accrued",
+                 accepted_topic: str | None = "offer.accepted",
                  group_id: str | None = None) -> None:
         self._broker = broker
         self._bootstrap = bootstrap
         self._topic = topic
+        self._accepted_topic = accepted_topic
+        self._topics = tuple(t for t in (topic, accepted_topic) if t)
         self._group_id = group_id or default_group_id()
         self._consumer_task: asyncio.Task | None = None
         self._flush_task: asyncio.Task | None = None
-        # campaign_id -> накопленная дельта расхода за окно
+        # campaign_id -> накопленные за окно дельты
         self._pending: dict[str, float] = {}
+        self._accrued_delta: dict[str, int] = {}
         self._accepted_delta: dict[str, int] = {}
 
     async def start(self) -> None:
@@ -210,7 +218,7 @@ class AccrualStreamBridge:
         delay = RECONNECT_MIN_DELAY
         while True:
             consumer = AIOKafkaConsumer(
-                self._topic,
+                *self._topics,
                 bootstrap_servers=self._bootstrap,
                 group_id=self._group_id,
                 auto_offset_reset="latest",  # realtime — прошлое не интересно
@@ -221,10 +229,10 @@ class AccrualStreamBridge:
                 await consumer.start()
                 started = True
                 delay = RECONNECT_MIN_DELAY
-                log.info("sse_consumer_started", topic=self._topic,
+                log.info("sse_consumer_started", topics=list(self._topics),
                          group_id=self._group_id)
                 async for msg in consumer:
-                    self._ingest(msg.value)
+                    self._ingest(msg.value, getattr(msg, "topic", self._topic))
                 log.warning("sse_consumer_stopped")
             except asyncio.CancelledError:
                 raise
@@ -239,31 +247,40 @@ class AccrualStreamBridge:
             await asyncio.sleep(delay)
             delay = min(delay * 2, RECONNECT_MAX_DELAY)
 
-    def _ingest(self, raw: bytes) -> None:
+    def _ingest(self, raw: bytes, topic: str | None = None) -> None:
+        accepted = topic is not None and topic == self._accepted_topic
         try:
             event = json.loads(raw.decode("utf-8"))
-            cid = str(event.get("campaign_id"))
-            amount = float(event.get("cashback_amount") or 0)
+            cid = event.get("campaign_id")
+            amount = 0.0 if accepted else float(event.get("cashback_amount") or 0)
         except Exception as exc:  # noqa: BLE001
             log.warning("sse_event_parse_failed", error=str(exc))
             return
+        if not cid:
+            return                      # оффер без кампании — нечего обновлять
+        cid = str(cid)
+        if accepted:
+            self._accepted_delta[cid] = self._accepted_delta.get(cid, 0) + 1
+            return
         self._pending[cid] = self._pending.get(cid, 0.0) + amount
-        self._accepted_delta[cid] = self._accepted_delta.get(cid, 0) + 1
+        self._accrued_delta[cid] = self._accrued_delta.get(cid, 0) + 1
 
     async def _flush_loop(self) -> None:
         """Раз в FLUSH_INTERVAL шлём накопленные дельты одним батчем."""
         while True:
             await asyncio.sleep(FLUSH_INTERVAL)
-            if not self._pending:
+            if not self._pending and not self._accepted_delta:
                 continue
-            for cid, spent_delta in self._pending.items():
+            for cid in dict.fromkeys([*self._pending, *self._accepted_delta]):
                 self._broker.publish({
                     "type": "stats",
                     "campaign_id": cid,
-                    "spent_delta": round(spent_delta, 2),
+                    "spent_delta": round(self._pending.get(cid, 0.0), 2),
+                    "accrued_delta": self._accrued_delta.get(cid, 0),
                     "accepted_delta": self._accepted_delta.get(cid, 0),
                 })
             self._pending.clear()
+            self._accrued_delta.clear()
             self._accepted_delta.clear()
 
 

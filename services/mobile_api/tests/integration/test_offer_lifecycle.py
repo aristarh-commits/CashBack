@@ -337,3 +337,53 @@ async def test_sweep_expires_only_open_offers_past_their_term(stack):
     late = await _respond(stack, uid, pending_old, "ACCEPTED")
     assert late.status_code == 410, late.text
     assert await expire_offers(stack["db"]) == 0                 # идемпотентно
+
+
+# ---------------------------------------------------------------------------
+# Входящие in-app уведомления (B52)
+# ---------------------------------------------------------------------------
+async def test_inbox_lists_only_open_own_offers_newest_first(stack):
+    import json
+
+    import redis.asyncio as aioredis
+
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812", rate="6.50")
+    open_pending = await _offer(stack, uid, cid, "5812", status="PENDING", snoozed=None)
+    snoozed = await _offer(stack, uid, cid, "5812", snoozed=timedelta(days=1))
+    accepted = await _offer(stack, uid, cid, "5812", status="ACCEPTED", snoozed=None)
+    expired = await _offer(stack, uid, cid, "5812", status="PENDING", snoozed=None,
+                           expires=timedelta(minutes=-1))
+    foreign = await _offer(stack, other, cid, "5812", status="PENDING", snoozed=None)
+
+    def entry(rid, at):
+        # Форма записи — как у InAppAdapter (transaction_listener).
+        return json.dumps({"recommendation_id": rid, "campaign_id": cid,
+                           "campaign_name": "из события", "mcc_code": "5812",
+                           "cashback_rate": 1.0, "score": 0.5, "expires_at": None,
+                           "delivered_at": f"2026-12-22T10:0{at}:00+00:00"})
+
+    r = aioredis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    key = f"in_app_queue:{uid}"
+    try:
+        # LPUSH: последняя запись — первая в списке.
+        for value in (entry(open_pending, 0), entry(snoozed, 1), entry(accepted, 2),
+                      entry(expired, 3), entry(foreign, 4), "{broken",
+                      json.dumps({"mcc_code": "5411"}), entry(open_pending, 5)):
+            await r.lpush(key, value)
+        async with _client(stack, uid) as ac:
+            resp = await ac.get(f"/v1/mobile/notifications/{uid}")
+    finally:
+        await r.delete(key)
+        await r.aclose()
+
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["notifications"]
+    assert [i["recommendation_id"] for i in items] == [open_pending, snoozed]
+    first = items[0]
+    assert first["delivered_at"] == "2026-12-22T10:05:00Z"   # самая свежая запись
+    assert (first["cashback_rate"], first["campaign_name"]) == ("6.5%", "Promo 5812")
+    assert first["deeplink"] == f"cashback://offer/{open_pending}"
+
+    async with _client(stack, other) as ac:                    # чужие входящие — 403
+        assert (await ac.get(f"/v1/mobile/notifications/{uid}")).status_code == 403

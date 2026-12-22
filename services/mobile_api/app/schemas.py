@@ -77,6 +77,27 @@ class CashbackHistoryResponse(BaseModel):
     items: list[CashbackHistoryItem]
 
 
+class MobileNotification(BaseModel):
+    """Входящее in-app уведомление об оффере (B52): то, что доставил
+    transaction_listener, и только по офферам, на которые ещё можно ответить."""
+
+    recommendation_id: uuid.UUID
+    mcc_code: str
+    category_name: str
+    category_icon_url: str
+    cashback_rate: str
+    campaign_id: uuid.UUID | None = None
+    campaign_name: str | None = None
+    expires_at: datetime
+    delivered_at: datetime | None = None
+    deeplink: str
+
+
+class MobileNotificationsResponse(BaseModel):
+    user_id: uuid.UUID
+    notifications: list[MobileNotification]
+
+
 class CashbackBalance(BaseModel):
     user_id: uuid.UUID
     pending_amount: Decimal

@@ -32,6 +32,10 @@ class FakeRedis:
         self.hashes.setdefault(key, []).insert(0, value)
         return len(self.hashes[key])
 
+    async def ltrim(self, key: str, start: int, stop: int) -> bool:
+        self.hashes[key] = self.hashes.get(key, [])[start:stop + 1]
+        return True
+
     async def expire(self, key: str, ttl: int) -> bool:
         return key in self.hashes
 
@@ -49,6 +53,7 @@ def _rec(**overrides) -> Recommendation:
         "score": 0.83, "campaign_id": "c-1",
         "cashback_rate": 5.0, "campaign_name": "Grocery",
         "expires_at": datetime(2026, 5, 15, tzinfo=UTC),
+        "recommendation_id": "r-1",
     }
     base.update(overrides)
     return Recommendation(**base)
@@ -97,6 +102,20 @@ async def test_in_app_adapter_pushes_to_redis():
     payload = json.loads(redis.hashes["in_app_queue:u-1"][0])
     assert payload["mcc_code"] == "5411"
     assert payload["cashback_rate"] == 5.0
+    assert payload["recommendation_id"] == "r-1"
+
+
+async def test_in_app_queue_keeps_only_the_newest_entries(monkeypatch):
+    """B52: очередь входящих ограничена (LTRIM), новые — первыми."""
+    monkeypatch.setattr(InAppAdapter, "QUEUE_MAX_LEN", 3)
+    redis = FakeRedis()
+    adapter = InAppAdapter(redis_client=redis)
+    for i in range(5):
+        rec = _rec()
+        rec.recommendation_id = f"r-{i}"
+        assert await adapter.deliver(rec, _prefs())
+    queue = [json.loads(v)["recommendation_id"] for v in redis.hashes["in_app_queue:u-1"]]
+    assert queue == ["r-4", "r-3", "r-2"]
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +184,9 @@ async def test_in_app_adapter_handles_redis_exception():
     class BoomRedis:
         async def lpush(self, key, value):
             raise RuntimeError("boom")
+        async def ltrim(self, key, start, stop):
+            raise AssertionError("unreachable")
+
         async def expire(self, key, ttl):
             return True
 

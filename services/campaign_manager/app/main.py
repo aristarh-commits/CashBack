@@ -102,7 +102,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # noqa: BLE001
         log.warning("scheduler_start_failed", error=str(exc))
 
-    # SSE realtime (фаза 19): брокер + мост из топика cashback.accrued.
+    # SSE realtime (фаза 19): брокер + мост из топиков cashback.accrued и
+    # offer.accepted (B52).
     # SIGTERM сразу закрывает открытые потоки (B36, см. close_on_shutdown_signal).
     from app.events import AccrualStreamBridge, EventBroker, close_on_shutdown_signal
     event_broker = EventBroker(max_subscribers=settings.sse_max_subscribers,

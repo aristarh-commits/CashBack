@@ -37,8 +37,9 @@ from tests.unit.conftest import DEFAULT_USER_IDS
 
 
 class _Msg:
-    def __init__(self, value: bytes) -> None:
+    def __init__(self, value: bytes, topic: str = "cashback.accrued") -> None:
         self.value = value
+        self.topic = topic
 
 
 class _FakeConsumer:
@@ -103,6 +104,11 @@ def _accrual(cid, amount):
     return _Msg(json.dumps({"campaign_id": cid, "cashback_amount": amount}).encode())
 
 
+def _accepted(cid):
+    return _Msg(json.dumps({"campaign_id": cid, "recommendation_id": "r",
+                            "mcc_code": "5411"}).encode(), topic="offer.accepted")
+
+
 async def _drain(q: asyncio.Queue, timeout: float) -> list[dict]:
     out = []
     try:
@@ -138,20 +144,49 @@ async def test_bridge_aggregates_accruals_into_batched_stats(monkeypatch):
     await bridge.stop()
 
     (consumer,) = factory.created
-    assert consumer.args == ("cashback.accrued",)
+    assert consumer.args == ("cashback.accrued", "offer.accepted")
     assert consumer.kwargs["bootstrap_servers"] == "kafka:9092"
     assert consumer.kwargs["auto_offset_reset"] == "latest"
     assert consumer.started and consumer.stopped      # stop() закрыл consumer
 
     assert got and all(e["type"] == "stats" for e in got)
-    spent, accepted = {}, {}
+    spent, accrued, accepted = {}, {}, {}
     for e in got:                                     # окна могли разбить батч
         spent[e["campaign_id"]] = spent.get(e["campaign_id"], 0) + e["spent_delta"]
+        accrued[e["campaign_id"]] = accrued.get(e["campaign_id"], 0) + e["accrued_delta"]
         accepted[e["campaign_id"]] = (accepted.get(e["campaign_id"], 0)
                                       + e["accepted_delta"])
-    # битое сообщение пропущено, остальные посчитаны
+    # битое сообщение пропущено, остальные посчитаны; начисление — не принятие
     assert spent == {"c1": pytest.approx(14.75), "c2": pytest.approx(1.0)}
-    assert accepted == {"c1": 2, "c2": 1}
+    assert accrued == {"c1": 2, "c2": 1}
+    assert accepted == {"c1": 0, "c2": 0}
+
+
+@pytest.mark.asyncio
+async def test_bridge_counts_accepted_offers_from_offer_accepted(monkeypatch):
+    """B52: offer.accepted читал никто, а accepted_delta считал начисления.
+    Принятие без начисления — тоже снапшот (дашборд перечитывает кампанию)."""
+    monkeypatch.setattr(events, "FLUSH_INTERVAL", 0.01)
+    factory = _ConsumerFactory([
+        _accepted("c1"), _accepted("c1"), _accepted("c3"), _accrual("c1", 2),
+        _Msg(json.dumps({"campaign_id": None}).encode(), topic="offer.accepted"),
+    ])
+    _install_fake_kafka(monkeypatch, factory)
+    broker = EventBroker()
+    q = broker.subscribe()
+    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+
+    await bridge.start()
+    got = await _drain(q, timeout=0.3)
+    await bridge.stop()
+
+    totals: dict[str, list] = {}
+    for e in got:
+        t = totals.setdefault(e["campaign_id"], [0, 0, 0.0])
+        t[0] += e["accepted_delta"]
+        t[1] += e["accrued_delta"]
+        t[2] += e["spent_delta"]
+    assert totals == {"c1": [2, 1, 2.0], "c3": [1, 0, 0.0]}
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ import json
 import os
 import signal
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 import pytest
@@ -202,6 +203,27 @@ async def test_malformed_messages_are_skipped_and_the_loop_goes_on():
     assert after["bad_payload"] - before.get("bad_payload", 0) == 6
     assert after["missing_fields"] - before.get("missing_fields", 0) == 1
     assert fake.stopped
+
+
+async def test_offer_identity_and_term_reach_the_notification():
+    """B52: recommendation_id и срок оффера из события — во входящие (по ним
+    клиент отвечает на оффер); битый срок — без срока, оффер доставляется."""
+    selector = FakeSelector()
+    notif, _ = consumer_for([[
+        Msg(payload(recommendation_id="r-1", expires_at="2026-12-29T10:00:00+00:00",
+                    campaign_name=None)),
+        Msg(payload(user_id="u-2", expires_at="not a date")),
+        Msg(payload(user_id="u-3", expires_at="2026-12-29T10:00:00")),
+    ]], selector=selector)
+
+    await notif.run()
+
+    first, second, third = (rec for rec, _ in selector.delivered)
+    assert first.recommendation_id == "r-1"
+    assert first.expires_at == datetime(2026, 12, 29, 10, tzinfo=UTC)
+    assert first.campaign_name == "Cashback offer"
+    assert second.expires_at is None and second.recommendation_id is None
+    assert third.expires_at == datetime(2026, 12, 29, 10, tzinfo=UTC)
 
 
 async def test_a_failing_delivery_does_not_stop_the_consumer():

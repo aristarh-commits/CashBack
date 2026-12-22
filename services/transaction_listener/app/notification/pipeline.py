@@ -45,6 +45,9 @@ class Recommendation:
     campaign_name: str = "Cashback offer"
     expires_at: Optional[datetime] = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Строка recommendations показа (B29): по ней клиент отвечает на оффер
+    # из входящих (mobile_api, B52).
+    recommendation_id: Optional[str] = None
 
 
 @dataclass
@@ -193,11 +196,16 @@ class SmsAdapter(NotificationAdapter):
 
 
 class InAppAdapter(NotificationAdapter):
-    """Pushes a JSON payload onto a Redis list (``in_app_queue:{user_id}``)."""
+    """Pushes a JSON payload onto a Redis list (``in_app_queue:{user_id}``).
+
+    Список читает mobile_api (``GET /v1/mobile/notifications/{user_id}``,
+    B52) — новые слева, не больше ``QUEUE_MAX_LEN``: раньше очередь только
+    росла (без LTRIM) и не читалась никем."""
 
     name = "in_app"
     QUEUE_FMT = "in_app_queue:{user_id}"
     QUEUE_TTL_SECONDS = 7 * 24 * 3600
+    QUEUE_MAX_LEN = 50
 
     def __init__(self, redis_client: Any) -> None:
         self._redis = redis_client
@@ -207,6 +215,7 @@ class InAppAdapter(NotificationAdapter):
 
     async def deliver(self, rec: Recommendation, prefs: UserPreferences) -> bool:
         payload = {
+            "recommendation_id": rec.recommendation_id,
             "campaign_id": rec.campaign_id,
             "campaign_name": rec.campaign_name,
             "mcc_code": rec.mcc_code,
@@ -218,6 +227,7 @@ class InAppAdapter(NotificationAdapter):
         key = self.QUEUE_FMT.format(user_id=prefs.user_id)
         try:
             await self._redis.lpush(key, json.dumps(payload, ensure_ascii=False))
+            await self._redis.ltrim(key, 0, self.QUEUE_MAX_LEN - 1)
             await self._redis.expire(key, self.QUEUE_TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001
             log.warning("in_app_failed", error=str(exc))

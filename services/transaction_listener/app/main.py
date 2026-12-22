@@ -17,6 +17,7 @@ import contextlib
 import json
 import logging
 import signal
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
@@ -94,6 +95,17 @@ async def supervise(
 
 
 # ---------------------------------------------------------------------------
+def _parse_dt(value: Any) -> datetime | None:
+    """ISO-время события (``expires_at`` оффера); битое — нет срока."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 class NotificationConsumer:
     """Consumes ``recommendations.created`` and dispatches via ChannelSelector."""
 
@@ -145,8 +157,10 @@ class NotificationConsumer:
             score=float(payload.get("score", 0)),
             campaign_id=payload.get("campaign_id"),
             cashback_rate=payload.get("cashback_rate"),
-            campaign_name=payload.get("campaign_name", "Cashback offer"),
+            campaign_name=payload.get("campaign_name") or "Cashback offer",
+            expires_at=_parse_dt(payload.get("expires_at")),
             metadata=payload.get("metadata") or {},
+            recommendation_id=payload.get("recommendation_id"),
         )
 
     @staticmethod

@@ -39,6 +39,8 @@ from app.schemas import (
     CashbackBalance,
     CashbackHistoryItem,
     CashbackHistoryResponse,
+    MobileNotification,
+    MobileNotificationsResponse,
     MobileRecommendation,
     MobileRecommendationsResponse,
     RespondAction,
@@ -731,3 +733,105 @@ async def cashback_balance(
         paid_amount=paid,
         available_amount=paid,
     )
+
+
+# ---------------------------------------------------------------------------
+# 5) GET /v1/mobile/notifications/{user_id}
+# ---------------------------------------------------------------------------
+# B52: in-app уведомления (InAppAdapter transaction_listener кладёт их в
+# Redis-список ``in_app_queue:{user_id}``, новые слева, не больше 50) раньше
+# не читал никто. Входящие — только офферы, на которые ещё можно ответить:
+# строка recommendations своя, PENDING или SNOOZE, срок не истёк (ответ на
+# остальные — 409/410). Без recommendation_id (событие старого
+# recommendation_api) ответить нельзя — такие не показываются. Список не
+# изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
+IN_APP_QUEUE_FMT = "in_app_queue:{user_id}"
+IN_APP_QUEUE_READ = 50
+
+_OPEN_OFFERS_SQL = text(
+    """
+    SELECT r.recommendation_id,
+           r.expires_at,
+           c.name          AS campaign_name,
+           c.cashback_rate AS cashback_rate
+      FROM recommendations r
+      LEFT JOIN cashback_campaigns c ON c.campaign_id = r.campaign_id
+     WHERE r.user_id = :uid
+       AND r.recommendation_id = ANY(CAST(:ids AS uuid[]))
+       AND r.response_status IN ('PENDING', 'SNOOZE')
+       AND r.expires_at > now()
+    """
+)
+
+
+def _inbox_entries(raw: list[str]) -> list[tuple[uuid.UUID, dict]]:
+    """Разобранные записи очереди: новые первыми, по одной на оффер."""
+    out: dict[uuid.UUID, dict] = {}
+    for item in raw:
+        try:
+            entry = json.loads(item)
+        except (TypeError, ValueError):
+            continue
+        rid = _uuid_or_none(entry.get("recommendation_id")) if isinstance(entry, dict) else None
+        if rid is not None and rid not in out:
+            out[rid] = entry
+    return list(out.items())
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+@router.get(
+    "/notifications/{user_id}",
+    response_model=MobileNotificationsResponse,
+)
+async def notifications_inbox(
+    request: Request,
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> MobileNotificationsResponse:
+    state = request.app.state
+    settings = state.settings
+    try:
+        raw = await state.redis.lrange(
+            IN_APP_QUEUE_FMT.format(user_id=user_id), 0, IN_APP_QUEUE_READ - 1)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("inbox_read_failed", error=_describe(exc))
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="notifications are temporarily unavailable")
+    entries = _inbox_entries(list(raw or []))
+    if not entries:
+        return MobileNotificationsResponse(user_id=user_id, notifications=[])
+
+    async with state.db_engine.connect() as conn:
+        rows = (await conn.execute(_OPEN_OFFERS_SQL, {
+            "uid": user_id, "ids": [str(rid) for rid, _ in entries],
+        })).fetchall()
+    open_offers = {row.recommendation_id: row for row in rows}
+
+    notifications: list[MobileNotification] = []
+    for rid, entry in entries:
+        row = open_offers.get(rid)
+        if row is None:
+            continue
+        mcc = str(entry.get("mcc_code") or "").strip()
+        info = lookup(mcc)
+        notifications.append(MobileNotification(
+            recommendation_id=rid,
+            mcc_code=mcc or "0000",
+            category_name=info.name,
+            category_icon_url=icon_url(settings.cdn_base_url, mcc),
+            cashback_rate=_format_rate(row.cashback_rate),
+            campaign_id=_uuid_or_none(entry.get("campaign_id")),
+            campaign_name=row.campaign_name,
+            expires_at=row.expires_at,
+            delivered_at=_parse_dt(entry.get("delivered_at")),
+            deeplink=settings.deeplink_template.format(recommendation_id=str(rid)),
+        ))
+    return MobileNotificationsResponse(user_id=user_id, notifications=notifications)

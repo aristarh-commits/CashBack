@@ -40,6 +40,8 @@ PROTECTED = {
     ("POST", "/v1/mobile/recommendations/{recommendation_id}/respond"): {CUSTOMER},
     ("GET", "/v1/mobile/cashback/history/{user_id}"): {CUSTOMER, OWN_USER_ID},
     ("GET", "/v1/mobile/cashback/balance/{user_id}"): {CUSTOMER, OWN_USER_ID},
+    # B52: входящие in-app — только свои.
+    ("GET", "/v1/mobile/notifications/{user_id}"): {CUSTOMER, OWN_USER_ID},
 }
 
 
@@ -83,6 +85,7 @@ USER_ROUTES = [
     "/v1/mobile/recommendations/{uid}",
     "/v1/mobile/cashback/history/{uid}",
     "/v1/mobile/cashback/balance/{uid}",
+    "/v1/mobile/notifications/{uid}",
 ]
 
 
