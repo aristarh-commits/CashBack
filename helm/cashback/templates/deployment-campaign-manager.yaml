@@ -73,10 +73,14 @@ spec:
             httpGet: { path: {{ $svc.probes.livenessPath }}, port: http }
             initialDelaySeconds: 15
             periodSeconds: 20
+            timeoutSeconds: 5
           readinessProbe:
             httpGet: { path: {{ $svc.probes.readinessPath }}, port: http }
             initialDelaySeconds: 10
             periodSeconds: 10
+            # Longer than the 2 s the service gives each dependency: with the
+            # default 1 s one that hangs took this pod out of rotation as well.
+            timeoutSeconds: 5
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
 {{- end }}

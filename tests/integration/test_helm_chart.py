@@ -258,6 +258,22 @@ def test_services_wait_for_the_schema_of_their_release(render):
     )
 
 
+def test_probe_outlasts_the_dependency_checks_of_the_service(render):
+    """/health/ready ждёт каждую зависимость до 2 с, а проба по умолчанию — 1 с.
+
+    Молчащий recommendation-api (пакеты отбрасываются, а не отклоняются)
+    выводил из-под нагрузки и mobile-api, которому он не обязателен.
+    """
+    specs = pods(render())
+    services = CHART.parents[1] / "services"
+    for name in ("recommendation-api", "campaign-manager", "mobile-api"):
+        health = services / name.replace("-", "_") / "app" / "api" / "health.py"
+        checks = [float(t) for t in re.findall(r"timeout=([\d.]+)", health.read_text())]
+        assert checks, name
+        probe = specs[name]["containers"][0]["readinessProbe"]
+        assert probe.get("timeoutSeconds", 1) > max(checks), name
+
+
 def test_auth_keys_reach_only_their_readers(render):
     readers: dict[str, set[str]] = {}
     for name, spec in pods(render()).items():

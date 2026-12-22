@@ -149,7 +149,7 @@ up() {
     local workload
     for workload in $(k get statefulset,deployment -o name); do
         [ "$workload" = "deployment.apps/$FULL-recommendation-api" ] && continue
-        k rollout status "$workload" --timeout=600s
+        k rollout status "$workload" --timeout=300s
     done
 }
 
