@@ -325,7 +325,7 @@ async def cohort_retention(
               JOIN cohort c ON c.user_id = a.user_id::text
              WHERE a.accrued_at >=  to_date(:cohort_month, 'YYYY-MM')
                AND a.accrued_at <   to_date(:cohort_month, 'YYYY-MM')
-                                    + (:periods || ' months')::interval
+                                    + make_interval(months => :periods)
              GROUP BY 1
         )
         SELECT period, active_users,
@@ -428,8 +428,10 @@ _DAILY_TREND_SQL = text(
      WHERE r.response_status = 'ACCEPTED'
        AND r.responded_at IS NOT NULL
        AND r.responded_at >= :cutoff
-       AND (:campaign_id::uuid IS NULL OR r.campaign_id = :campaign_id::uuid)
-       AND (:deciles::int[] IS NULL OR u.segment_id = ANY(:deciles))
+       AND (CAST(:campaign_id AS uuid) IS NULL
+            OR r.campaign_id = CAST(:campaign_id AS uuid))
+       AND (CAST(:deciles AS int[]) IS NULL
+            OR u.segment_id = ANY(CAST(:deciles AS int[])))
      GROUP BY 1, 2
      ORDER BY 1
     """
@@ -488,8 +490,10 @@ _CHANNELS_SQL = text(
       JOIN users u ON u.user_id = r.user_id
      WHERE r.channel IS NOT NULL
        AND r.generated_at >= :cutoff
-       AND (:campaign_id::uuid IS NULL OR r.campaign_id = :campaign_id::uuid)
-       AND (:deciles::int[] IS NULL OR u.segment_id = ANY(:deciles))
+       AND (CAST(:campaign_id AS uuid) IS NULL
+            OR r.campaign_id = CAST(:campaign_id AS uuid))
+       AND (CAST(:deciles AS int[]) IS NULL
+            OR u.segment_id = ANY(CAST(:deciles AS int[])))
      GROUP BY r.channel
      ORDER BY sent DESC
     """

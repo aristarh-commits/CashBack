@@ -290,7 +290,8 @@ jobs:
   #     Redis / Kafka) и campaign_manager (B20: миграции 002/008 —
   #     случайный и операторский пароль bootstrap-админа, замена старого
   #     admin/admin, downgrade — на Postgres джоба; этап C: деньги кампаний
-  #     B24/B25/B38/B23/B26/B22/B39 на схеме head + testcontainers-Redis),
+  #     B24/B25/B38/B23/B26/B22/B39 на схеме head + testcontainers-Redis;
+  #     этап D: каждый SQL аналитики на настоящем PG — B9 и далее),
   #     transaction_listener (этап C, B45: одноразовый оффер, retry/seek/DLQ,
   #     сбой Postgres посреди пачки, дневной лимит при параллельных покупках
   #     — на Postgres джоба в схеме head + testcontainers Redis / Kafka /
@@ -326,6 +327,7 @@ jobs:
               tests/integration/test_auth_migrations.py
               tests/integration/test_auth_races.py
               tests/integration/test_money_integrity.py
+              tests/integration/test_analytics_sql.py
             extra_deps: psycopg2-binary==2.9.13
           # transaction_listener: набор сам мигрирует свою БД до head
           # (db_migrations/env.py — alembic + psycopg2, их нет в [dev]).

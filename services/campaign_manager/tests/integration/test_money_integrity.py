@@ -27,47 +27,16 @@ import socket
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 
-from tests.integration.test_auth_migrations import _alembic
-
 pytestmark = pytest.mark.integration
 
-BOOTSTRAP_PASSWORD = "Bootstrap-chosen-42"
 HISTORY = "campaign has history — archive it instead"
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-@pytest.fixture
-async def stack(db_dsn):
-    import httpx
-    from app.db import make_engine, make_sessionmaker
-    from app.events import EventBroker
-    from app.main import create_app
-
-    from tests.unit.fakes import FakeRedis
-
-    _alembic(db_dsn, "upgrade", "head", password=BOOTSTRAP_PASSWORD)
-    engine = make_engine(db_dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
-    app = create_app()
-    app.state.sessionmaker = make_sessionmaker(engine)
-    app.state.redis = FakeRedis()
-    app.state.event_broker = EventBroker()
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://cm") as client:
-            r = await client.post("/auth/login", json={
-                "email": "admin@bank.ru", "password": BOOTSTRAP_PASSWORD})
-            assert r.status_code == 200, r.text
-            client.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
-            yield SimpleNamespace(client=client, engine=engine, app=app)
-    finally:
-        await engine.dispose()
 
 
 # ── данные ────────────────────────────────────────────────────────────────────

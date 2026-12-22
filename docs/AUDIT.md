@@ -395,7 +395,7 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - [x] **B39** kill-switch ML-лимитов: ошибка публикации → 503, отдельная задача republish
 
 ### Этап D — «цифры правдивые» (1–2 дня)
-- [ ] **B9** `CAST(... AS ...)`, `make_interval` в аналитике
+- [x] **B9** `CAST(... AS ...)`, `make_interval` в аналитике
 - [ ] **B33** воронка на `COUNT(DISTINCT user_id)`, EXPIRED ≠ opened, этап PAID, каналы, `has_data` через `or`, когорты, `conversion_rate`
 - [ ] **B11 / B10** тренды при малой базе → «—»; ошибка ≠ «нет данных»
 - [ ] **B34** явная роль control в A/B, `COUNT(DISTINCT assignment_id)`, проверки assign
