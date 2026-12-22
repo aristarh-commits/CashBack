@@ -169,81 +169,10 @@ def test_svd_build_matrix_empty_df_raises():
         SVDPPTrainer.build_matrix(pd.DataFrame())
 
 
-# ---------------------------------------------------------------------------
-# promote_if_better — pure orchestration, MlflowClient mocked
-# ---------------------------------------------------------------------------
-@patch("app.promote_model.MlflowClient")
-def test_promote_when_no_production_model(mock_client_cls):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.return_value = SimpleNamespace(
-        data=SimpleNamespace(metrics={"cv_roc_auc": 0.74})
-    )
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r1")
-    ]
-    client.get_latest_versions.return_value = []      # no production yet
-
-    promoted = promote_if_better("r1")
-    assert promoted is True
-    client.transition_model_version_stage.assert_called_once()
-    kwargs = client.transition_model_version_stage.call_args.kwargs
-    assert kwargs["stage"] == "Production"
-    assert kwargs["archive_existing_versions"] is False
-
-
-@patch("app.promote_model.MlflowClient")
-def test_promote_skipped_when_auc_delta_too_small(mock_client_cls):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.side_effect = [
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.7510})),  # new
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.7500})),  # prod
-    ]
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="2", run_id="r2")
-    ]
-    client.get_latest_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r1")
-    ]
-
-    promoted = promote_if_better("r2")  # delta=0.001, threshold=0.005
-    assert promoted is False
-    client.transition_model_version_stage.assert_not_called()
-
-
-@patch("app.promote_model._load_fingerprint", return_value=pd.DataFrame())
-@patch("app.promote_model.MlflowClient")
-def test_promote_when_auc_beats_threshold(mock_client_cls, _mock_fp):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.side_effect = [
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.78})),  # new
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.75})),  # prod
-    ]
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="3", run_id="r3")
-    ]
-    client.get_latest_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r-prev")
-    ]
-
-    promoted = promote_if_better("r3")
-    assert promoted is True
-    kwargs = client.transition_model_version_stage.call_args.kwargs
-    assert kwargs["stage"] == "Production"
-    assert kwargs["archive_existing_versions"] is True
-
-
 def test_promote_constants():
-    from app.promote_model import AUC_DELTA_MIN, MODEL_NAME, PSI_THRESHOLD
+    from app.promote_model import AUC_DELTA_MIN, MIN_CV_AUC, MODEL_NAME, PSI_THRESHOLD
 
     assert MODEL_NAME == "cashback_lgbm_ranker"
     assert AUC_DELTA_MIN == 0.005
     assert PSI_THRESHOLD == 0.2
+    assert MIN_CV_AUC == 0.5

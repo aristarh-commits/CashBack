@@ -310,6 +310,7 @@ A/B-модуля.
    фронтовый адаптер `explanationFromApi` заполняет колонку «значение»
    (форматирование по типу признака: суммы — ₽, ratio — %, счётчики — шт.).
 6. ml_training: таск `compute_online_metrics` в DAG `ml_retrain_pipeline`
+   (DAG удалён в B44 — переобучение идёт CLI `train-all`, ADR-0010)
    (или отдельный ежедневный DAG): CTR по `model_version` за сутки →
    MLflow `log_metric(online_ctr, step=date)`; экспорт `last_psi` и
    `online_ctr` в Prometheus (для алерта из фазы 17).

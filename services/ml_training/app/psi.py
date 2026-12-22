@@ -67,6 +67,33 @@ def compute_psi_per_feature(
         out[col] = compute_psi(ref_col, cur_col, bins=bins)
     return out
 
+def _sketch_cdf(quantiles: np.ndarray):
+    """Right-continuous CDF of a quantile sketch (p0..p100, equal steps).
+
+    A value repeated across several percentiles is a point mass: the CDF
+    jumps there from the first to the last of those percentiles; between
+    distinct values it rises linearly. (Reading a repeated value at its
+    first percentile only — as before — put the whole mass in the wrong
+    bin, B44.)"""
+    probs = np.linspace(0.0, 1.0, quantiles.size)
+    vals, first = np.unique(quantiles, return_index=True)
+    last = np.append(first[1:] - 1, quantiles.size - 1)
+    p_first, p_last = probs[first], probs[last]
+
+    def cdf(x: float) -> float:
+        if x < vals[0]:
+            return 0.0
+        if x >= vals[-1]:
+            return 1.0
+        k = int(np.searchsorted(vals, x, side="right")) - 1
+        if x == vals[k]:
+            return float(p_last[k])
+        frac = (x - vals[k]) / (vals[k + 1] - vals[k])
+        return float(p_last[k] + frac * (p_first[k + 1] - p_last[k]))
+
+    return cdf
+
+
 def compute_psi_from_quantiles(
     ref_quantiles: list[float],
     cur_quantiles: list[float],
@@ -76,36 +103,34 @@ def compute_psi_from_quantiles(
 
     ``*_quantiles`` — значения перцентилей p0..p100 (101 точка,
     артефакт ``feature_quantiles.json`` тренировочного рана).
-    Референсные бины — децили reference-распределения (по построению
-    в каждом ~10% reference); доля current в бине восстанавливается
-    интерполяцией эмпирической CDF по его перцентилям.
+    Бины — интервалы ``(c_j, c_{j+1}]`` между *различными* внутренними
+    децилями reference; доля каждой выборки в бине — по CDF её сводки.
+
+    B44: раньше доля reference в каждом бине принималась равной 1/bins.
+    У дискретных и нуле-инфлированных признаков (freq_*, amt_*) децили
+    совпадают, бины схлопываются, и одно и то же распределение давало
+    PSI ≈ 10 сам с собой — промоушен блокировался навсегда, алерт дрейфа
+    горел каждую неделю. Для непрерывных признаков (все децили различны)
+    результат прежний.
     """
     ref_q = np.asarray(ref_quantiles, dtype=float)
     cur_q = np.asarray(cur_quantiles, dtype=float)
     if ref_q.size < 2 or cur_q.size < 2:
         return 0.0
-    if np.allclose(ref_q, ref_q[0]) and np.allclose(cur_q, cur_q[0]):
+    if np.allclose(ref_q, ref_q[0]) and np.allclose(cur_q, cur_q[0]) \
+            and np.isclose(ref_q[0], cur_q[0]):
         return 0.0
 
     grid = np.linspace(0.0, 1.0, ref_q.size)
-    edges = np.interp(np.linspace(0.0, 1.0, bins + 1), grid, ref_q)
+    deciles = np.interp(np.linspace(0.0, 1.0, bins + 1)[1:-1], grid, ref_q)
+    cuts = np.unique(deciles)
 
-    # CDF current: перцентиль-функция обратима интерполяцией value→prob.
-    # np.interp требует возрастающий x — схлопываем дубликаты значений.
-    cur_vals, idx = np.unique(cur_q, return_index=True)
-    cur_probs = np.linspace(0.0, 1.0, cur_q.size)[idx]
-
-    def cdf_cur(x: float) -> float:
-        return float(np.interp(x, cur_vals, cur_probs, left=0.0, right=1.0))
-
-    psi = 0.0
-    ref_pct = 1.0 / bins
-    for i in range(bins):
-        lo = cdf_cur(edges[i]) if i > 0 else 0.0
-        hi = cdf_cur(edges[i + 1]) if i < bins - 1 else 1.0
-        cur_pct = max(hi - lo, EPS)
-        psi += (cur_pct - ref_pct) * np.log(cur_pct / ref_pct)
-    return float(psi)
+    ref_cdf, cur_cdf = _sketch_cdf(ref_q), _sketch_cdf(cur_q)
+    ref_at = np.array([0.0, *(ref_cdf(c) for c in cuts), 1.0])
+    cur_at = np.array([0.0, *(cur_cdf(c) for c in cuts), 1.0])
+    ref_pct = np.maximum(np.diff(ref_at), EPS)
+    cur_pct = np.maximum(np.diff(cur_at), EPS)
+    return float(np.sum((cur_pct - ref_pct) * np.log(cur_pct / ref_pct)))
 
 
 def compute_psi_per_feature_from_quantiles(

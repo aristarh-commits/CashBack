@@ -18,6 +18,7 @@ class Settings:
     svd_factors: int
     svd_iterations: int
     artifact_dir: str
+    min_cv_auc: float = 0.5
 
 
 def _env(name: str, default: str) -> str:
@@ -41,4 +42,5 @@ def get_settings() -> Settings:
         svd_factors=int(_env("SVD_FACTORS", "64")),
         svd_iterations=int(_env("SVD_ITERATIONS", "15")),
         artifact_dir=_env("ARTIFACT_DIR", "/data/ml-artifacts"),
+        min_cv_auc=float(_env("ML_MIN_CV_AUC", "0.5")),
     )

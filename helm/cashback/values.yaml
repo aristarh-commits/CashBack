@@ -230,8 +230,10 @@ mlTraining:
   retries: 1
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 1
+  # Retraining pipeline (B44): train → fail-closed gates → promote; exit 0
+  # also when a gate refuses (JSON says why), non-zero on errors.
   command: ["python", "-m", "app.cli", "train-all"]
-  env: {}
+  env: {}                        # e.g. ML_MIN_CV_AUC: "0.7" — AUC floor (default 0.5)
 
 # ---- Frontend (web) -------------------------------------------------
 webFrontend:

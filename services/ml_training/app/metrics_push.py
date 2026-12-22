@@ -7,13 +7,18 @@ observability-стеком (`docker-compose.observability.yml`), Prometheus
 
 Отсутствие gateway не должно ронять обучение — все ошибки глотаются
 с warning-логом.
+
+B44: push — POST (``pushadd_to_gateway``): заменяются только метрики,
+переданные в этом вызове. PUT (``push_to_gateway``) заменял всю группу
+job'а — пуш без PSI или без версии модели стирал прежние значения
+(алерт ModelDriftDetected и панель версии гасли).
 """
 from __future__ import annotations
 
 import os
 
 import structlog
-from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
+from prometheus_client import CollectorRegistry, Gauge, pushadd_to_gateway
 
 log = structlog.get_logger("ml.metrics")
 
@@ -52,7 +57,7 @@ def push_ml_metrics(
         ).set(float(model_version))
 
     try:
-        push_to_gateway(url, job=JOB_NAME, registry=registry)
+        pushadd_to_gateway(url, job=JOB_NAME, registry=registry)
         log.info("ml_metrics_pushed", gateway=url,
                  max_psi=max_psi, promoted=promoted)
         return True

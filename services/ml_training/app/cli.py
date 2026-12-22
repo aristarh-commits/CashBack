@@ -6,6 +6,12 @@
     python -m app.cli train-svdpp
     python -m app.cli promote      --run-id <run_id>
     python -m app.cli train-all
+    python -m app.cli rollback
+
+``train-all`` is the retraining pipeline (B44): the Helm CronJob and
+``make train-models`` run it. Exit code 0 — trained; promoted or refused by
+a gate (the JSON says which and why). Non-zero — an error: data missing,
+MLflow unreachable, or a failed promotion (Production restored).
 """
 from __future__ import annotations
 
@@ -97,12 +103,25 @@ def train_svdpp_cmd(experiment: str) -> None:
 @click.option("--run-id", required=True)
 def promote_cmd(run_id: str) -> None:
     """Conditionally transition a run to Production."""
-    from app.promote_model import promote_if_better
+    from app.promote_model import evaluate_and_promote
 
     cfg = get_settings()
-    promoted = promote_if_better(run_id, tracking_uri=cfg.mlflow_tracking_uri)
-    click.echo(json.dumps({"run_id": run_id, "promoted": bool(promoted)}))
-    sys.exit(0 if promoted else 2)
+    decision = evaluate_and_promote(run_id, tracking_uri=cfg.mlflow_tracking_uri,
+                                    min_auc=cfg.min_cv_auc)
+    click.echo(json.dumps({"run_id": run_id, "promoted": decision.promoted,
+                           "reason": decision.reason, "version": decision.version}))
+    sys.exit(0 if decision.promoted else 2)
+
+
+@cli.command("rollback")
+def rollback_cmd() -> None:
+    """Return Production to the version that preceded the current one."""
+    from app.promote_model import rollback_to_previous
+
+    cfg = get_settings()
+    version = rollback_to_previous(tracking_uri=cfg.mlflow_tracking_uri)
+    click.echo(json.dumps({"production_version": version}))
+    sys.exit(0 if version is not None else 2)
 
 
 @cli.command("train-all")
@@ -110,7 +129,7 @@ def promote_cmd(run_id: str) -> None:
 def train_all_cmd(experiment: str) -> None:
     """Convenience: train SVD++ + LightGBM + promote in one shot."""
     from app.data_loader import TrainingDataLoader
-    from app.promote_model import promote_if_better
+    from app.promote_model import evaluate_and_promote
     from app.svd_trainer import SVDPPTrainer
     from app.trainer import LGBMTrainer
 
@@ -142,13 +161,18 @@ def train_all_cmd(experiment: str) -> None:
     log.info("lgbm_done", run_id=lgbm_run_id)
 
     # ---- Promote -------------------------------------------------------
-    promoted = promote_if_better(lgbm_run_id, tracking_uri=cfg.mlflow_tracking_uri)
+    decision = evaluate_and_promote(lgbm_run_id, tracking_uri=cfg.mlflow_tracking_uri,
+                                    min_auc=cfg.min_cv_auc)
     click.echo(
         json.dumps(
             {
                 "svd_run_id": svd_run_id,
                 "lgbm_run_id": lgbm_run_id,
-                "promoted": bool(promoted),
+                "promoted": decision.promoted,
+                "reason": decision.reason,
+                "version": decision.version,
+                "previous_version": decision.previous_version,
+                "max_psi": decision.max_psi,
             }
         )
     )
