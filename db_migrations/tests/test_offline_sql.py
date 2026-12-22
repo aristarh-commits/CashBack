@@ -61,8 +61,9 @@ def test_offline_script_builds_the_same_database(fresh_dsn, head_dsn):
 
     queries = (_COLUMNS, _OBJECTS, _SEEDED)
     assert _fetch(fresh_dsn, *queries) == _fetch(head_dsn, *queries)
-    ((valid, must_change),), = _fetch(
+    # bcrypt из скрипта соответствует напечатанному паролю.
+    [[(valid, must_change)]] = _fetch(
         fresh_dsn,
-        "SELECT password_hash = crypt('%s', password_hash), must_change_password "
-        "FROM admin_users" % password.group(1))
+        f"SELECT password_hash = crypt('{password.group(1)}', password_hash), "
+        "must_change_password FROM admin_users")
     assert (valid, must_change) == (True, True)
