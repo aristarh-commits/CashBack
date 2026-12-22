@@ -99,11 +99,31 @@ def demo_users_password() -> tuple[str, bool]:
                               KNOWN_DEFAULT_PASSWORDS | {"marketer", "analyst"})
 
 
+_REPLACE_SQL = """
+    UPDATE admin_users
+       SET password_hash = crypt(:password, gen_salt('bf', 12)),
+           must_change_password = true,
+           password_changed_at = now()
+     WHERE password_hash IN :hashes
+"""
+
+
 def _replace_public_passwords(bind, hashes: tuple[str, ...], choose, label: str) -> None:
     """Строки с публичным паролем (хэш из ``hashes``) получают новый пароль
     и ``must_change_password``: первым его «сменил» бы тот, кто войдёт
-    раньше владельца. Пароль выбирается, только если такие строки есть."""
-    in_hashes = sa.bindparam("hashes", expanding=True)
+    раньше владельца. Пароль выбирается, только если такие строки есть.
+
+    ``alembic upgrade --sql`` базы не видит: UPDATE попадает в скрипт всегда
+    (без публичных паролей он не изменит ничего), а сгенерированный пароль —
+    комментарием рядом с ним."""
+    in_hashes = sa.bindparam("hashes", expanding=True, type_=sa.String())
+    if op.get_context().as_sql:
+        password, generated = choose()
+        op.execute(sa.text(_REPLACE_SQL).bindparams(in_hashes).bindparams(
+            password=password, hashes=list(hashes)))
+        if generated:
+            print(f"-- {label} password (if it was the public one): {password}", flush=True)
+        return
     legacy = bind.execute(
         sa.text("SELECT count(*) FROM admin_users WHERE password_hash IN :hashes")
         .bindparams(in_hashes),
@@ -113,15 +133,7 @@ def _replace_public_passwords(bind, hashes: tuple[str, ...], choose, label: str)
         return
     password, generated = choose()
     bind.execute(
-        sa.text(
-            """
-            UPDATE admin_users
-               SET password_hash = crypt(:password, gen_salt('bf', 12)),
-                   must_change_password = true,
-                   password_changed_at = now()
-             WHERE password_hash IN :hashes
-            """
-        ).bindparams(in_hashes),
+        sa.text(_REPLACE_SQL).bindparams(in_hashes),
         {"password": password, "hashes": list(hashes)},
     )
     if generated:
@@ -144,15 +156,20 @@ def upgrade() -> None:
     _replace_public_passwords(bind, LEGACY_DEMO_HASHES, demo_users_password,
                               "demo users")
 
-    if sa.inspect(bind).has_table("alembic_bootstrap"):
-        bind.execute(sa.text(
-            """
-            UPDATE admin_users AS a
-               SET must_change_password = true
-              FROM alembic_bootstrap AS b
-             WHERE a.email = b.email AND a.password_hash = b.password_hash
-            """
-        ))
+    # Проверка таблицы — в самом SQL: так же работает и `--sql`.
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF to_regclass('alembic_bootstrap') IS NOT NULL THEN
+                UPDATE admin_users AS a
+                   SET must_change_password = true
+                  FROM alembic_bootstrap AS b
+                 WHERE a.email = b.email AND a.password_hash = b.password_hash;
+            END IF;
+        END $$;
+        """
+    )
 
 
 def downgrade() -> None:
