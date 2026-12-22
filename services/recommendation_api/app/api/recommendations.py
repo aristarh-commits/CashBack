@@ -65,6 +65,11 @@ class RecommendationItem(BaseModel):
     # Фаза 18: сырые значения тех же топ-5 признаков — чтобы waterfall
     # в UI показывал не только вклад, но и «12 транзакций», «₽42 800».
     feature_values: dict[str, float] = Field(default_factory=dict)
+    # B29: строка ``recommendations`` этого показа — её пишет боевая выдача
+    # (с model_version), mobile_api отвечает на неё же. None — explain (без
+    # записи), кандидат без кампании или запись не удалась.
+    recommendation_id: str | None = None
+    expires_at: datetime | None = None
 
 
 class RecommendationResponse(BaseModel):
@@ -203,7 +208,8 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
            e.budget_total,
            e.budget_spent,
            e.daily_limit,
-           e.spent_today
+           e.spent_today,
+           e.end_date
       FROM unnest(CAST(:mccs AS text[])) AS m(mcc_code)
      CROSS JOIN LATERAL (
            SELECT ec.*
@@ -478,45 +484,56 @@ async def _persist_and_emit(
     producer = getattr(state, "kafka_producer", None)
 
     now = datetime.now(UTC)
-    expires_at = now + timedelta(days=7)
+    default_expiry = now + timedelta(days=7)
 
-    # 1) Persist each recommendation row in Postgres.
+    # 1) B29: одна строка на показ — здесь, с model_version; её id уходит в
+    # ответ, и mobile_api отвечает на эту же строку (раньше mobile писал
+    # вторую, без версии модели, и отклики не доходили до строки с версией).
+    # Канал — IN_APP: боевую выдачу вызывает только mobile_api, оффер
+    # показан в приложении (B33: канал известен при отправке, а не только у
+    # ответивших). Срок оффера — 7 дней, но не дольше кампании.
     insert_sql = text(
         """
         INSERT INTO recommendations (
             recommendation_id, user_id, campaign_id, mcc_code,
             model_score, generated_at, response_status, expires_at,
-            model_version
+            model_version, channel
         )
         VALUES (
             :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at,
-            :model_version
+            :model_version, 'IN_APP'
         )
         """
     )
-    rows = []
+    rows: list[tuple[RecommendationItem, dict]] = []
     for item in items:
         if item.campaign_id is None:
             continue
-        rows.append({
+        end_date = (campaigns_by_mcc.get(item.mcc_code) or {}).get("end_date")
+        rows.append((item, {
             "rid": uuid.uuid4(),
             "uid": uuid.UUID(str(user_id)),
             "cid": uuid.UUID(item.campaign_id),
             "mcc": item.mcc_code,
             "score": float(item.score),
             "gen_at": now,
-            "exp_at": expires_at,
+            "exp_at": min(default_expiry, end_date) if end_date else default_expiry,
             # Миграция 005: версия модели атрибуцирует онлайн-CTR
             # (gauge ml_online_ctr в campaign_manager).
             "model_version": model_version,
-        })
+        }))
     if rows:
         try:
             async with db_engine.begin() as conn:
-                for row in rows:
+                for _, row in rows:
                     await conn.execute(insert_sql, row)
         except Exception as exc:  # noqa: BLE001
+            # Без id mobile_api запишет строку сам — показ не потеряется.
             log.warning("persist_recommendations_failed", error=str(exc))
+        else:
+            for item, row in rows:
+                item.recommendation_id = str(row["rid"])
+                item.expires_at = row["exp_at"]
 
     # 2) Publish recommendations.created events.
     if producer is None:
@@ -531,8 +548,9 @@ async def _persist_and_emit(
             "cashback_rate": float(campaign.get("cashback_rate") or 0),
             "campaign_name": campaign.get("name", "Cashback offer"),
             "model_version": model_version,
+            "recommendation_id": item.recommendation_id,
             "generated_at": now.isoformat(),
-            "expires_at": expires_at.isoformat(),
+            "expires_at": (item.expires_at or default_expiry).isoformat(),
             "preferences": {
                 # Default channel mix — production would look this up by user.
                 "allowed_channels": ["push", "in_app", "email"],

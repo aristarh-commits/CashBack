@@ -113,6 +113,30 @@ def _trim(text_value: str, max_len: int = 140) -> str:
 # ---------------------------------------------------------------------------
 # 1) GET /v1/mobile/recommendations/{user_id}
 # ---------------------------------------------------------------------------
+# B29: запасная запись показа — когда recommendation_api строку не записал.
+# Те же поля, что пишет он: версия модели, канал IN_APP, срок 7 дней, но не
+# дольше кампании.
+_OFFER_TTL = timedelta(days=7)
+_FALLBACK_INSERT_SQL = text(
+    """
+    INSERT INTO recommendations (
+        recommendation_id, user_id, campaign_id, mcc_code, model_score,
+        generated_at, response_status, expires_at, model_version, channel
+    ) VALUES (
+        :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at,
+        :model_version, 'IN_APP'
+    )
+    """
+)
+
+
+def _uuid_or_none(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value else None
+    except ValueError:
+        return None
+
+
 @router.get(
     "/recommendations/{user_id}",
     response_model=MobileRecommendationsResponse,
@@ -159,44 +183,47 @@ async def get_mobile_recommendations(
     ]
     campaigns = await _fetch_campaign_context(state.db_engine, campaign_ids)
 
-    # ---- 3) persist a recommendation row per item so /respond later
-    #         can resolve it deterministically ------------------------
-    persisted_ids: dict[int, uuid.UUID] = {}
-    if raw_items:
+    # ---- 3) B29: одна строка recommendations на показ. Её пишет
+    #         recommendation_api (с model_version) и отдаёт recommendation_id —
+    #         /respond обновляет ту же строку, по которой считаются онлайн-CTR
+    #         версии модели и holdout. Своя строка — только если апстрим её не
+    #         записал (старый recommendation_api при выкатке или сбой записи
+    #         там): и тогда показ — ровно одна строка. -------------------
+    model_version = upstream.get("model_version")
+    shown: dict[int, tuple[uuid.UUID, Any]] = {}
+    missing: list[tuple[int, dict]] = []
+    for idx, item in enumerate(raw_items):
+        if not item.get("campaign_id"):
+            continue
+        rid = _uuid_or_none(item.get("recommendation_id"))
+        if rid is not None:
+            shown[idx] = (rid, item.get("expires_at"))
+        else:
+            missing.append((idx, item))
+    if missing:
+        now = datetime.now(UTC)
+        rows = []
+        for idx, item in missing:
+            end_date = (campaigns.get(str(item["campaign_id"])) or {}).get("end_date")
+            expires_at = min(now + _OFFER_TTL, end_date) if end_date else now + _OFFER_TTL
+            rows.append((idx, {
+                "rid": uuid.uuid4(), "uid": user_id,
+                "cid": uuid.UUID(str(item["campaign_id"])),
+                "mcc": item.get("mcc_code", ""),
+                "score": float(item.get("score", 0)),
+                "gen_at": now, "exp_at": expires_at,
+                "model_version": model_version,
+            }))
         try:
-            insert_sql = text(
-                """
-                INSERT INTO recommendations (
-                    recommendation_id, user_id, campaign_id, mcc_code,
-                    model_score, generated_at, response_status, expires_at
-                ) VALUES (
-                    :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at
-                )
-                ON CONFLICT DO NOTHING
-                """
-            )
-            now = datetime.now(UTC)
             async with state.db_engine.begin() as conn:
-                for idx, item in enumerate(raw_items):
-                    cid_raw = item.get("campaign_id")
-                    if not cid_raw:
-                        continue
-                    rid = uuid.uuid4()
-                    persisted_ids[idx] = rid
-                    expires_at = (campaigns.get(str(cid_raw)) or {}).get(
-                        "end_date", now + timedelta(days=14)
-                    )
-                    await conn.execute(insert_sql, {
-                        "rid": rid,
-                        "uid": user_id,
-                        "cid": uuid.UUID(cid_raw),
-                        "mcc": item.get("mcc_code", ""),
-                        "score": float(item.get("score", 0)),
-                        "gen_at": now,
-                        "exp_at": expires_at,
-                    })
+                for _, row in rows:
+                    await conn.execute(_FALLBACK_INSERT_SQL, row)
         except Exception as exc:  # noqa: BLE001
             log.warning("persist_recommendations_failed", error=str(exc))
+        else:
+            log.info("recommendations_persisted_by_mobile", count=len(rows))
+            for idx, row in rows:
+                shown[idx] = (row["rid"], row["exp_at"])
 
     # ---- 4) build mobile-shaped payload (drop model_score/top_factors) ----
     mobile_items: list[MobileRecommendation] = []
@@ -206,14 +233,15 @@ async def get_mobile_recommendations(
         cid = item.get("campaign_id")
         ctx = campaigns.get(str(cid)) if cid else None
         rate = ctx.get("cashback_rate") if ctx else None
-        rec_id = persisted_ids.get(idx)
+        rec_id, offer_expires = shown.get(idx, (None, None))
         mobile_items.append(MobileRecommendation(
             recommendation_id=rec_id,
             mcc_code=mcc or "0000",
             category_name=info.name,
             category_icon_url=icon_url(settings.cdn_base_url, mcc),
             cashback_rate=_format_rate(rate),
-            expires_at=ctx.get("end_date") if ctx else None,
+            # Срок самого оффера (после него /respond — 410), не кампании.
+            expires_at=offer_expires or (ctx.get("end_date") if ctx else None),
             terms_summary=_trim(info.terms_summary, 140),
             deeplink=settings.deeplink_template.format(
                 recommendation_id=str(rec_id) if rec_id else "unknown"
@@ -225,7 +253,7 @@ async def get_mobile_recommendations(
     return MobileRecommendationsResponse(
         user_id=user_id,
         recommendations=mobile_items,
-        model_version=upstream.get("model_version"),
+        model_version=model_version,
     )
 
 
@@ -255,7 +283,9 @@ _RESPOND_TRANSITION_SQL = text(
     UPDATE recommendations
        SET response_status = :status,
            responded_at    = now(),
-           channel         = :channel
+           -- канал доставки пишется при показе (B29/B33); канал отклика —
+           -- только для строк без него (созданных до этапа D)
+           channel         = COALESCE(channel, CAST(:channel AS delivery_channel))
      WHERE recommendation_id = :rid
        AND user_id = :uid
        AND response_status IN ('PENDING', 'SNOOZE')

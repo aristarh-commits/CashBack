@@ -538,6 +538,8 @@ async def test_rejected_callers_cause_no_side_effects(stack, client, user_id, su
 
 async def test_explain_is_read_only_serving_persists_and_publishes(stack, client,
                                                                    user_id):
+    from sqlalchemy import text
+
     producer = stack["app"].state.kafka_producer
     explain_path = f"/recommendations/{user_id}/explain"
 
@@ -565,9 +567,23 @@ async def test_explain_is_read_only_serving_persists_and_publishes(stack, client
         events = await writes.drain()
     assert resp.status_code == 200, resp.text
     served = resp.json()
+    # B29: выдача — тот же ответ плюс id и срок своей строки показа; mobile_api
+    # отвечает на неё же (раньше писал вторую строку, без версии модели).
+    shown = {it.pop("recommendation_id"): it.pop("expires_at")
+             for it in served["recommendations"]}
+    assert all(it.pop("recommendation_id") is None and it.pop("expires_at") is None
+               for it in explained["recommendations"])
     assert served["recommendations"] == explained["recommendations"]
     n = len(served["recommendations"])
     assert await _rec_rows(stack) == rows + n
+    async with stack["engine"].connect() as conn:
+        stored = (await conn.execute(text(
+            "SELECT recommendation_id::text, model_version, channel::text, expires_at "
+            "FROM recommendations WHERE recommendation_id = ANY(CAST(:ids AS uuid[]))"),
+            {"ids": list(shown)})).all()
+    assert {(rid, mv, ch) for rid, mv, ch, _ in stored} == {
+        (rid, "1", "IN_APP") for rid in shown}
+    assert all(datetime.fromisoformat(shown[rid]) == exp for rid, _, _, exp in stored)
     new_offsets = await _end_offsets(stack)
     assert sum(new_offsets.values()) == sum(offsets.values()) + n
     written = {key for _, key in events}
@@ -586,7 +602,8 @@ async def test_explain_is_read_only_serving_persists_and_publishes(stack, client
         await producer.flush()
         events = await writes.drain()
     assert resp.status_code == 200
-    assert resp.json()["recommendations"] == explained["recommendations"]
+    assert [{k: v for k, v in it.items() if k not in ("recommendation_id", "expires_at")}
+            for it in resp.json()["recommendations"]] == explained["recommendations"]
     assert events == []
     assert await _rec_rows(stack) == rows
     assert await _end_offsets(stack) == offsets

@@ -81,6 +81,14 @@ async def test_explain_is_read_only_and_serving_keeps_side_effects(rec_app, mint
     resp = await _serve(rec_app, mint)
     assert resp.status_code == 200, resp.text
     served = resp.json()
+    # B29: выдача — тот же ответ плюс id и срок записанной строки показа.
+    rows = {str(r["rid"]): r for r in rec_app.db.inserted}
+    for it in served["recommendations"]:
+        row = rows[it.pop("recommendation_id")]
+        assert (row["mcc"], row["model_version"]) == (it["mcc_code"], "7")
+        assert it.pop("expires_at") is not None
+    for it in explained["recommendations"]:
+        assert it.pop("recommendation_id") is None and it.pop("expires_at") is None
     assert served == explained
     assert len(rec_app.db.inserted) == len(RANKED)
     assert [m["mcc_code"] for _, _, m in rec_app.producer.sent] == RANKED

@@ -142,6 +142,8 @@ class _FakeConn:
             row["responded_at"] = self._db.now
         if "channel = :channel" in set_part:
             row["channel"] = params["channel"]
+        elif "COALESCE(channel," in set_part:     # B29: канал показа не меняется
+            row["channel"] = row["channel"] or params["channel"]
         return _Result([self._db.view(rid)] if "RETURNING" in sql else [])
 
 

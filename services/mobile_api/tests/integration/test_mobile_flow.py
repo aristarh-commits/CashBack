@@ -14,6 +14,10 @@ The end-to-end assertion is:
        A snoozed offer can still be answered (once).
     4) A failed activation (Redis reply lost / late) leaves no hot key behind,
        so a retry cannot arm the same offer twice — on real Redis Lua.
+    6) One row per show (B29): the row recommendation_api wrote (its
+       ``recommendation_id``) is reused, mobile writes one itself (with the
+       model version) only when upstream did not; the delivery channel is
+       kept on respond.
     5) Customer authentication (B12): every /v1/mobile call carries the
        customer token of the primed user (demo-IdP claims); no token → 401,
        another user's id → 403, another user's recommendation → 404 with the
@@ -27,7 +31,7 @@ import asyncio
 import json
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -127,7 +131,8 @@ async def primed(postgres_container, redis_container):
                 response_status recommendation_response_status DEFAULT 'PENDING',
                 expires_at TIMESTAMPTZ NOT NULL,
                 responded_at TIMESTAMPTZ,
-                channel delivery_channel
+                channel delivery_channel,
+                model_version VARCHAR(64)
             )
         """))
         await conn.execute(text("""
@@ -244,6 +249,8 @@ async def primed(postgres_container, redis_container):
             "campaign_id": campaign_id,
             "redis_url": redis_url,
             "upstream_callers": upstream_callers,
+            "upstream_payload": upstream_payload,
+            "pg_dsn": pg_dsn,
         }
         await mock_http.aclose()
 
@@ -306,8 +313,9 @@ async def test_respond_accepted_creates_redis_hot_path_key(primed):
     payload = json.loads(raw)
     assert payload["recommendation_id"] == rec_id
     ttl = await r.ttl(body["accepted_offer_key"])
-    # TTL = expires_at (end_date кампании: now + 14 дней) − now, без пола в 60 с.
-    assert 13 * 86400 < ttl <= 14 * 86400
+    # TTL = expires_at оффера (7 дней, кампания — 14: срок — меньший) − now,
+    # без пола в 60 с.
+    assert 6 * 86400 < ttl <= 7 * 86400
     await r.aclose()
 
 
@@ -752,3 +760,74 @@ async def test_foreign_accruals_are_not_counted_in_own_balance(primed):
     assert all(item["transaction_id"] != "tx-foreign" for item in history.json()["items"])
     assert theirs.status_code == 200, theirs.text
     assert float(theirs.json()["paid_amount"]) == 999.0
+
+
+# ── B29: одна строка на показ ────────────────────────────────────────────────
+async def _rows(primed, sql: str, **params):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(primed["pg_dsn"])
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql), params)
+            return result.all() if result.returns_rows else None
+    finally:
+        await engine.dispose()
+
+
+async def test_row_written_by_recommendation_api_is_reused(primed, monkeypatch):
+    """Апстрим (как recommendation_api) записал строку показа с версией модели
+    и вернул её id: mobile не пишет вторую, отклик меняет именно её."""
+    rid = uuid.uuid4()
+    expires = datetime.now(UTC) + timedelta(days=3)
+    await _rows(primed, """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, expires_at, model_version, channel)
+        VALUES (:rid, :uid, :cid, '5411', 0.83, :exp, '42', 'IN_APP')""",
+                rid=rid, uid=primed["user_id"], cid=primed["campaign_id"], exp=expires)
+    item = dict(primed["upstream_payload"]["recommendations"][0],
+                recommendation_id=str(rid), expires_at=expires.isoformat())
+    monkeypatch.setitem(primed["upstream_payload"], "recommendations", [item])
+    (before,), = await _rows(primed, "SELECT count(*) FROM recommendations")
+
+    resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    assert resp.status_code == 200, resp.text
+    (got,) = resp.json()["recommendations"]
+    assert got["recommendation_id"] == str(rid)
+    assert datetime.fromisoformat(got["expires_at"]) == expires     # срок оффера
+    assert await _rows(primed, "SELECT count(*) FROM recommendations") == [(before,)]
+
+    answer = await primed["client"].post(f"/v1/mobile/recommendations/{rid}/respond",
+                                         json={"action": "DECLINED", "channel": "PUSH"})
+    assert answer.status_code == 200, answer.text
+    assert await _rows(primed, "SELECT response_status::text, model_version, channel::text "
+                               "FROM recommendations WHERE recommendation_id = :rid",
+                       rid=rid) == [("DECLINED", "42", "IN_APP")]
+
+
+async def test_mobile_writes_the_row_only_when_upstream_did_not(primed):
+    """Апстрим без recommendation_id (старый rec_api / сбой записи там):
+    ровно одна строка — с версией модели и каналом показа."""
+    (before,), = await _rows(primed, "SELECT count(*) FROM recommendations")
+    resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    (got,) = resp.json()["recommendations"]
+    assert await _rows(primed, "SELECT count(*) FROM recommendations") == [(before + 1,)]
+    assert await _rows(primed, "SELECT model_version, channel::text FROM recommendations "
+                               "WHERE recommendation_id = :rid",
+                       rid=uuid.UUID(got["recommendation_id"])) == [("42", "IN_APP")]
+
+
+async def test_respond_sets_channel_only_on_rows_without_one(primed):
+    """Строки до этапа D (канал не записан при показе) получают канал отклика."""
+    rid = uuid.uuid4()
+    await _rows(primed, """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, expires_at)
+        VALUES (:rid, :uid, :cid, '5411', 0.5, now() + interval '1 day')""",
+                rid=rid, uid=primed["user_id"], cid=primed["campaign_id"])
+    answer = await primed["client"].post(f"/v1/mobile/recommendations/{rid}/respond",
+                                         json={"action": "DECLINED", "channel": "PUSH"})
+    assert answer.status_code == 200, answer.text
+    assert await _rows(primed, "SELECT channel::text FROM recommendations "
+                               "WHERE recommendation_id = :rid", rid=rid) == [("PUSH",)]
