@@ -407,7 +407,7 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - [x] **B28** побочные эффекты BRE только для итогового top-K, атомарно; кандидаты без кампании — до BRE (до BRE — с этапа C)
 - [x] **B30** cold-start без 404; breaker только на 5xx
 - [x] **B31** убрать `model_score`/`age_seconds` из обучения; тест паритета признаков
-- [ ] **B32** сегмент пользователя для R7
+- [x] **B32** сегмент пользователя для R7
 - [ ] **B44** retrain: CLI-задача вместо несуществующего HTTP-сервиса, fail-closed валидация, откат только после промоушена, исправить PSI по квантилям, синхронный DSN для CronJob
 - [ ] **B52** доставка уведомлений, потребитель `offer.accepted`, SNOOZE, EXPIRED, R1, `ml_limits.enabled`, A/B-назначения в serving
 - [ ] **B41 / B42** fingerprint → колонки из модели; holdout после rollback; фильтр FINISHED; `campaign_name` и `recommendation_id` в событии

@@ -102,6 +102,8 @@ class FakeEngine:
     inserted: list[dict] = field(default_factory=list)
     lookups: list[dict] = field(default_factory=list)
     lookup_error: Exception | None = None
+    # users.segment_id клиента (B32) — столбец user_segment_id каждой строки.
+    user_segment_id: int | None = None
 
     def connect(self):
         return _FakeConn(self)
@@ -128,7 +130,8 @@ class _FakeConn:
             self.engine.lookups.append(dict(params or {}))
             if self.engine.lookup_error is not None:
                 raise self.engine.lookup_error
-            return _Result([r for r in rows if r["mcc_code"] in params["mccs"]])
+            return _Result([{**r, "user_segment_id": self.engine.user_segment_id}
+                            for r in rows if r["mcc_code"] in params["mccs"]])
         if query.startswith("INSERT INTO recommendations"):
             self.engine.inserted.append(dict(params or {}))
         return _Result([])

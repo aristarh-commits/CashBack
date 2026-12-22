@@ -822,3 +822,26 @@ async def test_concurrent_serving_shows_each_offer_once(stack, client):
     r = stack["redis"]
     assert await r.get(f"rec_count:{uid}") == str(len(shown))
     assert 0 < await r.ttl(f"rec_count:{uid}") <= 24 * 3600
+
+
+async def test_ml_limits_apply_by_users_segment_from_postgres(stack, client):
+    """B32: сегмент для R7 — users.segment_id. Признаки ETL сегмента не
+    содержат (как в проде) — раньше R7 пропускал лимиты корзин всегда."""
+    from app.bre.rules import ml_rate_cap
+
+    no_segment = {k: v for k, v in FEATURES.items() if k != "segment_id"}
+    premium = await _seed_user(stack, segment_id=9)
+    mass = await _seed_user(stack, segment_id=5)
+    for uid in (premium, mass):
+        await stack["redis"].set(f"features:{uid}", json.dumps(no_segment))
+
+    r = stack["redis"]
+    await r.set("ml_limits:snapshot", json.dumps(
+        {"global_enabled": True, "buckets": {"premium": {"enabled": False}}}))
+    ml_rate_cap._reset_cache()
+    try:
+        assert await _offers(client, premium) == {}
+        assert sorted(await _offers(client, mass)) == sorted(CAMPAIGN_MCCS)
+    finally:
+        await r.delete("ml_limits:snapshot")
+        ml_rate_cap._reset_cache()

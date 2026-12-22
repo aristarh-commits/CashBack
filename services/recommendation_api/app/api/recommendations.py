@@ -116,6 +116,22 @@ def _warn_feature_gap(version: str, columns: list[str], features: dict) -> None:
                     n_missing=len(missing), missing=missing[:20])
 
 
+def _user_segment(campaign: dict, features: dict) -> int | None:
+    """Сегмент (дециль 1–10) клиента для R7 (B32).
+
+    Источник — ``users.segment_id`` (столбец user_segment_id запроса
+    кампаний): ETL не кладёт сегмент в features:*, и R7 раньше всегда
+    получал None → SKIP — лимиты по сегментам не применялись. ``segment_id``
+    из признаков — запасной путь, если он там всё же есть."""
+    for raw in (campaign.get("user_segment_id"), features.get("segment_id")):
+        if raw is not None:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def _build_feature_matrix(
     user_features: dict,
     mcc_codes: list[str],
@@ -230,7 +246,10 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
            e.budget_spent,
            e.daily_limit,
            e.spent_today,
-           e.end_date
+           e.end_date,
+           -- B32: сегмент клиента для R7 — из users (в feature store его нет).
+           (SELECT u.segment_id FROM users u
+             WHERE u.user_id = CAST(:user_id AS uuid)) AS user_segment_id
       FROM unnest(CAST(:mccs AS text[])) AS m(mcc_code)
      CROSS JOIN LATERAL (
            SELECT ec.*
@@ -386,8 +405,7 @@ async def _recommend(
             user_id=user_id,
             candidate_mcc=mcc,
             campaign_id=campaign["campaign_id"],
-            user_segment_id=int(features.get("segment_id"))
-                            if features.get("segment_id") is not None else None,
+            user_segment_id=_user_segment(campaign, features),
             transaction_amount=transaction_amount,
             channel=channel,
             campaign=campaign,
