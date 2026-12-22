@@ -619,7 +619,9 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - DAG `cashback_daily_etl` включается сразу после создания; часы активности OST — по `OST_TIMEZONE` (`Europe/Moscow`).
 - `/metrics`, `/docs`, `/openapi.json` и `/api/recommendations/` снаружи закрыты: Prometheus должен ходить внутри сети.
 
-**Как проверено.** CI в этой копии репозитория не запускался. Локально на настоящих Postgres 16, Redis, Kafka 3.7.1 и
-ClickHouse 24.3 прошли все unit-гейты, интеграционные наборы сервисов, миграции, десять модулей `tests/integration` с
-`CI=true` и 80 сценариев Playwright. Вместо контейнеров — локальные процессы, вместо Confluent Schema Registry —
-заглушка его HTTP API. Не запускались: compose-стек целиком (nightly, `tests/e2e`), инициализация Airflow, Helm с сабчартами.
+**Как проверено.** CI на GitHub зелёный (прогон 51123572391 на `1fd793b`): lint, mypy, unit с порогами покрытия,
+интеграционные наборы сервисов и миграций в контейнерах, `tests/integration`, Playwright, дрейф типов OpenAPI. До него все
+завершённые прогоны этой ветки, начиная с этапа D, были красными: `test_bre_rules.py` ждал запись Redis внутри `evaluate`
+и отстал от кода ещё в `c25f163` (25.10), с этапа E к нему добавился `test_recommendation_flow.py`; в двух прогонах падал
+`ruff check`. Не запускались: compose-стек целиком (nightly, `tests/e2e`), инициализация Airflow, сборка образов (только на
+ветке по умолчанию), Helm с сабчартами.
