@@ -328,7 +328,7 @@ CashBack/
 
 | Слой           | Где                              | Метрика                                             |
 |----------------|----------------------------------|-----------------------------------------------------|
-| **Unit**       | `services/*/tests/unit/`         | **>= 85 %** coverage gates на каждый сервис, 7/7 проходят |
+| **Unit**       | `services/*/tests/unit/`         | покрытие **>= 85 %** всего `app/` каждого сервиса, без исключений (tx_simulator — 55 %) |
 | **Integration**| `tests/integration/`             | **99 тестов** в 10 модулях (Kafka loader, FeatureStore, Campaigns CRUD, BRE, Notifications, Recommendation flow, Avro → listener → начисление, демо-сидер, секреты стека, Helm) |
 | **Integration (сервисы)** | `services/*/tests/integration/`, `db_migrations/tests/` | CI-джоб `service-integration`: mobile_api, ml_training, etl, recommendation_api, campaign_manager, transaction_listener (одноразовый оффер, retry/DLQ, сбой Postgres посреди пачки) и тесты миграции 009 (`db_migrations/tests/`) — каждое денежное правило в SQL |
 | **E2E (stack)**| `tests/e2e/`                     | 9-шаговый «Полный цикл персонализированного кэшбэка» + шаг 10 этапа C: покупка ниже минимума категории и вторая покупка по тому же офферу не оплачиваются |

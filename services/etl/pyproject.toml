@@ -54,15 +54,10 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 
 [tool.coverage.run]
+# Весь сервис, без исключений (B48): непокрытый модуль должен быть виден.
 source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "alembic/*",
-    "app/__init__.py",
-    "app/settings.py",
-    "app/feature_eng.py",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
 fail_under = 85
