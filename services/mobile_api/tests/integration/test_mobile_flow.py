@@ -1,6 +1,6 @@
 """Integration: mobile recommendations → respond ACCEPTED → Redis hot key.
 
-Spins up Postgres + Redis via testcontainers; mocks the upstream
+Postgres (at alembic head) and Redis — conftest.py; mocks the upstream
 Recommendation API with httpx.MockTransport so the test stays hermetic.
 The end-to-end assertion is:
 
@@ -47,106 +47,17 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def postgres_container():
-    pytest.importorskip("testcontainers")
-    from testcontainers.postgres import PostgresContainer
-
-    with PostgresContainer("postgres:16-alpine") as pg:
-        yield pg
-
-
-@pytest.fixture(scope="module")
-def redis_container():
-    pytest.importorskip("testcontainers")
-    from testcontainers.redis import RedisContainer
-
-    with RedisContainer("redis:7.2-alpine") as r:
-        yield r
-
-
-# ---------------------------------------------------------------------------
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def primed(postgres_container, redis_container):
+async def primed(pg_dsn, redis_url):
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    pg_dsn = postgres_container.get_connection_url().replace(
-        "postgresql+psycopg2", "postgresql+asyncpg"
-    )
-    redis_url = (
-        f"redis://{redis_container.get_container_host_ip()}"
-        f":{redis_container.get_exposed_port(6379)}/0"
-    )
-
+    pg_dsn = pg_dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
     user_id = uuid.uuid4()
     campaign_id = uuid.uuid4()
 
     engine = create_async_engine(pg_dsn)
     async with engine.begin() as conn:
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";"))
-        for stmt in [
-            """DO $$BEGIN
-                CREATE TYPE campaign_status AS ENUM
-                    ('DRAFT','ACTIVE','PAUSED','COMPLETED');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            """DO $$BEGIN
-                CREATE TYPE accrual_status AS ENUM ('PENDING','PAID');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            """DO $$BEGIN
-                CREATE TYPE recommendation_response_status AS ENUM
-                    ('PENDING','ACCEPTED','DECLINED','EXPIRED','SNOOZE');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            # миграция 003: канал отклика
-            """DO $$BEGIN
-                CREATE TYPE delivery_channel AS ENUM ('PUSH','SMS','EMAIL','IN_APP');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-        ]:
-            await conn.execute(text(stmt))
-
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id UUID PRIMARY KEY, external_id VARCHAR(64) UNIQUE,
-                segment_id INT
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS cashback_campaigns (
-                campaign_id UUID PRIMARY KEY,
-                name TEXT NOT NULL,
-                cashback_rate NUMERIC(5,2) NOT NULL,
-                budget_total NUMERIC(15,2) NOT NULL,
-                budget_spent NUMERIC(15,2) DEFAULT 0,
-                status campaign_status DEFAULT 'ACTIVE',
-                start_date TIMESTAMPTZ DEFAULT now(),
-                end_date   TIMESTAMPTZ DEFAULT now() + interval '30 days'
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS recommendations (
-                recommendation_id UUID PRIMARY KEY,
-                user_id UUID, campaign_id UUID,
-                mcc_code CHAR(4), model_score REAL,
-                generated_at TIMESTAMPTZ DEFAULT now(),
-                response_status recommendation_response_status DEFAULT 'PENDING',
-                expires_at TIMESTAMPTZ NOT NULL,
-                responded_at TIMESTAMPTZ,
-                channel delivery_channel,
-                model_version VARCHAR(64),
-                snoozed_until TIMESTAMPTZ
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS cashback_accruals (
-                accrual_id UUID PRIMARY KEY,
-                user_id UUID, campaign_id UUID,
-                transaction_id VARCHAR(128), mcc_code CHAR(4),
-                transaction_amount NUMERIC(15,2),
-                cashback_amount NUMERIC(15,2),
-                status accrual_status DEFAULT 'PENDING',
-                accrued_at TIMESTAMPTZ DEFAULT now()
-            )
-        """))
         await conn.execute(
             text("INSERT INTO users (user_id, external_id, segment_id) "
                  "VALUES (:uid, 'test', 5)"),
@@ -326,8 +237,22 @@ async def test_respond_accepted_creates_redis_hot_path_key(primed):
     await r.aclose()
 
 
+async def _expire_accepted(primed) -> None:
+    from sqlalchemy import text
+
+    async with primed["app"].state.db_engine.begin() as conn:
+        await conn.execute(text(
+            "UPDATE recommendations SET response_status = 'EXPIRED' "
+            "WHERE user_id = :u AND response_status = 'ACCEPTED'"),
+            {"u": primed["user_id"]})
+
+
 async def _fresh_rec_id(primed) -> str:
-    """Каждый GET сохраняет новую PENDING-рекомендацию."""
+    """Каждый GET сохраняет новую PENDING-рекомендацию.
+
+    Офферы прошлых тестов закрываются: пока один принят, второй в той же
+    категории не принимается (test_offer_lifecycle.py)."""
+    await _expire_accepted(primed)
     resp = await primed["client"].get(
         f"/v1/mobile/recommendations/{primed['user_id']}?top_k=5",
     )
@@ -749,6 +674,8 @@ async def test_foreign_accruals_are_not_counted_in_own_balance(primed):
 
     engine = create_async_engine(os.environ["POSTGRES_DSN"])
     async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO users (user_id, external_id) "
+                                "VALUES (:uid, 'foreign')"), {"uid": other})
         await conn.execute(text("""
             INSERT INTO cashback_accruals
               (accrual_id, user_id, campaign_id, transaction_id,

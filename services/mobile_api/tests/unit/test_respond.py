@@ -544,20 +544,27 @@ async def test_offer_without_expires_at_is_not_activated(env):
     _assert_no_side_effects(env)
 
 
+def _state(response_status: str, *, expired: bool, category_taken: bool = False):
+    return SimpleNamespace(response_status=response_status, expired=expired,
+                           category_taken=category_taken)
+
+
 @pytest.mark.parametrize(("current", "code", "detail"), [
+    (_state("PENDING", expired=False, category_taken=True), 409,
+     "another accepted offer in this category is still active"),
     (None, 404, "recommendation not found"),
-    (SimpleNamespace(response_status="PENDING", expired=True), 410, "recommendation expired"),
-    (SimpleNamespace(response_status="EXPIRED", expired=False), 410, "recommendation expired"),
+    (_state("PENDING", expired=True), 410, "recommendation expired"),
+    (_state("EXPIRED", expired=False), 410, "recommendation expired"),
     # UPDATE не прошёл, а оффер открыт (PENDING/SNOOZE) и не истёк — строку
     # изменили между UPDATE и SELECT: конфликт, повтор получит итоговый ответ.
-    (SimpleNamespace(response_status="PENDING", expired=False), 409,
+    (_state("PENDING", expired=False), 409,
      "recommendation changed concurrently, retry"),
-    (SimpleNamespace(response_status="SNOOZE", expired=True), 410, "recommendation expired"),
-    (SimpleNamespace(response_status="SNOOZE", expired=False), 409,
+    (_state("SNOOZE", expired=True), 410, "recommendation expired"),
+    (_state("SNOOZE", expired=False), 409,
      "recommendation changed concurrently, retry"),
-    (SimpleNamespace(response_status="ACCEPTED", expired=True), 409,
+    (_state("ACCEPTED", expired=True), 409,
      "recommendation already responded (status=ACCEPTED)"),
-    (SimpleNamespace(response_status="DECLINED", expired=False), 409,
+    (_state("DECLINED", expired=False), 409,
      "recommendation already responded (status=DECLINED)"),
 ])
 def test_rejection_maps_current_state_to_status_code(current, code, detail):

@@ -75,7 +75,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     sessionmaker = make_sessionmaker(db_engine)
 
     from redis.asyncio import Redis
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    redis = Redis.from_url(
+        settings.redis_url, decode_responses=True,
+        # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
+        # и без него первый запрос каждого из них — ошибка (а паузы повторов по
+        # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+    )
 
     # Планировщику ClickHouse не нужен: дневной лимит соблюдают
     # eligible_campaigns и транзакция начисления, а не пауза кампании (B22).

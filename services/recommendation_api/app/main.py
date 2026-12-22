@@ -85,7 +85,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # ---- Redis -------------------------------------------------------
     from redis.asyncio import Redis
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    redis = Redis.from_url(
+        settings.redis_url, decode_responses=True,
+        # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
+        # и без него первый запрос каждого из них — ошибка (а паузы повторов по
+        # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+    )
 
     # ---- ClickHouse (sync client; called via to_thread in feature_store) ---
     # Подключается при первом обращении и повторяет попытки (B40): раньше

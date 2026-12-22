@@ -239,10 +239,15 @@ async def _build_components(settings: Settings):
     )
 
     from redis.asyncio import Redis
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
     redis = Redis.from_url(
         settings.redis_url, decode_responses=True,
         socket_timeout=settings.redis_socket_timeout_s,
         socket_connect_timeout=settings.redis_socket_timeout_s,
+        # Соединения пула мертвы после рестарта Redis — один повтор без паузы.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
     )
 
     producer = AIOKafkaProducer(
@@ -283,6 +288,7 @@ async def _build_components(settings: Settings):
         key_fmt=settings.ost_key_fmt,
         default_active_hours=settings.ost_default_active_hours,
         max_defer_hours=settings.ost_max_defer_hours,
+        tz=settings.ost_timezone,
     )
 
     # The listener owns its DLQ producer (acks=all): once a dead letter is

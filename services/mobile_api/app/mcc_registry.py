@@ -16,8 +16,10 @@ class MccInfo:
     terms_summary: str
 
 
-# Hand-picked subset covering the common merchant categories used by the
-# TX simulator + RFM features. Unknown codes fall back to a generic entry.
+# Every code of the feature vector (TOP50_MCC), hence every code the model can
+# recommend and tx_simulator can generate. Others fall back to a generic entry.
+# ``icon`` is a file on the CDN: categories without a picture of their own use
+# "default".
 MCC_CATALOG: dict[str, MccInfo] = {
     "5411": MccInfo("Продукты",          "groceries",  "Кэшбэк начисляется на покупки в супермаркетах."),
     "5499": MccInfo("Бакалея",           "groceries",  "Покупки в продуктовых лавках и онлайн-магазинах."),
@@ -39,6 +41,36 @@ MCC_CATALOG: dict[str, MccInfo] = {
     "4900": MccInfo("ЖКХ",               "utilities",  "Оплата коммунальных услуг."),
     "7832": MccInfo("Кино",              "cinema",     "Билеты в кинотеатры."),
     "7011": MccInfo("Отели",             "hotel",      "Бронирование гостиниц."),
+    "7299": MccInfo("Бытовые услуги",    "default", "Прочие услуги для дома и быта."),
+    "7211": MccInfo("Прачечные",         "default", "Стирка и уход за одеждой."),
+    "7230": MccInfo("Салоны красоты",    "default", "Парикмахерские и салоны красоты."),
+    "7538": MccInfo("Автосервис",        "default", "Ремонт и обслуживание автомобилей."),
+    "7995": MccInfo("Азартные игры",     "default", "Только при наличии согласия на категорию."),
+    "8011": MccInfo("Врачи",             "default", "Приём врачей и медицинские услуги."),
+    "8021": MccInfo("Стоматология",      "default", "Услуги стоматологов."),
+    "8062": MccInfo("Больницы",          "default", "Услуги больниц и клиник."),
+    "8099": MccInfo("Медуслуги",         "default", "Анализы, диагностика и другие медуслуги."),
+    "8211": MccInfo("Образование",       "default", "Оплата обучения в школах и на курсах."),
+    "8398": MccInfo("Благотворительность","default", "Пожертвования благотворительным организациям."),
+    "8999": MccInfo("Профуслуги",        "default", "Услуги специалистов и консультантов."),
+    "5993": MccInfo("Табак",             "default", "Только при наличии согласия на категорию."),
+    "5995": MccInfo("Зоотовары",         "default", "Товары и корм для животных."),
+    "5970": MccInfo("Товары для творчества","default", "Материалы для творчества и рукоделия."),
+    "5945": MccInfo("Игрушки и хобби",   "default", "Игрушки, игры и товары для хобби."),
+    "5947": MccInfo("Подарки",           "default", "Подарки, открытки и сувениры."),
+    "5946": MccInfo("Фототовары",        "default", "Фототехника и аксессуары."),
+    "5641": MccInfo("Детская одежда",    "apparel", "Одежда для детей и малышей."),
+    "5611": MccInfo("Мужская одежда",    "apparel", "Магазины мужской одежды."),
+    "5621": MccInfo("Женская одежда",    "apparel", "Магазины женской одежды."),
+    "5691": MccInfo("Магазины одежды",   "apparel", "Мужская и женская одежда."),
+    "5712": MccInfo("Мебель",            "default", "Мебель и товары для интерьера."),
+    "5722": MccInfo("Бытовая техника",   "default", "Техника для дома и кухни."),
+    "5933": MccInfo("Ломбарды",          "default", "Покупки в ломбардах."),
+    "5200": MccInfo("Товары для дома",   "default", "Товары для дома и ремонта."),
+    "5599": MccInfo("Автотовары",        "default", "Автомобили, запчасти и аксессуары."),
+    "5331": MccInfo("Универсамы",        "department", "Магазины товаров широкого ассортимента."),
+    "5300": MccInfo("Оптовые клубы",     "department", "Покупки в магазинах мелкого опта."),
+    "4511": MccInfo("Авиабилеты",        "default", "Билеты на самолёт."),
 }
 
 DEFAULT_INFO = MccInfo(

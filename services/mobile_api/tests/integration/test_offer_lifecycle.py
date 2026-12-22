@@ -12,21 +12,15 @@ httpx.MockTransport, Redis — настоящий (активация приня
 * sweep переводит открытые офферы с истёкшим сроком в EXPIRED, не трогая
   остальные; отклик на них — 410.
 
-``MOBILE_IT_POSTGRES_DSN`` — сервер с правом CREATEDB (иначе testcontainers);
-миграциям нужны alembic и psycopg2 (db_migrations/env.py).
+Инфраструктура (БД на alembic head, Redis) — tests/integration/conftest.py.
 """
 from __future__ import annotations
 
 import asyncio
 import os
-import re
-import subprocess
-import sys
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
@@ -35,65 +29,6 @@ import pytest_asyncio
 from tests.conftest import bearer, make_token
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
-
-REPO = Path(__file__).resolve().parents[4]
-MIGRATIONS = REPO / "db_migrations"
-
-
-def _plain(dsn: str) -> str:
-    return re.sub(r"^postgres(?:ql)?\+\w+://", "postgresql://", dsn)
-
-
-# ---------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def pg_server():
-    dsn = os.getenv("MOBILE_IT_POSTGRES_DSN")
-    if dsn:
-        yield _plain(dsn)
-        return
-    pytest.importorskip("testcontainers")
-    from testcontainers.postgres import PostgresContainer
-
-    with PostgresContainer("postgres:16-alpine") as pg:
-        yield _plain(pg.get_connection_url())
-
-
-@pytest.fixture(scope="module")
-def pg_dsn(pg_server):
-    """Свежая БД на alembic head (plain DSN)."""
-    psycopg2 = pytest.importorskip("psycopg2")
-    pytest.importorskip("alembic")
-    name = f"mobile_it_{uuid.uuid4().hex[:12]}"
-    admin = psycopg2.connect(pg_server)
-    admin.autocommit = True
-    try:
-        with admin.cursor() as cur:
-            cur.execute(f'CREATE DATABASE "{name}"')
-        dsn = urlunsplit(urlsplit(pg_server)._replace(path=f"/{name}"))
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
-        proc = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=MIGRATIONS, env={**env, "POSTGRES_DSN": dsn},
-            capture_output=True, text=True, timeout=300,
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        yield dsn
-    finally:
-        with admin.cursor() as cur:
-            cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.close()
-
-
-@pytest.fixture(scope="module")
-def redis_url():
-    pytest.importorskip("testcontainers")
-    from testcontainers.redis import RedisContainer
-
-    with RedisContainer("redis:7.2-alpine") as r:
-        yield (f"redis://{r.get_container_host_ip()}"
-               f":{r.get_exposed_port(6379)}/0")
-
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def stack(pg_dsn, redis_url):
@@ -387,3 +322,69 @@ async def test_inbox_lists_only_open_own_offers_newest_first(stack):
 
     async with _client(stack, other) as ac:                    # чужие входящие — 403
         assert (await ac.get(f"/v1/mobile/notifications/{uid}")).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Один действующий принятый оффер на категорию клиента (P2, этап F)
+# ---------------------------------------------------------------------------
+_TAKEN = "another accepted offer in this category is still active"
+
+
+async def _pending(stack, uid, cid: str, mcc: str) -> str:
+    return await _offer(stack, uid, cid, mcc, status="PENDING", snoozed=None)
+
+
+async def test_second_accept_in_the_category_is_refused_while_the_first_is_active(stack):
+    uid = await _user(stack)
+    first = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    second = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    other_mcc = await _pending(stack, uid, await _campaign(stack, "5541"), "5541")
+    assert (await _respond(stack, uid, first, "ACCEPTED")).status_code == 200
+
+    refused = await _respond(stack, uid, second, "ACCEPTED")
+
+    assert (refused.status_code, refused.json()["detail"]) == (409, _TAKEN)
+    assert (await _row(stack, second)).status == "PENDING"
+    key = await stack["app"].state.redis.get(f"accepted_offers:{uid}:5411")
+    assert first in key                                   # ключ первого не заменён
+    # Отказаться от второго и принять оффер другой категории — можно.
+    assert (await _respond(stack, uid, second, "DECLINED")).status_code == 200
+    assert (await _respond(stack, uid, other_mcc, "ACCEPTED")).status_code == 200
+
+
+async def test_category_is_free_again_after_payout_or_when_the_campaign_stops(stack):
+    uid = await _user(stack)
+    cid, paused = await _campaign(stack, "5912"), await _campaign(stack, "5912")
+    first, second, third = [await _pending(stack, uid, c, "5912") for c in (cid, paused, cid)]
+    assert (await _respond(stack, uid, first, "ACCEPTED")).status_code == 200
+    await _sql(stack, """
+        INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
+            transaction_id, mcc_code, transaction_amount, cashback_amount)
+        VALUES (:u, :c, :r, :t, '5912', 1000, 70)
+    """, {"u": uid, "c": uuid.UUID(cid), "r": uuid.UUID(first), "t": f"tx-{uid}"})
+
+    assert (await _respond(stack, uid, second, "ACCEPTED")).status_code == 200
+    assert (await _respond(stack, uid, third, "ACCEPTED")).status_code == 409
+    await _sql(stack, "UPDATE cashback_campaigns SET status = 'PAUSED' WHERE campaign_id = :c",
+               {"c": uuid.UUID(paused)})
+    assert (await _respond(stack, uid, third, "ACCEPTED")).status_code == 200
+
+
+async def test_parallel_accepts_of_two_offers_in_one_category(stack):
+    uid = await _user(stack)
+    offers = [await _pending(stack, uid, await _campaign(stack, "5732"), "5732")
+              for _ in range(4)]
+
+    responses = await asyncio.gather(*[_respond(stack, uid, r, "ACCEPTED") for r in offers])
+
+    assert Counter(r.status_code for r in responses) == Counter({200: 1, 409: 3})
+
+
+async def test_first_request_after_a_redis_restart_succeeds(stack):
+    """Соединения пула мертвы, а Redis жив: клиент переподключается сам."""
+    redis = stack["app"].state.redis
+    await redis.ping()
+    killer = redis.client()
+    async with killer:
+        await killer.execute_command("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes")
+    assert await redis.ping()

@@ -897,3 +897,31 @@ async def test_r7_falls_back_to_postgres_limits_when_snapshot_is_missing(stack, 
                              explain=True) == {}
     finally:
         await global_enabled(True)
+
+
+async def test_category_with_an_active_accepted_offer_is_not_offered(stack, client):
+    """Второй оффер категории mobile_api не примет (409), пока первый действует."""
+    from sqlalchemy import text
+
+    segment, mcc = 32, "4121"
+    cid = await _seed_campaign(stack, {mcc: None}, segments=(segment,))
+    uid = await _seed_user(stack, segment_id=segment)
+    assert mcc in await _offers(client, uid, explain=True)
+
+    rid = str(uuid.uuid4())
+    async with stack["engine"].begin() as conn:
+        await conn.execute(text("""
+            INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                         model_score, response_status, responded_at, expires_at)
+            VALUES (:r, :u, :c, :m, 0.5, 'ACCEPTED', now(), now() + interval '2 days')
+        """), {"r": rid, "u": uid, "c": cid, "m": mcc})
+    assert mcc not in await _offers(client, uid, explain=True)
+    assert mcc not in await _offers(client, uid)
+
+    async with stack["engine"].begin() as conn:       # покупка оплачена — снова можно
+        await conn.execute(text("""
+            INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
+                transaction_id, mcc_code, transaction_amount, cashback_amount)
+            VALUES (:u, :c, :r, :t, :m, 1000, 50)
+        """), {"u": uid, "c": cid, "r": rid, "t": f"rec-it-{rid}", "m": mcc})
+    assert mcc in await _offers(client, uid)

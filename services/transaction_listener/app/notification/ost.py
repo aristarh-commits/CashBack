@@ -17,6 +17,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
+from zoneinfo import ZoneInfo
 
 import structlog
 
@@ -52,7 +53,11 @@ class OSTUpdater:
 
 
 class DeliveryScheduler:
-    """Decides when to deliver a notification given the user's OST."""
+    """Decides when to deliver a notification given the user's OST.
+
+    Hours — of the histogram and the default window — are local to ``tz``;
+    a UTC hour would shift the 8–22 window to 11–01 for Moscow.
+    """
 
     def __init__(
         self,
@@ -61,11 +66,16 @@ class DeliveryScheduler:
         key_fmt: str = "ost:{user_id}",
         default_active_hours: Iterable[int] = tuple(range(8, 22)),
         max_defer_hours: int = 18,
+        tz: str = "UTC",
     ) -> None:
         self._redis = redis_client
         self._key_fmt = key_fmt
         self._default_hours = set(int(h) for h in default_active_hours)
         self._max_defer = max(1, int(max_defer_hours))
+        self._tz = ZoneInfo(tz)
+
+    def _local(self, now: Optional[datetime]) -> datetime:
+        return (now or datetime.now(UTC)).astimezone(self._tz)
 
     async def _load_active_hours(self, user_id: str) -> set[int]:
         try:
@@ -94,7 +104,7 @@ class DeliveryScheduler:
         *,
         now: Optional[datetime] = None,
     ) -> datetime:
-        now = now or datetime.now(UTC)
+        now = self._local(now)
         active = await self._load_active_hours(user_id)
         if not active or now.hour in active:
             return now
@@ -114,6 +124,6 @@ class DeliveryScheduler:
         *,
         now: Optional[datetime] = None,
     ) -> bool:
-        now = now or datetime.now(UTC)
+        now = self._local(now)
         active = await self._load_active_hours(user_id)
         return not active or now.hour in active

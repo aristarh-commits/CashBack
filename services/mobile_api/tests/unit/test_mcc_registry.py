@@ -33,3 +33,16 @@ def test_icon_url_uses_cdn_base():
 
 def test_icon_url_unknown_mcc_uses_default_slug():
     assert icon_url("https://cdn", "9999").endswith("/default.png")
+
+
+def test_catalog_covers_every_code_the_model_can_recommend():
+    """Словарь модели — столбцы freq_<mcc> user_rfm_features; код вне каталога
+    клиент видел бы как безликие «Покупки»."""
+    import re
+    from pathlib import Path
+
+    ddl = (Path(__file__).resolve().parents[4]
+           / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql")
+    codes = set(re.findall(r"\bfreq_(\d{4})\b", ddl.read_text(encoding="utf-8")))
+    assert len(codes) == 50
+    assert codes - set(MCC_CATALOG) == set()

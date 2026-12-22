@@ -262,8 +262,22 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
             -- B42: лучшая кампания среди подходящих по сумме (p_amount) и
             -- каналу — иначе лучшую по ставке отсекали R2/R5, хотя
             -- подходящая кампания с меньшей ставкой была.
-            WHERE CAST(:channel AS text) IS NULL
-               OR CAST(:channel AS text) = ANY(ec.allowed_channels)
+            WHERE (CAST(:channel AS text) IS NULL
+                   OR CAST(:channel AS text) = ANY(ec.allowed_channels))
+              -- В категории уже есть действующий принятый оффер: второй
+              -- mobile_api не примет (409, _OTHER_ACCEPTED_SQL) — не предлагаем.
+              AND NOT EXISTS (
+                  SELECT 1
+                    FROM recommendations o
+                    JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
+                   WHERE o.user_id = CAST(:user_id AS uuid)
+                     AND o.mcc_code = m.mcc_code
+                     AND o.response_status = 'ACCEPTED'
+                     AND o.expires_at > now()
+                     AND c.status = 'ACTIVE'
+                     AND c.end_date > now()
+                     AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                      WHERE a.recommendation_id = o.recommendation_id))
             ORDER BY ec.cashback_rate DESC, ec.start_date DESC, ec.campaign_id
             LIMIT 1
      ) AS e

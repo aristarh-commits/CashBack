@@ -65,6 +65,8 @@ class Settings(BaseSettings):
         default_factory=lambda: list(range(8, 22))   # 08:00 — 22:00 local
     )
     ost_max_defer_hours: int = 18
+    # Clients have no time zone of their own; the bank's one is assumed.
+    ost_timezone: str = "Europe/Moscow"
 
 
 @lru_cache(maxsize=1)

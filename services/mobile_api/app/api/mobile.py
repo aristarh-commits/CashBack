@@ -382,9 +382,40 @@ async def get_mobile_recommendations(
 # несуществующей, — существование чужого оффера не раскрывается.
 _RESPONDABLE_STATUSES = ("PENDING", "SNOOZE")
 
-_RESPOND_TRANSITION_SQL = text(
+# Ключ оффера в Redis один на клиента и категорию: второй принятый оффер
+# молча заменял бы первый, и покупка по первому не оплачивалась. Поэтому второй
+# не принимается (409), пока первый действует: не истёк, не оплачен, его кампания
+# активна. Тот же фильтр в выдаче — recommendation_api, _ELIGIBLE_CAMPAIGNS_SQL.
+_OTHER_ACCEPTED_SQL = """
+    EXISTS (SELECT 1
+              FROM recommendations o
+              JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
+             WHERE o.user_id = r.user_id
+               AND o.mcc_code = r.mcc_code
+               AND o.recommendation_id <> r.recommendation_id
+               AND o.response_status = 'ACCEPTED'
+               AND o.expires_at > now()
+               AND c.status = 'ACTIVE'
+               AND c.end_date > now()
+               AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                WHERE a.recommendation_id = o.recommendation_id))
+"""
+
+# Приёмы в одной категории клиента — по очереди: иначе два параллельных не
+# увидели бы друг друга. Блокировка держится до конца транзакции.
+_LOCK_CATEGORY_SQL = text(
     """
-    UPDATE recommendations
+    SELECT pg_advisory_xact_lock(
+               hashtextextended('accept:' || user_id::text || ':' || mcc_code, 0))
+      FROM recommendations
+     WHERE recommendation_id = :rid
+       AND user_id = :uid
+    """
+)
+
+_RESPOND_TRANSITION_SQL = text(
+    f"""
+    UPDATE recommendations r
        SET response_status = :status,
            responded_at    = now(),
            snoozed_until   = CASE WHEN CAST(:snooze AS boolean)
@@ -398,6 +429,7 @@ _RESPOND_TRANSITION_SQL = text(
        AND user_id = :uid
        AND response_status IN ('PENDING', 'SNOOZE')
        AND expires_at > now()
+       AND (NOT CAST(:accept AS boolean) OR NOT {_OTHER_ACCEPTED_SQL})
     RETURNING user_id::text     AS user_id,
               campaign_id::text AS campaign_id,
               mcc_code,
@@ -410,10 +442,11 @@ _RESPOND_TRANSITION_SQL = text(
 # Почему переход не состоялся — для выбора кода ответа. Выполняется в той же
 # транзакции, что и UPDATE, поэтому now() здесь тот же самый.
 _RESPOND_STATE_SQL = text(
-    """
+    f"""
     SELECT response_status::text                       AS response_status,
-           (expires_at IS NULL OR expires_at <= now()) AS expired
-      FROM recommendations
+           (expires_at IS NULL OR expires_at <= now()) AS expired,
+           (CAST(:accept AS boolean) AND {_OTHER_ACCEPTED_SQL}) AS category_taken
+      FROM recommendations r
      WHERE recommendation_id = :rid
        AND user_id = :uid
     """
@@ -429,6 +462,10 @@ def _respond_rejection(current: Any) -> HTTPException:
     if current.response_status == "EXPIRED" or (open_offer and current.expired):
         return HTTPException(status_code=status.HTTP_410_GONE,
                              detail="recommendation expired")
+    if open_offer and current.category_taken:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="another accepted offer in this category is still active")
     if open_offer:
         # UPDATE не прошёл, а оффер открыт и не истёк — строку изменили
         # между UPDATE и этим SELECT; повтор запроса получит итоговый ответ.
@@ -554,8 +591,13 @@ async def respond_to_recommendation(
 
     try:
         async with state.db_engine.begin() as conn:
+            accept = payload.action is RespondAction.ACCEPTED
+            if accept:
+                await conn.execute(_LOCK_CATEGORY_SQL, {
+                    "rid": recommendation_id, "uid": customer.user_id})
             row = (await conn.execute(_RESPOND_TRANSITION_SQL, {
                 "status": payload.action.value,
+                "accept": accept,
                 "snooze": payload.action is RespondAction.SNOOZE,
                 "snooze_days": settings.snooze_days,
                 "channel": payload.channel,
@@ -563,10 +605,10 @@ async def respond_to_recommendation(
                 "uid": customer.user_id,
             })).first()
             if row is None:
-                current = (await conn.execute(
-                    _RESPOND_STATE_SQL,
-                    {"rid": recommendation_id, "uid": customer.user_id},
-                )).first()
+                current = (await conn.execute(_RESPOND_STATE_SQL, {
+                    "rid": recommendation_id, "uid": customer.user_id,
+                    "accept": accept,
+                })).first()
                 raise _respond_rejection(current)
 
             if payload.action is RespondAction.ACCEPTED:

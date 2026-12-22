@@ -328,3 +328,14 @@ async def test_delivery_scheduler_uses_user_specific_histogram():
     now = datetime(2026, 4, 29, 12, 0, tzinfo=UTC)
     next_dt = await sched.next_send_time("u-night", now=now)
     assert next_dt.hour in (22, 23)
+
+
+@pytest.mark.parametrize("utc_hour, deliver", [(4, False), (5, True), (18, True), (19, False)])
+async def test_ost_hours_are_local_to_the_clients(utc_hour, deliver):
+    """Окно 8–22 — по Москве (UTC+3), а не по UTC."""
+    sched = DeliveryScheduler(redis_client=FakeRedis(), tz="Europe/Moscow")
+    now = datetime(2026, 5, 4, utc_hour, 30, tzinfo=UTC)
+
+    assert await sched.should_deliver_now("u", now=now) is deliver
+    send_at = await sched.next_send_time("u", now=now)
+    assert send_at == now if deliver else send_at.hour == 8
