@@ -38,8 +38,10 @@ class FakeRedis:
         self.calls.append(("get", key))
         return self.data.get(key)
 
-    async def setex(self, key: str, ttl: int, value: str):
-        self.calls.append(("setex", key))
+    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False):
+        self.calls.append(("set", key))
+        if nx and key in self.data:
+            return None
         self.data[key] = value
         return True
 
@@ -185,15 +187,20 @@ async def test_r2_skip_when_amount_missing():
 # ===========================================================================
 # R3 — anti-fatigue
 # ===========================================================================
-async def test_r3_pass_when_no_recent_offer():
+async def test_r3_marks_the_offer_on_claim_not_on_evaluate():
     from app.bre.models import RuleOutcome
-    from app.bre.rules.anti_fatigue import evaluate
+    from app.bre.rules.anti_fatigue import claim, evaluate
 
     redis = FakeRedis()
-    res = await evaluate(_ctx(redis=redis))
+    ctx = _ctx(redis=redis)
+    res = await evaluate(ctx)
     assert res.outcome is RuleOutcome.PASS
-    # PASS branch sets the key.
-    assert any(c[0] == "setex" for c in redis.calls)
+    # Evaluation is read-only: only offers that made the final top-K are
+    # marked as shown (B28) — and only one concurrent request wins.
+    assert [c[0] for c in redis.calls] == ["get"]
+    assert await claim(ctx, res) is True
+    assert await claim(ctx, res) is False
+    assert (await evaluate(ctx)).outcome is RuleOutcome.REJECT
 
 
 async def test_r3_reject_when_recent_offer_present():

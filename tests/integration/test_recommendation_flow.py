@@ -166,15 +166,15 @@ async def test_each_route_accepts_only_its_issuer(app_client):
     assert explain.status_code == 403, explain.text
 
 
-async def test_recommendations_404_when_features_missing(app_client):
-    user = str(uuid.uuid4())
-    for path, issuer in (
-        (f"/recommendations/{user}?top_k=3", ISSUER_MOBILE_API),
-        (f"/recommendations/{user}/explain", ISSUER_CAMPAIGN_MANAGER),
-    ):
-        resp = await app_client.get(path, headers=_service(issuer))
-        assert resp.status_code == 404, (path, resp.text)
-        assert "feature store" in resp.json()["detail"]
+async def test_explain_404_when_features_missing(app_client):
+    """Explain has nothing to explain without features. Serving no longer
+    answers 404 there (B30, cold start): that path needs the real stack and is
+    covered by services/recommendation_api/tests."""
+    resp = await app_client.get(
+        f"/recommendations/{uuid.uuid4()}/explain", headers=_service(ISSUER_CAMPAIGN_MANAGER)
+    )
+    assert resp.status_code == 404, resp.text
+    assert "feature store" in resp.json()["detail"]
 
 
 async def test_metrics_endpoint_exposes_prometheus_format(app_client):
