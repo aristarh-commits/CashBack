@@ -134,3 +134,187 @@ async def test_cohort_retention_counts_active_users_per_month(stack):
                                params={"cohort_month": "2025-03", "periods": 2})
     assert r.status_code == 200, r.text
     assert [c["period"] for c in r.json()] == [0]
+
+
+async def _accrue(engine, uid, cid, rid=None, *, status="PENDING", at=None) -> None:
+    """Начисление; ``rid`` — оплаченное предложение (None — без оффера, до этапа C)."""
+    await _sql(engine, """
+        INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
+                                       transaction_id, mcc_code, transaction_amount,
+                                       cashback_amount, status, accrued_at)
+        VALUES (:uid, :cid, :rid, :tx, '5411', 1000, 50,
+                CAST(:st AS accrual_status), COALESCE(:at, now()))""",
+               uid=uid, cid=cid, rid=rid, tx=f"tx-{uuid.uuid4().hex}", st=status, at=at)
+
+
+async def _funnel(stack, **params) -> dict[str, tuple[int, float, bool]]:
+    r = await stack.client.get("/analytics/funnel", params={"period": 30, **params})
+    assert r.status_code == 200, r.text
+    return {s["name"]: (s["count"], s["drop_off_pct"], s["pending"])
+            for s in r.json()["steps"]}
+
+
+# ── B33: воронка — клиенты на каждом шаге, шаги вложены ──────────────────────
+async def test_funnel_counts_distinct_clients_and_steps_are_nested(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5,))
+    a, b, c, d, f = [await _user(e, segment=5) for _ in range(5)]
+    await _user(e, segment=9)                     # вне аудитории кампании
+    # a: три предложения — принял (начисление), отклонил, истекло.
+    rid = await _rec(e, a, cid, status="ACCEPTED")
+    await _accrue(e, a, cid, rid)
+    await _rec(e, a, cid, status="DECLINED")
+    await _rec(e, a, cid, status="EXPIRED")
+    # b: два истёкших — получил, но не открывал; начисление без оффера — не шаг.
+    await _rec(e, b, cid, status="EXPIRED")
+    await _rec(e, b, cid, status="EXPIRED")
+    await _accrue(e, b, cid)
+    # c: принял, начисление выплачено; d: отложил; f: ещё не ответил.
+    rid = await _rec(e, c, cid, status="ACCEPTED")
+    await _accrue(e, c, cid, rid, status="PAID")
+    await _rec(e, d, cid, status="SNOOZE")
+    await _rec(e, f, cid, status="PENDING")
+    # Вне периода — не считается.
+    await _rec(e, d, cid, status="ACCEPTED", generated_at=_now() - timedelta(days=40))
+
+    steps = await _funnel(stack, campaign_id=str(cid))
+    assert {k: v[0] for k, v in steps.items()} == {
+        "target_audience": 5, "received": 5, "opened": 3, "accepted": 2,
+        "transacted": 2, "cashback_paid": 1}
+    assert [v[1] for v in steps.values()] == [0.0, 0.0, 40.0, 33.33, 0.0, 50.0]
+    assert not any(v[2] for v in steps.values())
+
+    # Сегмент-фильтр вне аудитории — пусто на всех шагах.
+    assert {v[0] for v in (await _funnel(stack, campaign_id=str(cid),
+                                         segment_id="premium")).values()} == {0}
+
+
+async def test_funnel_paid_stage_is_pending_while_nothing_settled(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5,))
+    uid = await _user(e, segment=5)
+    rid = await _rec(e, uid, cid, status="ACCEPTED")
+    await _accrue(e, uid, cid, rid)               # PENDING: ещё не выплачено
+    steps = await _funnel(stack, campaign_id=str(cid))
+    assert steps["transacted"] == (1, 0.0, False)
+    assert steps["cashback_paid"] == (0, 100.0, True)
+
+
+async def test_funnel_campaign_without_target_segments_targets_everyone(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=())
+    for seg in (1, 5, 9):
+        await _user(e, segment=seg)
+    steps = await _funnel(stack, campaign_id=str(cid))
+    assert steps["target_audience"][0] == 3
+    steps = await _funnel(stack, campaign_id=str(cid), segment_id="premium")
+    assert steps["target_audience"][0] == 1
+    steps = await _funnel(stack, campaign_id=str(uuid.uuid4()))
+    assert steps["target_audience"][0] == 0
+
+
+# ── B33: каналы — EXPIRED не «открыто» ───────────────────────────────────────
+async def test_channels_expired_is_not_opened(stack):
+    e = stack.engine
+    cid = await _campaign(e)
+    uid = await _user(e)
+    for status in ("ACCEPTED", "DECLINED", "SNOOZE", "EXPIRED", "EXPIRED", "PENDING"):
+        await _rec(e, uid, cid, status=status, channel="PUSH")
+    r = await stack.client.get("/analytics/channels", params={"period": 30})
+    assert r.status_code == 200, r.text
+    assert [(c["channel"], c["sent"], c["opened"], c["converted"], c["pending"])
+            for c in r.json()] == [("PUSH", 6, 3, 1, False)]
+
+
+# ── B33: KPI ─────────────────────────────────────────────────────────────────
+async def _kpis(stack, **params) -> dict:
+    r = await stack.client.get("/analytics/kpis", params={"period": 30, **params})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_kpis_has_data_with_responses_but_no_spend(stack):
+    e = stack.engine
+    cid = await _campaign(e, segs=(5,))
+    uid = await _user(e, segment=5)
+    await _rec(e, uid, cid, status="ACCEPTED")
+    await _rec(e, uid, cid, status="DECLINED")
+    k = await _kpis(stack)
+    assert (k["campaigns_count"], k["reach"], k["avg_ctr"], float(k["spent"])) == (
+        1, 1, 0.5, 0.0)
+    assert k["has_data"] is True
+
+
+async def test_kpis_without_active_campaigns_do_not_count_history(stack):
+    e = stack.engine
+    done = await _campaign(e, status="COMPLETED", segs=(5,), spent="50")
+    uid = await _user(e, segment=5)
+    rid = await _rec(e, uid, done, status="ACCEPTED")
+    await _accrue(e, uid, done, rid)
+    k = await _kpis(stack)
+    assert (k["campaigns_count"], k["reach"], k["avg_ctr"], float(k["spent"]),
+            k["has_data"]) == (0, 0, 0.0, 0.0, False)
+    # Конкретная кампания — по-прежнему по ней самой.
+    k = await _kpis(stack, campaign_id=str(done))
+    assert (k["campaigns_count"], k["avg_ctr"], float(k["spent"])) == (1, 1.0, 50.0)
+
+
+async def test_kpis_reach_of_untargeted_campaign_is_everyone(stack):
+    e = stack.engine
+    await _campaign(e, segs=(9,))
+    await _campaign(e, segs=())                   # всем клиентам
+    for seg in (1, 5, 9):
+        await _user(e, segment=seg)
+    assert (await _kpis(stack))["reach"] == 3
+    assert (await _kpis(stack, segment_id="mass"))["reach"] == 1
+
+
+# ── B33: когорты дальше 12 месяцев ───────────────────────────────────────────
+async def test_cohort_retention_past_twelve_months(stack):
+    e = stack.engine
+    cid = await _campaign(e)
+    uid = await _user(e)
+    cohort = datetime(2024, 1, 1, tzinfo=UTC)
+    await _sql(e, "UPDATE users SET created_at = :at WHERE user_id = :uid",
+               at=cohort + timedelta(days=2), uid=uid)
+    for months in (0, 12, 13):
+        await _sql(e, """
+            INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, mcc_code,
+                                           transaction_amount, cashback_amount, accrued_at)
+            VALUES (:uid, :cid, :tx, '5411', 1000, 50,
+                    CAST(:base AS timestamptz) + make_interval(months => :m, days => 5))""",
+                   uid=uid, cid=cid, tx=f"tx-{uuid.uuid4().hex}", base=cohort, m=months)
+    r = await stack.client.get("/analytics/cohort-retention",
+                               params={"cohort_month": "2024-01", "periods": 14})
+    assert r.status_code == 200, r.text
+    # Раньше месяцы 12 и 13 сворачивались в 0 и 1.
+    assert [(c["period"], c["active_users"]) for c in r.json()] == [(0, 1), (12, 1), (13, 1)]
+
+
+# ── B33: top-campaigns — conversion_rate ≠ ctr ───────────────────────────────
+async def test_top_campaigns_conversion_rate_is_paid_share_of_accepted(stack):
+    e = stack.engine
+    x = await _campaign(e)
+    y = await _campaign(e)
+    uid = await _user(e)
+    # x: 4 показа, 2 принято, оплачено одно; начисление без оффера не в счёт.
+    rid = await _rec(e, uid, x, status="ACCEPTED")
+    await _accrue(e, uid, x, rid)
+    await _rec(e, uid, x, status="ACCEPTED")
+    await _rec(e, uid, x, status="DECLINED")
+    await _rec(e, uid, x, status="EXPIRED")
+    await _accrue(e, uid, x)
+    # y: 4 показа, 1 принято и оплачено.
+    rid = await _rec(e, uid, y, status="ACCEPTED")
+    await _accrue(e, uid, y, rid)
+    for _ in range(3):
+        await _rec(e, uid, y, status="DECLINED")
+
+    async def top(metric):
+        r = await stack.client.get("/analytics/top-campaigns",
+                                   params={"metric": metric, "limit": 5})
+        assert r.status_code == 200, r.text
+        return {i["campaign_id"]: i["metric"] for i in r.json()}
+
+    assert await top("ctr") == {str(x): 0.5, str(y): 0.25}
+    assert await top("conversion_rate") == {str(x): 0.5, str(y): 1.0}
