@@ -563,6 +563,7 @@ jobs:
           - { name: ml-training,           context: services/ml_training }
           - { name: tx-simulator,          context: services/tx_simulator }
           - { name: frontend,              context: frontend }
+          - { name: db-migrations,         context: ., file: db_migrations/Dockerfile }
 
     steps:
       - uses: actions/checkout@v4
@@ -585,6 +586,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.component.context }}
+          file: ${{ matrix.component.file || format('{0}/Dockerfile', matrix.component.context) }}
           push: true
           provenance: false
           cache-from: type=gha,scope=${{ matrix.component.name }}
@@ -621,11 +623,13 @@ jobs:
           Commit:   ${{ github.sha }}
           Registry: ${{ env.REGISTRY }}/${{ steps.repo.outputs.slug }}
           Services: recommendation-api, campaign-manager, transaction-listener,
-                    mobile-api, etl, ml-training, tx-simulator, frontend
+                    mobile-api, etl, ml-training, tx-simulator, frontend,
+                    db-migrations
 
           Would run:
             helm upgrade --install cashback ./helm/cashback \\
-              --namespace cashback --create-namespace \\
+              --namespace cashback --create-namespace -f prod-values.yaml \\
+              --set image.repository=${{ steps.repo.outputs.slug }} \\
               --set image.tag=${{ github.sha }} \\
               --atomic --wait --timeout 10m
 

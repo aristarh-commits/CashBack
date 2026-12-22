@@ -1421,7 +1421,9 @@ def main() -> int:
         warmed = warm_redis_features(*ch, rdb)
         return warmed, f"{warmed} ключей features:* (TTL 1ч)"
 
-    steps.run("5/7", f"прогрев Redis ({args.redis_url})", do_redis, needs=("4/7",))
+    steps.run(
+        "5/7", f"прогрев Redis ({args.redis_url.rpartition('@')[2]})", do_redis, needs=("4/7",)
+    )
 
     # ----- Recommendations + Accruals -----
     def do_recommendations():
