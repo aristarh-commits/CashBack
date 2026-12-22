@@ -99,6 +99,8 @@ CAMPAIGNS = [
         # удалить нельзя (409), в архив тоже (DRAFT).
         "campaign_id": str(uuid.uuid4()),
         "name": "Кафе черновик с историей (live)",
+        # B51: часть децилей «массового» сегмента, своя шкала ставок и
+        # каналы — правка черновика не должна их менять.
         "target_segment_ids": [5, 6],
         "cashback_rate": "4.00",
         "min_transaction_amount": "300.00",
@@ -108,8 +110,9 @@ CAMPAIGNS = [
         "start_date": iso(NOW + timedelta(days=3)),
         "end_date": iso(NOW + timedelta(days=33)),
         "allowed_channels": ["POS"],
-        "require_existing_behavior": False,
-        "rate_tiers": None,
+        "require_existing_behavior": True,
+        "rate_tiers": [{"min_amount": "0", "max_amount": "1000", "rate": "4.00"},
+                       {"min_amount": "1000", "rate": "6.00"}],
         "mcc_codes": ["5814"],
     },
     {

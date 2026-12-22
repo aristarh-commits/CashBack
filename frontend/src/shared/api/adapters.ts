@@ -12,6 +12,7 @@ import type {
   CampaignStats,
   FunnelResponse,
   MccCategoryRef,
+  RateTier,
   RecommendationResponse,
   SegmentMatrixCell,
   SegmentRef,
@@ -44,9 +45,17 @@ export function bucketsFromSegmentIds(ids: number[]): string[] {
   return SEGMENTS.map(s => s.id).filter(id => seen.has(id));
 }
 
-export function segmentIdsFromBuckets(buckets: string[]): number[] {
+export function segmentIdsFromBuckets(buckets: string[], original?: number[] | null): number[] {
+  // B51: у сегмента, выбранного и до правки, остаются ИСХОДНЫЕ децили —
+  // кампания на дециль 9 не расширяется до «премиума» 9–10 при сохранении
+  // черновика; новый сегмент в форме — все его децили.
+  const before = new Set(original ?? []);
+  const kept = new Set(bucketsFromSegmentIds(original ?? []));
   const out: number[] = [];
-  for (const b of buckets || []) out.push(...(SEGMENT_BUCKETS[b] ?? []));
+  for (const b of buckets || []) {
+    const ids = SEGMENT_BUCKETS[b] ?? [];
+    out.push(...(kept.has(b) ? ids.filter(id => before.has(id)) : ids));
+  }
   return [...new Set(out)].sort((a, b) => a - b);
 }
 
@@ -119,6 +128,10 @@ export interface UiCampaign {
   live?: boolean;
   /** Сырые децили — нужны для round-trip при редактировании черновика. */
   targetSegmentIds?: number[];
+  // B51: поля, которых нет в мастере, — сохраняются при правке черновика.
+  allowedChannels?: string[] | null;
+  requireExistingBehavior?: boolean;
+  rateTiers?: RateTier[] | null;
   // Поля визарда (фаза 22).
   autoPause?: boolean;
   rfmMin?: number;
@@ -156,6 +169,9 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     createdBy: 0,
     live: true,
     targetSegmentIds: c.target_segment_ids,
+    allowedChannels: c.allowed_channels ?? null,
+    requireExistingBehavior: c.require_existing_behavior ?? false,
+    rateTiers: c.rate_tiers ?? null,
     // Поля визарда (фаза 22) — для round-trip при редактировании черновика.
     autoPause: c.auto_pause ?? true,
     rfmMin: c.rfm_min ?? undefined,
@@ -192,15 +208,17 @@ export function campaignToPayload(form: any): CampaignCreatePayload {
   }
   return {
     name: form.name,
-    target_segment_ids: segmentIdsFromBuckets(form.segments || []),
+    target_segment_ids: segmentIdsFromBuckets(form.segments || [], form.targetSegmentIds),
     cashback_rate: String(form.cashbackRate),
     min_transaction_amount: minTx != null ? String(minTx) : null,
     budget_total: String(form.budget),
     start_date: `${form.startDate}T00:00:00Z`,
     end_date: `${form.endDate}T23:59:59Z`,
-    allowed_channels: ['ONLINE', 'POS', 'MOBILE'],
-    require_existing_behavior: false,
-    rate_tiers: null,
+    // B51: мастер этих полей не показывает — у новой кампании значения по
+    // умолчанию, у редактируемой — как были (раньше правка их затирала).
+    allowed_channels: form.allowedChannels ?? ['ONLINE', 'POS', 'MOBILE'],
+    require_existing_behavior: form.requireExistingBehavior ?? false,
+    rate_tiers: form.rateTiers ?? null,
     mcc_codes: form.categories || [],
     // Поля визарда (фаза 22).
     daily_limit: form.dailyLimit != null ? String(form.dailyLimit) : null,
@@ -428,6 +446,10 @@ export interface UiExplanation {
   modelVersion?: string | null;
 }
 
+const clampProb = (p: number) => Math.max(0.01, Math.min(0.99, p));
+const logit = (p: number) => Math.log(p / (1 - p));
+const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
+
 export function explanationFromApi(resp: RecommendationResponse): UiExplanation | null {
   const items = resp.recommendations || [];
   if (items.length === 0) return null;
@@ -437,25 +459,43 @@ export function explanationFromApi(resp: RecommendationResponse): UiExplanation 
   // Фаза 25: интерпретации признаков с сервера (magnitude+direction), иначе
   // общий текст по знаку вклада.
   const interp = resp.feature_interpretations || {};
-  const shap = Object.entries(top.top_factors || {})
-    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a))
-    .map(([feature, impact]) => ({
-      feature: humanizeFeature(feature),
-      // Фаза 18: API отдаёт сырые значения топ-факторов — форматируем
-      // по типу признака (суммы — ₽, доли — %, счётчики — штуки).
-      value: formatFeatureValue(feature, values[feature]),
-      shap: Math.round(impact * 1000) / 1000,
-      desc: interp[feature]
-        ?? (impact >= 0 ? 'повышает вероятность принятия' : 'снижает вероятность принятия'),
-    }));
+  // B51: SHAP TreeExplainer у LightGBM — в log-odds, а force plot и
+  // waterfall рисуют п.п. вероятности от базы к предсказанию. Переводим:
+  // вклад_i = shap_i · Δp / Δlogit (Δ — от базы к предсказанию), сумма всех
+  // признаков ровно = prediction − base; хвост вне топ-5 — «Остальные
+  // признаки», чтобы полоса сходилась к предсказанию.
+  const prediction = clampProb(top.score);
+  const factors = Object.entries(top.top_factors || {})
+    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a));
+  const logOddsSum = factors.reduce((acc, [, impact]) => acc + impact, 0);
+  const baseValue = resp.base_value != null
+    ? clampProb(resp.base_value)
+    : clampProb(sigmoid(logit(prediction) - logOddsSum));   // старый контракт
+  const dLogit = logit(prediction) - logit(baseValue);
+  const perLogit = Math.abs(dLogit) > 1e-6
+    ? (prediction - baseValue) / dLogit
+    : baseValue * (1 - baseValue);                            // dp/dlogit в базе
+  const shap = factors.map(([feature, impact]) => ({
+    feature: humanizeFeature(feature),
+    // Фаза 18: API отдаёт сырые значения топ-факторов — форматируем
+    // по типу признака (суммы — ₽, доли — %, счётчики — штуки).
+    value: formatFeatureValue(feature, values[feature]),
+    shap: Math.round(impact * perLogit * 10000) / 10000,
+    desc: interp[feature]
+      ?? (impact >= 0 ? 'повышает вероятность принятия' : 'снижает вероятность принятия'),
+  }));
+  const rest = Math.round((prediction - baseValue - shap.reduce((a, f) => a + f.shap, 0)) * 10000) / 10000;
+  if (Math.abs(rest) >= 0.001) {
+    shap.push({
+      feature: 'Остальные признаки',
+      value: '—',
+      shap: rest,
+      desc: 'суммарный вклад признаков вне топ-5',
+    });
+  }
 
-  const prediction = Math.max(0.01, Math.min(0.99, top.score));
   // Фаза 25: base_value/confidence/expected_roi/rationale/alt_recs — с сервера;
   // при их отсутствии (старый контракт) синтезируем на клиенте, как раньше.
-  const shapSum = shap.reduce((s, f) => s + f.shap, 0);
-  const baseValue = resp.base_value != null
-    ? Math.max(0.01, Math.min(0.99, resp.base_value))
-    : Math.max(0.01, Math.min(0.99, prediction - shapSum));
   const margin = items.length > 1 ? top.score - items[1].score : 0.2;
   const confidence = resp.confidence != null
     ? resp.confidence

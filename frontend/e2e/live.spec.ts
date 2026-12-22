@@ -97,6 +97,12 @@ test('ML-объяснения: ростер из /ml/customers + force plot (ф�
   // Расширенный контракт (фаза 25): expected_roi с сервера (3.4×).
   await expect(page.getByText('Ожидаемый ROI')).toBeVisible();
   await expect(page.getByText('3.4×')).toBeVisible();
+  // B51: SHAP из API — log-odds; на экране — п.п. вероятности (0.21 · Δp/Δlogit
+  // при базе 18% и предсказании 78%), хвост вне топ-5 — отдельной строкой.
+  await expect(page.getByText('+4.5 п.п.').first()).toBeVisible();
+  await expect(page.getByText('+21.0%')).toHaveCount(0);
+  await expect(page.getByText('Остальные признаки').first()).toBeVisible();
+  await expect(page.getByText('+50.3 п.п.').first()).toBeVisible();
 });
 
 test('ML-объяснения: 404 для клиента не из feature store (фаза 25)', async () => {
@@ -220,6 +226,14 @@ test('ростер пользователей из /auth/users', async () => {
   // ADMIN может назначить роль ADMIN (этап B: не-ADMIN — нет).
   const analystRow = page.locator('tr', { hasText: 'd.ivanov@bank.ru' });
   await expect(analystRow.locator('select option', { hasText: 'Администратор' })).toHaveCount(1);
+  // B51: email — логин, сервер его не меняет: в форме правки он только для чтения
+  // (раньше правка «успешна», а email молча оставался прежним).
+  await analystRow.getByTitle('Редактировать').click();
+  const email = page.locator('input[type=email]');
+  await expect(email).toHaveValue('d.ivanov@bank.ru');
+  await expect(email).toHaveAttribute('readonly', '');
+  await expect(page.getByText('Email — это логин, он не меняется.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click();
 });
 
 test('матрица прав редактируется через /roles/:role/permissions (фаза 26)', async () => {
@@ -706,6 +720,27 @@ test('дашборд: тренд без базы — «—» с подписью
   } finally {
     await analyticsStub({});
   }
+});
+
+// ── B51: правка черновика не затирает то, чего нет в мастере ────────────────
+test('правка черновика сохраняет каналы, шкалу ставок и точные децили (B51)', async () => {
+  await page.locator('aside >> text=Кампании').first().click();
+  await page.getByText('Кафе черновик с историей (live)').first().click();
+  await page.getByRole('button', { name: 'Редактировать' }).click();
+  for (let i = 0; i < 4; i++) await page.getByRole('button', { name: 'Далее →' }).click();
+  const patch = page.waitForRequest(r => r.method() === 'PATCH'
+    && /\/api\/campaigns\/campaigns\/[0-9a-f-]{36}$/.test(new URL(r.url()).pathname));
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  const body = (await patch).postDataJSON();
+  // Стаб: децили 5–6 (часть «массового» 5–8), POS, своя шкала, require_existing.
+  expect(body.target_segment_ids).toEqual([5, 6]);
+  expect(body.allowed_channels).toEqual(['POS']);
+  expect(body.require_existing_behavior).toBe(true);
+  expect(body.rate_tiers).toEqual([
+    { min_amount: '0', max_amount: '1000', rate: '4.00' },
+    { min_amount: '1000', rate: '6.00' },
+  ]);
+  await expect(page.getByText('Кампания обновлена')).toBeVisible();
 });
 
 test('logout возвращает на страницу логина; в live нет демо-переключателя (фаза 27)', async () => {

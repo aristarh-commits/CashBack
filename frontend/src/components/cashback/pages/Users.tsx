@@ -154,6 +154,7 @@ function Users({ currentUser, liveUsers }) {
           user={editUser}
           allowAdminRole={actorIsAdmin}
           needPassword={isLive && !editUser}
+          emailLocked={isLive && !!editUser}
           onSave={handleSaveUser}
           onClose={() => { setShowAddModal(false); setEditUser(null); }}
         />
@@ -417,7 +418,7 @@ function PermissionsMatrix({ permissions, onToggle, editable }) {
 }
 
 // ── User Modal ────────────────────────────────────────────────────────────────
-function UserModal({ user, allowAdminRole, needPassword, onSave, onClose }) {
+function UserModal({ user, allowAdminRole, needPassword, emailLocked = false, onSave, onClose }) {
   const { ROLE_LABELS } = AppData;
   const [form, setForm] = useState(user || { name: "", email: "", role: "marketer", avatar: "", password: "" });
 
@@ -433,7 +434,11 @@ function UserModal({ user, allowAdminRole, needPassword, onSave, onClose }) {
     <Modal open title={user ? "Редактировать пользователя" : "Добавить пользователя"} onClose={onClose} width={480}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <Input label="Полное имя" value={form.name} onChange={v => setForm(f => ({ ...f, name: v }))} placeholder="Иван Иванов" required />
-        <Input label="Email" type="email" value={form.email} onChange={v => setForm(f => ({ ...f, email: v }))} placeholder="ivan@bank.ru" required />
+        {/* B51: email — логин; сервер его не меняет (PATCH /auth/users без email), и
+            «успешная» правка молча терялась — в live поле только для чтения. */}
+        <Input label="Email" type="email" value={form.email} onChange={v => setForm(f => ({ ...f, email: v }))} placeholder="ivan@bank.ru" required
+               disabled={emailLocked}
+               hint={emailLocked ? "Email — это логин, он не меняется. Нужен другой — создайте нового пользователя." : undefined} />
         {needPassword && (
           <Input label="Пароль (мин. 6 символов)" type="password" value={form.password}
                  onChange={v => setForm(f => ({ ...f, password: v }))} placeholder="••••••••" required />

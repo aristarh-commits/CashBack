@@ -230,7 +230,7 @@ export function Button({ children, variant = "primary", onClick, disabled, size 
 }
 
 // ── Input ─────────────────────────────────────────────────────────────────────
-export function Input({ label, value, onChange, placeholder, type = "text", required, suffix, prefix }) {
+export function Input({ label, value, onChange, placeholder, type = "text", required, suffix, prefix, disabled = false, hint = undefined }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       {label && <label style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>{label}{required && <span style={{ color: "#ef4444" }}> *</span>}</label>}
@@ -238,10 +238,11 @@ export function Input({ label, value, onChange, placeholder, type = "text", requ
         {prefix && <span style={{ position: "absolute", left: 10, fontSize: 13, color: "#94a3b8", zIndex: 1 }}>{prefix}</span>}
         <input
           type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+          readOnly={disabled} aria-readonly={disabled || undefined}
           style={{
             width: "100%", padding: `9px ${suffix ? 40 : 12}px 9px ${prefix ? 30 : 12}px`,
             border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13,
-            color: "#0d1929", background: "white", fontFamily: "inherit",
+            color: disabled ? "#64748b" : "#0d1929", background: disabled ? "#f8fafc" : "white", fontFamily: "inherit",
             outline: "none", transition: "border-color 0.15s", boxSizing: "border-box",
           }}
           onFocus={e => (e.target as HTMLInputElement).style.borderColor = "oklch(0.65 0.18 230)"}
@@ -249,6 +250,7 @@ export function Input({ label, value, onChange, placeholder, type = "text", requ
         />
         {suffix && <span style={{ position: "absolute", right: 10, fontSize: 13, color: "#94a3b8" }}>{suffix}</span>}
       </div>
+      {hint && <div style={{ fontSize: 11, color: "#8896a8" }}>{hint}</div>}
     </div>
   );
 }

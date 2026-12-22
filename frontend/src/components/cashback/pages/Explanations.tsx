@@ -600,7 +600,7 @@ function ChevronSegment({ left, width, height, color, direction, label, delta })
         }}>
           <div style={{ fontWeight: 700, marginBottom: 2 }}>{label}</div>
           <div style={{ opacity: 0.85, fontFamily: "'JetBrains Mono', monospace" }}>
-            {delta >= 0 ? "+" : ""}{(delta*100).toFixed(1)}%
+            {delta >= 0 ? "+" : ""}{(delta*100).toFixed(1)} п.п.
           </div>
         </div>
       )}
@@ -679,7 +679,7 @@ function WaterfallPlot({ shap, rec, sortBy, onSortChange }) {
                 fontSize: 13, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace",
                 color: isPos ? POS : NEG, textAlign: "right",
               }}>
-                {isPos ? "+" : ""}{(s.shap * 100).toFixed(1)}%
+                {isPos ? "+" : ""}{(s.shap * 100).toFixed(1)} п.п.
               </div>
             </div>
           );
@@ -731,7 +731,7 @@ function FeatureTable({ shap }) {
                       color: isPos ? "oklch(0.45 0.18 30)" : "oklch(0.45 0.18 240)",
                       fontSize: 12, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace",
                     }}>
-                      {isPos ? "+" : ""}{(s.shap * 100).toFixed(1)}%
+                      {isPos ? "+" : ""}{(s.shap * 100).toFixed(1)} п.п.
                     </span>
                   </td>
                   <td style={{ padding: "10px 18px", color: "#64748b", fontSize: 12 }}>{s.desc}</td>

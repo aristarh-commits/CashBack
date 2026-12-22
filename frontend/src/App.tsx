@@ -472,7 +472,12 @@ function AppContent() {
             } : null}
           />
         )}
-        {page === "users"        && <Users currentUser={currentUser} liveUsers={usersOps} />}
+        {page === "users" && (isLive && !usersOps ? (
+          // B51: в live без права «Пользователи» — отказ, а не мок-список.
+          <div data-testid="users-no-access" style={{ padding: 24, color: "#64748b", fontSize: 13 }}>
+            Нужно право «Пользователи» — обратитесь к администратору.
+          </div>
+        ) : <Users currentUser={currentUser} liveUsers={usersOps} />)}
       </ErrorBoundary>
     </AppShell>
   );
