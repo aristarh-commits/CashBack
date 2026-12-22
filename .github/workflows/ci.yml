@@ -328,6 +328,7 @@ jobs:
               tests/integration/test_auth_races.py
               tests/integration/test_money_integrity.py
               tests/integration/test_analytics_sql.py
+              tests/integration/test_ab_testing.py
             extra_deps: psycopg2-binary==2.9.13
           # transaction_listener: набор сам мигрирует свою БД до head
           # (db_migrations/env.py — alembic + psycopg2, их нет в [dev]).

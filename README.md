@@ -263,7 +263,7 @@ CashBack/
 │   └── CODEOWNERS
 ├── db_migrations/                # Alembic OLTP schema (chapter 2.2)
 │   ├── alembic.ini
-│   ├── migrations/versions/      # 001_init_oltp.py … 009_money_integrity.py
+│   ├── migrations/versions/      # 001_init_oltp.py … 010_ab_control_variant.py
 │   └── tests/                    # SQL money rules of 009 on a real Postgres
 ├── docs/
 │   ├── architecture/             # PlantUML diagrams (rendered to PNG)

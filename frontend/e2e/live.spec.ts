@@ -111,6 +111,17 @@ test('A/B-эксперименты: серверный z-тест рендери
   await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
   await expect(page.getByText('p-value')).toBeVisible();
   await expect(page.getByText('Статистически значимо')).toBeVisible();
+  await expect(page.getByTestId('ab-verdict')).toContainText('«treatment» лучше контроля «control»');
+});
+
+test('A/B: значимо, но тест хуже контроля — «катить не стоит», а не «в прод» (B34)', async () => {
+  await page.locator('aside >> text=Эксперименты').first().click();
+  await page.getByText('Промо-ранкер v2 vs v1').first().click();
+  // Контроль — явная роль из API (is_control), ровно один вариант.
+  await expect(page.getByTestId('ab-control')).toHaveCount(1);
+  await expect(page.getByTestId('ab-verdict')).toContainText('«ranker-v2» хуже контроля «ranker-v1»');
+  await expect(page.getByTestId('ab-verdict')).not.toContainText('катить в прод');
+  await expect(page.getByText('-3.50 п.п.')).toBeVisible();
 });
 
 test('ML-лимиты читаются из API и сохраняются через PUT', async () => {

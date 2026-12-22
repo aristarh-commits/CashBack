@@ -294,6 +294,8 @@ class ABVariantCreate(BaseModel):
     traffic_weight: float = Field(ge=0.0, le=1.0)
     strategy_class: str = Field(min_length=1, max_length=255)
     strategy_params: dict[str, Any] | None = None
+    # Контроль эксперимента (B34); не указан ни у одного — первый вариант.
+    is_control: bool = False
 
 
 class ABExperimentCreate(BaseModel):
@@ -310,6 +312,14 @@ class ABExperimentCreate(BaseModel):
             raise ValueError(
                 f"traffic_weight values must sum to 1.0 (got {total:g})"
             )
+        names = [v.name for v in self.variants]
+        if len(set(names)) != len(names):
+            raise ValueError("variant names must be unique within an experiment")
+        controls = [v for v in self.variants if v.is_control]
+        if len(controls) > 1:
+            raise ValueError("at most one variant can be the control")
+        if not controls:
+            self.variants[0].is_control = True
         return self
 
 
@@ -321,6 +331,7 @@ class ABVariantResponse(BaseModel):
     traffic_weight: float
     strategy_class: str
     strategy_params: dict[str, Any] | None = None
+    is_control: bool = False
 
 
 class ABExperimentResponse(BaseModel):
@@ -353,6 +364,9 @@ class ABResults(BaseModel):
     p_value: float | None = None
     confidence_interval: tuple[float, float] | None = None
     significance: str  # significant | trending | no_data
+    # Направление (B34): при significant — какой вариант лучше по целевой
+    # метрике (treatment | control); иначе null. «Значимо» ≠ «тест лучше».
+    winner: str | None = None
 
 
 class ABAssignmentResponse(BaseModel):

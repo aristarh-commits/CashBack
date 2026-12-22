@@ -265,37 +265,61 @@ def analytics_empty(name, q):
     return []
 
 
-EXPERIMENTS = [
-    {
+def _experiment(name, days_ago, control, treatment, stats):
+    """Эксперимент стаба; ``stats`` — (n, successes) контроля и теста, z, p, CI."""
+    exp = {
         "experiment_id": str(uuid.uuid4()),
-        "name": "LightGBM vs SVD-baseline (ranking)",
+        "name": name,
         "status": "ACTIVE",
         "target_metric": "acceptance_rate",
-        "start_date": iso(NOW - timedelta(days=21)),
+        "start_date": iso(NOW - timedelta(days=days_ago)),
         "end_date": None,
+        # Контроль — явная роль (B34), не первый по алфавиту.
         "variants": [
-            {"variant_id": str(uuid.uuid4()), "name": "control",
-             "traffic_weight": 0.5, "strategy_class": "SVDRanker",
-             "strategy_params": None},
-            {"variant_id": str(uuid.uuid4()), "name": "treatment",
-             "traffic_weight": 0.5, "strategy_class": "LightGBMRanker",
-             "strategy_params": None},
+            {"variant_id": str(uuid.uuid4()), "name": vname,
+             "traffic_weight": 0.5, "strategy_class": strategy,
+             "strategy_params": None, "is_control": is_control}
+            for vname, strategy, is_control in (control + (True,), treatment + (False,))
         ],
-    },
+    }
+    AB_STATS[exp["experiment_id"]] = stats
+    return exp
+
+
+AB_STATS: dict[str, dict] = {}
+EXPERIMENTS = [
+    _experiment("LightGBM vs SVD-baseline (ranking)", 21,
+                ("control", "SVDRanker"), ("treatment", "LightGBMRanker"),
+                {"control": (1000, 82), "treatment": (1000, 104),
+                 "z": 2.31, "p_value": 0.0209, "ci": [0.0033, 0.0407]}),
+    # B34: значимо, но тест хуже — UI не должен советовать «катить в прод».
+    _experiment("Промо-ранкер v2 vs v1", 14,
+                ("ranker-v1", "PromoRankerV1"), ("ranker-v2", "PromoRankerV2"),
+                {"control": (1000, 120), "treatment": (1000, 85),
+                 "z": -2.59, "p_value": 0.0096, "ci": [-0.0613, -0.0087]}),
 ]
 
+
 def experiment_results(exp):
-    c, t = exp["variants"][0], exp["variants"][1]
+    st = AB_STATS[exp["experiment_id"]]
+    c = next(v for v in exp["variants"] if v["is_control"])
+    t = next(v for v in exp["variants"] if not v["is_control"])
+
+    def side(v, key):
+        n, ok = st[key]
+        return {"variant_id": v["variant_id"], "name": v["name"],
+                "n": n, "successes": ok, "rate": ok / n}
+
+    control, treatment = side(c, "control"), side(t, "treatment")
+    diff = round(treatment["rate"] - control["rate"], 6)
     return {
         "experiment_id": exp["experiment_id"],
         "target_metric": exp["target_metric"],
-        "control":   {"variant_id": c["variant_id"], "name": c["name"],
-                      "n": 1000, "successes": 82, "rate": 0.082},
-        "treatment": {"variant_id": t["variant_id"], "name": t["name"],
-                      "n": 1000, "successes": 104, "rate": 0.104},
-        "diff": 0.022, "z": 2.31, "p_value": 0.0209,
-        "confidence_interval": [0.0033, 0.0407],
+        "control": control, "treatment": treatment,
+        "diff": diff, "z": st["z"], "p_value": st["p_value"],
+        "confidence_interval": st["ci"],
         "significance": "significant",
+        "winner": "treatment" if diff > 0 else "control",
     }
 
 RECOMMENDATION = {

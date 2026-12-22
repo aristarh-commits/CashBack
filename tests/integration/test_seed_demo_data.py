@@ -264,6 +264,8 @@ def _counts(env) -> dict[str, object]:
         "ab_experiments": "SELECT count(*) FROM ab_experiments",
         "ab_assignments": "SELECT count(*) FROM ab_assignments",
         "ab_events": "SELECT count(*) FROM ab_events",
+        "ab_controls": ("SELECT string_agg(name, ',' ORDER BY name) FROM ab_variants "
+                        "WHERE is_control"),
     }
     res: dict[str, object] = {k: _pg_scalar(env, sql) for k, sql in q.items()}
     res["transactions"] = int(_ch_query(env.ch_url, "SELECT count() FROM transactions_raw"))
@@ -387,6 +389,7 @@ def test_all_steps_succeed_and_summary_matches_stores(stores):
     assert c["transactions"] == c["tx_ids"] == 400 and c["tx_users"] == 40
     assert c["rfm"] == 40 and c["redis_features"] == 40
     assert c["ab_experiments"] == 2 and c["ab_assignments"] == 40
+    assert c["ab_controls"] == "control,morning"       # по контролю на эксперимент (B34)
     assert c["over_budget"] == 0
     assert c["accruals_sum"] == c["budget_spent"]
     feature = json.loads(stores.rdb.get(next(stores.rdb.scan_iter("features:*"))))

@@ -861,11 +861,18 @@ export interface components {
             /** Target Metric */
             target_metric: string;
             treatment: components["schemas"]["ABVariantStats"];
+            /** Winner */
+            winner?: string | null;
             /** Z */
             z?: number | null;
         };
         /** ABVariantCreate */
         ABVariantCreate: {
+            /**
+             * Is Control
+             * @default false
+             */
+            is_control: boolean;
             /** Name */
             name: string;
             /** Strategy Class */
@@ -879,6 +886,11 @@ export interface components {
         };
         /** ABVariantResponse */
         ABVariantResponse: {
+            /**
+             * Is Control
+             * @default false
+             */
+            is_control: boolean;
             /** Name */
             name: string;
             /** Strategy Class */
@@ -2666,7 +2678,10 @@ export interface operations {
     };
     experiment_results_experiments__experiment_id__results_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description variant to compare with the control (default: the first non-control by name) */
+                treatment_id?: string | null;
+            };
             header?: never;
             path: {
                 experiment_id: string;

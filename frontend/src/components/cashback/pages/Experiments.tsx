@@ -4,10 +4,10 @@
 // two-proportion z-test из /experiments/{id}/results, start/stop по FSM.
 // В демо-режиме — статичные mock-данные, чтобы страница жила без бэкенда.
 import React, { useEffect, useMemo, useState } from "react";
-import { Card, Button, Input, Modal, Toast } from "../UI";
+import { Card, Button, Input, Modal, Toast, LiveStatus } from "../UI";
 import { Icon } from "../Icon";
 import {
-  useExperiments, useExperimentResults, useExperimentOps,
+  useExperiments, useExperimentResults, useExperimentOps, panelState,
 } from "@/shared/api/live";
 
 // ── Демо-данные (backend офлайн) ──────────────────────────────────────────────
@@ -20,7 +20,7 @@ const MOCK_EXPERIMENTS = [
     start_date: "2026-06-20T00:00:00Z",
     end_date: null,
     variants: [
-      { variant_id: "m1a", name: "control", traffic_weight: 0.5, strategy_class: "SVDRanker" },
+      { variant_id: "m1a", name: "control", traffic_weight: 0.5, strategy_class: "SVDRanker", is_control: true },
       { variant_id: "m1b", name: "treatment", traffic_weight: 0.5, strategy_class: "LightGBMRanker" },
     ],
   },
@@ -32,7 +32,7 @@ const MOCK_EXPERIMENTS = [
     start_date: "2026-07-09T00:00:00Z",
     end_date: null,
     variants: [
-      { variant_id: "m2a", name: "morning", traffic_weight: 0.5, strategy_class: "MorningSendStrategy" },
+      { variant_id: "m2a", name: "morning", traffic_weight: 0.5, strategy_class: "MorningSendStrategy", is_control: true },
       { variant_id: "m2b", name: "evening", traffic_weight: 0.5, strategy_class: "EveningSendStrategy" },
     ],
   },
@@ -47,6 +47,7 @@ const MOCK_RESULTS = {
     diff: 0.022, z: 2.31, p_value: 0.0209,
     confidence_interval: [0.0033, 0.0407],
     significance: "significant",
+    winner: "treatment",
   },
 };
 
@@ -61,6 +62,19 @@ const SIGNIFICANCE_STYLE = {
   trending:    { label: "Тренд (p < 0.20)",       bg: "#fef3c7",              color: "#92400e",              icon: "trending-up" },
   no_data:     { label: "Недостаточно данных",    bg: "#f1f5f9",              color: "#64748b",              icon: "" },
 };
+// Значимо, но тест хуже контроля (B34): не зелёная «галочка», а предупреждение.
+const SIGNIFICANT_WORSE = { label: "Статистически значимо", bg: "#fee2e2", color: "#991b1b", icon: "triangle-alert" };
+
+/** Кто значимо лучше: поле API ``winner`` (B34), для старого ответа — знак diff. */
+export function abWinner(results) {
+  if (!results || results.significance !== "significant") return null;
+  if (results.winner !== undefined) return results.winner;
+  return results.diff > 0 ? "treatment" : results.diff < 0 ? "control" : null;
+}
+
+/** Контроль эксперимента: явная роль, для старых данных — первый вариант. */
+const isControlVariant = (exp, v, i) =>
+  exp.variants.some(x => x.is_control) ? !!v.is_control : i === 0;
 
 function StatusPill({ status }) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.DRAFT;
@@ -94,6 +108,9 @@ function Experiments({ currentUser, isLive }) {
   const results = isLive
     ? (resultsQ.data ?? null)
     : (selected ? MOCK_RESULTS[selected.experiment_id] ?? null : null);
+  // B10: ошибка результатов ≠ «событий ещё нет».
+  const resultsState = isLive ? panelState(resultsQ, () => false) : "ready";
+  const winner = abWinner(results);
 
   async function handleStatus(action) {
     if (!selected) return;
@@ -198,9 +215,14 @@ function Experiments({ currentUser, isLive }) {
                   <div key={v.variant_id} style={{
                     borderRadius: 10, padding: "14px 16px",
                     border: "1px solid #e8edf4",
-                    background: i === 0 ? "#f8fafc" : "oklch(0.97 0.03 230)",
+                    background: isControlVariant(selected, v, i) ? "#f8fafc" : "oklch(0.97 0.03 230)",
                   }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: "#0d1929" }}>{v.name}</div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 700, color: "#0d1929" }}>{v.name}</span>
+                      {isControlVariant(selected, v, i) && (
+                        <span data-testid="ab-control" style={{ fontSize: 11, color: "#94a3b8" }}>контроль</span>
+                      )}
+                    </div>
                     <div style={{ fontSize: 11, color: "#8896a8", marginTop: 4, fontFamily: "'JetBrains Mono', monospace" }}>{v.strategy_class}</div>
                     <div style={{ marginTop: 10, fontSize: 22, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: "oklch(0.45 0.18 230)" }}>
                       {Math.round(v.traffic_weight * 100)}%
@@ -220,7 +242,10 @@ function Experiments({ currentUser, isLive }) {
                 Листинг 3.14 диссертации: сравнение конверсии control vs treatment
               </div>
 
-              {!results ? (
+              {resultsState === "error" || resultsState === "loading" ? (
+                <LiveStatus state={resultsState} onRetry={() => resultsQ.refetch()}
+                            errorText="Результаты не загрузились: сервер ответил ошибкой." />
+              ) : !results ? (
                 <div style={{ padding: "22px 16px", background: "#f8fafc", borderRadius: 10, fontSize: 13, color: "#64748b", textAlign: "center" }}>
                   Результатов пока нет — эксперимент не собрал события
                 </div>
@@ -231,14 +256,14 @@ function Experiments({ currentUser, isLive }) {
                     {[results.control, results.treatment].map((v, i) => (
                       <div key={v.variant_id} style={{
                         borderRadius: 10, padding: "16px 18px",
-                        border: i === 1 && results.significance === "significant"
+                        border: winner === (i === 0 ? "control" : "treatment")
                           ? "2px solid oklch(0.65 0.18 160)" : "1px solid #e8edf4",
                       }}>
                         <div style={{ display: "flex", justifyContent: "space-between" }}>
                           <span style={{ fontSize: 13, fontWeight: 700, color: "#0d1929" }}>{v.name}</span>
                           <span style={{ fontSize: 11, color: "#94a3b8" }}>{i === 0 ? "контроль" : "тест"}</span>
                         </div>
-                        <div style={{ marginTop: 10, fontSize: 26, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: i === 1 ? "oklch(0.45 0.18 160)" : "#374151" }}>
+                        <div style={{ marginTop: 10, fontSize: 26, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: winner === (i === 0 ? "control" : "treatment") ? "oklch(0.45 0.18 160)" : "#374151" }}>
                           {(v.rate * 100).toFixed(2)}%
                         </div>
                         <div style={{ fontSize: 11, color: "#8896a8", marginTop: 2 }}>
@@ -267,14 +292,22 @@ function Experiments({ currentUser, isLive }) {
 
                   {/* Verdict */}
                   {(() => {
-                    const s = SIGNIFICANCE_STYLE[results.significance] ?? SIGNIFICANCE_STYLE.no_data;
+                    // B34: «значимо» — не «тест лучше»: направление даёт winner.
+                    const s = winner === "control"
+                      ? SIGNIFICANT_WORSE
+                      : SIGNIFICANCE_STYLE[results.significance] ?? SIGNIFICANCE_STYLE.no_data;
                     return (
-                      <div style={{ background: s.bg, color: s.color, borderRadius: 10, padding: "12px 16px", fontSize: 13, fontWeight: 600, display: "flex", gap: 8, alignItems: "center" }}>
+                      <div data-testid="ab-verdict" style={{ background: s.bg, color: s.color, borderRadius: 10, padding: "12px 16px", fontSize: 13, fontWeight: 600, display: "flex", gap: 8, alignItems: "center" }}>
                         {s.icon && <Icon name={s.icon} size={15} color={s.color} />}
                         {s.label}
-                        {results.significance === "significant" && (
+                        {winner === "treatment" && (
                           <span style={{ fontWeight: 400 }}>
-                            — вариант «{results.treatment.name}» лучше контроля, результат можно катить в прод
+                            — вариант «{results.treatment.name}» лучше контроля «{results.control.name}», результат можно катить в прод
+                          </span>
+                        )}
+                        {winner === "control" && (
+                          <span style={{ fontWeight: 400 }}>
+                            — вариант «{results.treatment.name}» хуже контроля «{results.control.name}», катить не стоит
                           </span>
                         )}
                       </div>
@@ -310,7 +343,8 @@ function CreateExperimentModal({ onSave, onClose }) {
     treatmentStrategy: "CandidateStrategy",
   });
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
-  const valid = form.name && form.target_metric && form.control && form.treatment;
+  const sameNames = form.control.trim() !== "" && form.control.trim() === form.treatment.trim();
+  const valid = form.name && form.target_metric && form.control && form.treatment && !sameNames;
 
   function submit() {
     if (!valid) return;
@@ -320,7 +354,7 @@ function CreateExperimentModal({ onSave, onClose }) {
       start_date: new Date().toISOString(),
       end_date: null,
       variants: [
-        { name: form.control, traffic_weight: 0.5, strategy_class: form.controlStrategy },
+        { name: form.control, traffic_weight: 0.5, strategy_class: form.controlStrategy, is_control: true },
         { name: form.treatment, traffic_weight: 0.5, strategy_class: form.treatmentStrategy },
       ],
     });
@@ -341,6 +375,9 @@ function CreateExperimentModal({ onSave, onClose }) {
           <Input label="Стратегия A" value={form.controlStrategy} onChange={v => set("controlStrategy", v)} />
           <Input label="Стратегия B" value={form.treatmentStrategy} onChange={v => set("treatmentStrategy", v)} />
         </div>
+        {sameNames && (
+          <div style={{ fontSize: 12, color: "#991b1b" }}>Названия вариантов должны различаться</div>
+        )}
         <div style={{ fontSize: 12, color: "#8896a8", background: "#f8fafc", borderRadius: 8, padding: "10px 12px" }}>
           Трафик делится 50/50. Эксперимент создаётся в статусе DRAFT — запустите его из панели.
         </div>

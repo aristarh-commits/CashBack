@@ -148,6 +148,7 @@ async def app_client(postgres_container, redis_container):
                 traffic_weight FLOAT NOT NULL,
                 strategy_class VARCHAR(255) NOT NULL,
                 strategy_params JSONB,
+                is_control BOOLEAN NOT NULL DEFAULT false,
                 UNIQUE (experiment_id, name)
             )
         """))

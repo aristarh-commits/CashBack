@@ -12,7 +12,9 @@ from datetime import UTC, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from scipy.stats import norm
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -120,10 +122,17 @@ async def create_experiment(
             traffic_weight=v.traffic_weight,
             strategy_class=v.strategy_class,
             strategy_params=v.strategy_params,
+            is_control=v.is_control,
         )
         session.add(orm)
         variants_orm.append(orm)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # ab_experiments.name UNIQUE (001): дубль имени — 409, а не 500 (B34).
+        await session.rollback()
+        raise HTTPException(status_code=409,
+                            detail="experiment with this name already exists") from exc
     return ABExperimentResponse(
         experiment_id=exp.experiment_id, name=exp.name, status=str(exp.status),
         target_metric=exp.target_metric, start_date=exp.start_date,
@@ -155,7 +164,7 @@ async def list_experiments(
         await session.execute(
             select(ABVariant).where(
                 ABVariant.experiment_id.in_([e.experiment_id for e in exps])
-            ).order_by(ABVariant.name)
+            ).order_by(ABVariant.is_control.desc(), ABVariant.name)
         )
     ).scalars().all()
     by_exp: dict[uuid.UUID, list[ABVariant]] = {}
@@ -187,6 +196,7 @@ async def get_experiment(
     variants = (
         await session.execute(
             select(ABVariant).where(ABVariant.experiment_id == experiment_id)
+            .order_by(ABVariant.is_control.desc(), ABVariant.name)
         )
     ).scalars().all()
     return ABExperimentResponse(
@@ -239,21 +249,15 @@ async def assign_user(
     if exp is None:
         raise HTTPException(status_code=404, detail="experiment not found")
 
-    existing = (
-        await session.execute(
-            select(ABAssignment).where(
-                ABAssignment.user_id == user_id,
-                ABAssignment.experiment_id == experiment_id,
-            )
-        )
-    ).scalar_one_or_none()
+    existing = await _assignment_of(session, user_id, experiment_id)
     if existing is not None:
-        variant = await session.get(ABVariant, existing.variant_id)
-        return ABAssignmentResponse(
-            user_id=existing.user_id, experiment_id=existing.experiment_id,
-            variant_id=existing.variant_id,
-            variant_name=str(variant.name) if variant else "?",
-            assigned_at=existing.assigned_at,
+        return existing
+    # Новых участников набирает только идущий эксперимент (B34): назначение в
+    # черновик или остановленный искажало бы выборку.
+    if str(exp.status) != "ACTIVE":
+        raise HTTPException(
+            status_code=409,
+            detail=f"experiment is {exp.status}: new assignments need ACTIVE",
         )
 
     variants = (
@@ -269,18 +273,45 @@ async def assign_user(
     bucket = deterministic_bucket(str(user_id), str(experiment_id))
     chosen = pick_variant(bucket, list(variants))
 
-    assignment = ABAssignment(
-        assignment_id=uuid.uuid4(),
-        user_id=user_id,
-        experiment_id=experiment_id,
-        variant_id=chosen.variant_id,
-        assigned_at=datetime.now(UTC),
-    )
-    session.add(assignment)
+    # Параллельные assign одного клиента (B34): uq_user_experiment решает, чья
+    # вставка прошла; проигравший читает победителя вместо IntegrityError → 500.
+    assigned_at = datetime.now(UTC)
+    inserted = (await session.execute(
+        pg_insert(ABAssignment)
+        .values(assignment_id=uuid.uuid4(), user_id=user_id,
+                experiment_id=experiment_id, variant_id=chosen.variant_id,
+                assigned_at=assigned_at)
+        .on_conflict_do_nothing(index_elements=["user_id", "experiment_id"])
+        .returning(ABAssignment.assignment_id)
+    )).scalar_one_or_none()
     await session.commit()
+    if inserted is None:
+        existing = await _assignment_of(session, user_id, experiment_id)
+        if existing is not None:
+            return existing
+        raise HTTPException(status_code=409,
+                            detail="assignment changed concurrently, retry")
     return ABAssignmentResponse(
         user_id=user_id, experiment_id=experiment_id,
         variant_id=chosen.variant_id, variant_name=chosen.name,
+        assigned_at=assigned_at,
+    )
+
+
+async def _assignment_of(session: AsyncSession, user_id: uuid.UUID,
+                         experiment_id: uuid.UUID) -> ABAssignmentResponse | None:
+    row = (await session.execute(
+        select(ABAssignment, ABVariant.name)
+        .join(ABVariant, ABVariant.variant_id == ABAssignment.variant_id)
+        .where(ABAssignment.user_id == user_id,
+               ABAssignment.experiment_id == experiment_id)
+    )).one_or_none()
+    if row is None:
+        return None
+    assignment, variant_name = row
+    return ABAssignmentResponse(
+        user_id=assignment.user_id, experiment_id=assignment.experiment_id,
+        variant_id=assignment.variant_id, variant_name=str(variant_name),
         assigned_at=assignment.assigned_at,
     )
 
@@ -301,10 +332,20 @@ def _significance_badge(
     return "no_data"
 
 
+def _winner(significance: str, diff: float) -> str | None:
+    """Какой вариант значимо лучше: знак разницы treatment − control (B34)."""
+    if significance != "significant" or diff == 0:
+        return None
+    return "treatment" if diff > 0 else "control"
+
+
 @router.get("/{experiment_id}/results", response_model=ABResults,
             dependencies=[Depends(_can_view)])
 async def experiment_results(
     experiment_id: uuid.UUID,
+    treatment_id: uuid.UUID | None = Query(
+        default=None, description="variant to compare with the control "
+                                  "(default: the first non-control by name)"),
     session: AsyncSession = Depends(get_session_dep),
 ) -> ABResults:
     cfg = get_settings()
@@ -316,31 +357,40 @@ async def experiment_results(
         await session.execute(
             select(ABVariant)
             .where(ABVariant.experiment_id == experiment_id)
-            .order_by(ABVariant.name)
+            .order_by(ABVariant.is_control.desc(), ABVariant.name)
         )
     ).scalars().all()
     if len(variants) < 2:
         raise HTTPException(status_code=409, detail="need ≥2 variants for results")
 
-    control, treatment = variants[0], variants[-1]
+    # Контроль — явная роль (миграция 010), а не первый по алфавиту (B34).
+    control = next((v for v in variants if v.is_control), None)
+    if control is None:
+        raise HTTPException(status_code=409, detail="experiment has no control variant")
+    others = [v for v in variants if not v.is_control]
+    if treatment_id is None:
+        treatment = others[0]
+    else:
+        treatment = next((v for v in others if v.variant_id == treatment_id), None)
+        if treatment is None:
+            raise HTTPException(status_code=404,
+                                detail="treatment variant not found in this experiment")
+
     stats: dict[uuid.UUID, ABVariantStats] = {}
     total_n = 0
     for v in (control, treatment):
-        n = (
-            await session.execute(
-                select(ABAssignment).where(ABAssignment.variant_id == v.variant_id)
-            )
-        ).scalars().all()
-        n_count = len(n)
-        success = (
-            await session.execute(
-                select(ABEvent)
-                .join(ABAssignment, ABAssignment.assignment_id == ABEvent.assignment_id)
-                .where(ABAssignment.variant_id == v.variant_id,
-                       ABEvent.event_type == "CONVERSION")
-            )
-        ).scalars().all()
-        success_count = len(success)
+        n_count = int((await session.execute(
+            select(func.count()).select_from(ABAssignment)
+            .where(ABAssignment.variant_id == v.variant_id)
+        )).scalar_one())
+        # Успех — назначение хотя бы с одной конверсией, а не число событий
+        # (B34: повторные CONVERSION давали долю > 1 и ValueError в sqrt → 500).
+        success_count = int((await session.execute(
+            select(func.count(func.distinct(ABEvent.assignment_id)))
+            .join(ABAssignment, ABAssignment.assignment_id == ABEvent.assignment_id)
+            .where(ABAssignment.variant_id == v.variant_id,
+                   ABEvent.event_type == "CONVERSION")
+        )).scalar_one())
         rate = (success_count / n_count) if n_count else 0.0
         stats[v.variant_id] = ABVariantStats(
             variant_id=v.variant_id, name=v.name,
@@ -374,4 +424,5 @@ async def experiment_results(
         control=stats[control.variant_id], treatment=stats[treatment.variant_id],
         diff=round(diff, 6),
         z=z, p_value=p, confidence_interval=ci, significance=badge,
+        winner=_winner(badge, diff),
     )

@@ -300,6 +300,8 @@ class ABVariant(Base):
     traffic_weight: Mapped[float] = mapped_column(Float)
     strategy_class: Mapped[str] = mapped_column(String(255))
     strategy_params: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Контроль, с которым сравниваются остальные варианты (миграция 010, B34).
+    is_control: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ABAssignment(Base):

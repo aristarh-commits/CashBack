@@ -208,6 +208,8 @@ export interface ABVariantPayload {
   traffic_weight: number;
   strategy_class: string;
   strategy_params?: Record<string, unknown> | null;
+  /** Контроль эксперимента (B34); не указан ни у одного — первый вариант. */
+  is_control?: boolean;
 }
 
 export interface ABVariant extends ABVariantPayload {
@@ -250,6 +252,8 @@ export interface ABResults {
   p_value: number | null;
   confidence_interval: [number, number] | null;
   significance: 'significant' | 'trending' | 'no_data';
+  /** Кто значимо лучше (B34); null — значимой разницы нет. */
+  winner?: 'treatment' | 'control' | null;
 }
 
 // ── Recommendations / SHAP ──────────────────────────────────────────────────

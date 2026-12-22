@@ -200,6 +200,17 @@
           "treatment": {
             "$ref": "#/components/schemas/ABVariantStats"
           },
+          "winner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winner"
+          },
           "z": {
             "anyOf": [
               {
@@ -225,6 +236,11 @@
       },
       "ABVariantCreate": {
         "properties": {
+          "is_control": {
+            "default": false,
+            "title": "Is Control",
+            "type": "boolean"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -266,6 +282,11 @@
       },
       "ABVariantResponse": {
         "properties": {
+          "is_control": {
+            "default": false,
+            "title": "Is Control",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4035,6 +4056,25 @@
               "format": "uuid",
               "title": "Experiment Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "variant to compare with the control (default: the first non-control by name)",
+            "in": "query",
+            "name": "treatment_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "variant to compare with the control (default: the first non-control by name)",
+              "title": "Treatment Id"
             }
           }
         ],

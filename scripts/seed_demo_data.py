@@ -956,13 +956,14 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         if cur.fetchone() is None:      # эксперимент уже существует
             return None, []
         var_ids = []
-        for vname, weight, strategy, conv_rate in variants:
+        for i, (vname, weight, strategy, conv_rate) in enumerate(variants):
             vid = str(uuid.uuid4())
+            # Первый вариант — контроль (B34, миграция 010).
             cur.execute(
                 "INSERT INTO ab_variants (variant_id, experiment_id, name, "
-                "traffic_weight, strategy_class, strategy_params) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (vid, exp_id, vname, weight, strategy, None),
+                "traffic_weight, strategy_class, strategy_params, is_control) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (vid, exp_id, vname, weight, strategy, None, i == 0),
             )
             var_ids.append((vid, conv_rate))
         return exp_id, var_ids
