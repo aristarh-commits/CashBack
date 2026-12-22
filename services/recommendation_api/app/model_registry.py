@@ -13,6 +13,10 @@ from typing import Any, Optional
 
 log = logging.getLogger(__name__)
 
+# Тег версии, который ставит ml_training при промоушене (B44): какая версия
+# была Production до неё — предшественник для holdout (B41).
+PREVIOUS_TAG = "previous_production_version"
+
 
 @dataclass
 class LoadedModel:
@@ -128,7 +132,7 @@ class ModelWatcher:
     async def _refresh(self) -> None:
         latest = await asyncio.to_thread(self._fetch_production_version)
         if latest is not None and (
-            self._loaded is None or latest.version != self._loaded.version
+            self._loaded is None or str(latest.version) != self._loaded.version
         ):
             log.info("model_refresh starting load version=%s", latest.version)
             loaded = await asyncio.to_thread(self._load_version, latest)
@@ -136,21 +140,31 @@ class ModelWatcher:
                 self._loaded = loaded
             log.info("model_refresh done version=%s", loaded.version)
 
-        # Holdout: подгружаем предыдущую (Archived) версию — предшественника.
-        if self._holdout_enabled:
-            await self._refresh_holdout()
+        # Holdout: предшественник текущей Production.
+        if self._holdout_enabled and latest is not None:
+            await self._refresh_holdout(latest)
 
-    async def _refresh_holdout(self) -> None:
-        prev = await asyncio.to_thread(self._fetch_holdout_version)
+    async def _refresh_holdout(self, production) -> None:
+        prev = await asyncio.to_thread(self._fetch_holdout_version, production)
         if prev is None:
+            # B41: предшественника нет (первая модель или откат) — holdout
+            # выключается, а не остаётся на прежней модели: после отката
+            # там была бы только что откаченная версия.
+            if self._holdout_model is not None:
+                log.info("holdout_model cleared (no predecessor of version %s)",
+                         production.version)
+            async with self._lock:
+                self._holdout_model = None
             return
         if (self._holdout_model is not None
-                and prev.version == self._holdout_model.version):
+                and str(prev.version) == self._holdout_model.version):
             return
         try:
             loaded = await asyncio.to_thread(self._load_version, prev)
         except Exception as exc:  # noqa: BLE001 — нет предшественника → без holdout
             log.warning("holdout_model_load_failed: %s", exc)
+            async with self._lock:
+                self._holdout_model = None
             return
         async with self._lock:
             self._holdout_model = loaded
@@ -169,13 +183,28 @@ class ModelWatcher:
         versions = client.get_latest_versions(self._name, stages=[self.PRODUCTION_STAGE])
         return versions[0] if versions else None
 
-    def _fetch_holdout_version(self):
-        """Самая свежая Archived-версия = вытесненный предшественник."""
+    def _fetch_holdout_version(self, production):
+        """Предшественник ``production`` — версия, которую она вытеснила.
+
+        B41: раньше — «самая свежая Archived», а после отката это как раз
+        откаченная (плохая) версия: holdout-клиенты получали её. Теперь —
+        версия из тега ``previous_production_version`` (ставит промоушен),
+        иначе — самая свежая Archived *старше* Production. Никогда не новее
+        текущей Production."""
         client = self._client()
-        versions = client.get_latest_versions(self._name, stages=[self.ARCHIVED_STAGE])
-        if not versions:
-            return None
-        return max(versions, key=lambda v: int(v.version))
+        prod_no = int(production.version)
+        tagged = (getattr(production, "tags", None) or {}).get(PREVIOUS_TAG)
+        if tagged is not None and int(tagged) < prod_no:
+            try:
+                v = client.get_model_version(self._name, str(tagged))
+                if getattr(v, "current_stage", None) != self.PRODUCTION_STAGE:
+                    return v
+            except Exception as exc:  # noqa: BLE001
+                log.warning("holdout_tagged_version_unavailable %s: %s", tagged, exc)
+        older = [v for v in client.search_model_versions(f"name='{self._name}'")
+                 if getattr(v, "current_stage", None) == self.ARCHIVED_STAGE
+                 and int(v.version) < prod_no]
+        return max(older, key=lambda v: int(v.version)) if older else None
 
     def _load_version(self, version) -> LoadedModel:
         import mlflow.lightgbm
@@ -183,9 +212,16 @@ class ModelWatcher:
 
         model_uri = f"models:/{self._name}/{version.version}"
         model = mlflow.lightgbm.load_model(model_uri)
+        feature_columns = self._feature_columns(model, version)
+        explainer = shap.TreeExplainer(model)
+        return LoadedModel(
+            model=model,
+            explainer=explainer,
+            version=str(version.version),
+            feature_columns=feature_columns,
+        )
 
-        # Pull the training fingerprint so we know the feature order.
-        feature_columns: list[str] = []
+    def _fingerprint_columns(self, version) -> list[str]:
         try:
             client = self._client()
             with tempfile.TemporaryDirectory() as tmp:
@@ -194,14 +230,44 @@ class ModelWatcher:
                 )
                 import json
                 payload = json.loads(Path(local).read_text(encoding="utf-8"))
-                feature_columns = list(payload.get("feature_columns", []))
+                return list(payload.get("feature_columns", []))
         except Exception as exc:  # noqa: BLE001
             log.warning("fingerprint_unavailable: %s", exc)
+            return []
 
-        explainer = shap.TreeExplainer(model)
-        return LoadedModel(
-            model=model,
-            explainer=explainer,
-            version=str(version.version),
-            feature_columns=feature_columns,
-        )
+    def _feature_columns(self, model, version) -> list[str]:
+        """Порядок признаков — из самой модели (B41).
+
+        Раньше — только из training_fingerprint.json, а без него — ключи
+        признаков клиента «как попало»: shape error на каждом запросе.
+        LightGBM хранит имена признаков; fingerprint — запасной источник
+        (модель, обученная на массиве без имён: Column_0…). Ни того ни
+        другого — версия не загружается (остаётся прежняя)."""
+        names = list(model_feature_names(model))
+        fingerprint = self._fingerprint_columns(version)
+        if names and not all(n == f"Column_{i}" for i, n in enumerate(names)):
+            if fingerprint and fingerprint != names:
+                log.warning("fingerprint_differs_from_model version=%s; "
+                            "using the model's feature order", version.version)
+            return names
+        if fingerprint and (not names or len(fingerprint) == len(names)):
+            return fingerprint
+        raise RuntimeError(
+            f"model version {version.version}: feature columns unknown "
+            "(no names in the model, no usable training_fingerprint.json)")
+
+
+def model_feature_names(model) -> list[str]:
+    """Имена признаков LightGBM-модели (sklearn-обёртка или Booster)."""
+    for attr in ("feature_name_", "feature_names_in_"):
+        names = getattr(model, attr, None)
+        if names is not None and len(names):
+            return [str(n) for n in names]
+    booster = getattr(model, "booster_", model)
+    feature_name = getattr(booster, "feature_name", None)
+    if callable(feature_name):
+        try:
+            return [str(n) for n in feature_name()]
+        except Exception:  # noqa: BLE001
+            return []
+    return []

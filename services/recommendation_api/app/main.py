@@ -1,6 +1,7 @@
 """FastAPI entry-point for the Recommendation API."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
@@ -18,7 +19,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.api import health as health_router
 from app.api import recommendations as recommendations_router
 from app.bre.engine import BusinessRulesEngine
-from app.candidate_gen import CandidateGenerator
+from app.candidate_gen import CandidateGenerator, watch_retrieval
 from app.config import Settings, get_settings
 from app.feature_store import FeatureStoreClient
 from app.model_registry import ModelWatcher
@@ -126,26 +127,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await model_watcher.start()
 
-    # ---- Try to load SVD++ embeddings from MLflow on startup -------
+    # ---- SVD++ embeddings: latest finished run, then poll (B41) ------
+    retrieval_stop = asyncio.Event()
+    retrieval_task: asyncio.Task | None = None
     try:
         import mlflow
         from mlflow.tracking import MlflowClient
         mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
         mc = MlflowClient()
-        try:
-            exp = mc.get_experiment_by_name(settings.retrieval_experiment)
-        except Exception:
-            exp = None
-        if exp is not None:
-            runs = mc.search_runs(
-                [exp.experiment_id],
-                order_by=["attributes.start_time DESC"],
-                max_results=1,
-            )
-            if runs:
-                await candidate_gen.load_from_mlflow(mc, runs[0].info.run_id)
+        await candidate_gen.refresh(mc, settings.retrieval_experiment)
         if not candidate_gen.loaded:
             log.warning("candidate_gen_running_with_popular_fallback_only")
+        retrieval_task = asyncio.create_task(
+            watch_retrieval(candidate_gen, mc, settings.retrieval_experiment,
+                            interval=settings.model_poll_interval_seconds,
+                            stop=retrieval_stop),
+            name="retrieval-watcher")
     except Exception as exc:  # noqa: BLE001
         log.warning("candidate_gen_init_failed", error=str(exc))
 
@@ -184,6 +181,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         log.info("shutting_down")
         await model_watcher.stop()
+        retrieval_stop.set()
+        if retrieval_task is not None:
+            retrieval_task.cancel()
+            try:
+                await retrieval_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if kafka_producer is not None:
             try:
                 await kafka_producer.stop()

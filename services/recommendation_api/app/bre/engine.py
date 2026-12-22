@@ -85,7 +85,14 @@ class BusinessRulesEngine:
                     concurrent=True,
                 )
             claimed.append(result)
-        return last or RuleResult.passed_("noop")
+        # B42: без REJECT кандидат проходит — даже если последнее правило
+        # вернуло SKIP (раньше итоговый вердикт был SKIP, и API, который
+        # пропускает только PASS, отсекал кандидата вопреки семантике SKIP).
+        if last is None:
+            return RuleResult.passed_("noop")
+        if last.outcome is RuleOutcome.SKIP:
+            return RuleResult.passed_(last.rule, skipped=True, reason=last.reason)
+        return last
 
     async def evaluate_verbose(self, ctx: RuleContext) -> list[RuleResult]:
         """Run every rule (no early exit) — used by debug endpoints.

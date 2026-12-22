@@ -251,8 +251,8 @@ Redis + реальные сервисы + Playwright по реальному UI)
 - [ ] **B38** Гонки статусов: `patch_status` и планировщик пишут без compare-and-set → COMPLETED-кампания может «ожить» (`campaigns.py:388-397`, `scheduling.py:164-193`)
 - [ ] **B39** Kill-switch ML-лимитов «открыт при сбое»: ошибка публикации в Redis глотается, PUT отвечает 200; republish — последний шаг общего try в тике (`ml_limits.py:125-128`, `scheduling.py:219-226`)
 - [ ] **B40** Зависимости при старте: ClickHouse-клиент campaign_manager остаётся `None` навсегда → `/health/ready` 503 (`main.py:81-90`); readiness rec_api требует MLflow и ClickHouse (`health.py:193-209`); один CH-клиент с общим session_id из многих потоков → `SESSION_IS_LOCKED` → 404 (`feature_store.py:70-79`)
-- [ ] **B41** Реестр моделей: без `training_fingerprint.json` берутся ключи признаков как попало → shape error на каждом запросе (`recommendations.py:245`); после rollback holdout получает только что откаченную модель (`model_registry.py:172-178`); генератор кандидатов берёт последний run MLflow без фильтра `FINISHED` и не обновляется (`main.py:140-150`)
-- [ ] **B42** Мелочи rec_api: в событии Kafka `campaign_name` всегда «Cashback offer» и нет `recommendation_id` (`recommendations.py:177-185,418`); `DISTINCT ON` берёт одну кампанию на MCC до BRE (`:177`); R6 делает `FOR UPDATE` на горячем пути без пользы (`budget_reservation.py:23-63`); `_to_prob` трактует log-odds из [0,1] как вероятность (`:126`); SKIP-семантика движка расходится с API (`:281`)
+- [x] **B41** Реестр моделей: без `training_fingerprint.json` берутся ключи признаков как попало → shape error на каждом запросе (`recommendations.py:245`); после rollback holdout получает только что откаченную модель (`model_registry.py:172-178`); генератор кандидатов берёт последний run MLflow без фильтра `FINISHED` и не обновляется (`main.py:140-150`)
+- [x] **B42** Мелочи rec_api: в событии Kafka `campaign_name` всегда «Cashback offer» и нет `recommendation_id` (`recommendations.py:177-185,418`); `DISTINCT ON` берёт одну кампанию на MCC до BRE (`:177`); R6 делает `FOR UPDATE` на горячем пути без пользы (`budget_reservation.py:23-63`); `_to_prob` трактует log-odds из [0,1] как вероятность (`:126`); SKIP-семантика движка расходится с API (`:281`)
 
 ---
 
@@ -410,7 +410,7 @@ Nightly-smoke на GitHub после этапа C — зелёный шесть 
 - [x] **B32** сегмент пользователя для R7
 - [x] **B44** retrain: CLI-задача вместо несуществующего HTTP-сервиса, fail-closed валидация, откат только после промоушена, исправить PSI по квантилям, синхронный DSN для CronJob
 - [ ] **B52** доставка уведомлений, потребитель `offer.accepted`, SNOOZE, EXPIRED, R1, `ml_limits.enabled`, A/B-назначения в serving
-- [ ] **B41 / B42** fingerprint → колонки из модели; holdout после rollback; фильтр FINISHED; `campaign_name` и `recommendation_id` в событии
+- [x] **B41 / B42** fingerprint → колонки из модели; holdout после rollback; фильтр FINISHED; `campaign_name` и `recommendation_id` в событии
 
 ### Этап F — «надёжность и качество кода» (2–3 дня)
 - [ ] **B14 / B40** переподключение к Kafka и ClickHouse; readiness только по жёстким зависимостям

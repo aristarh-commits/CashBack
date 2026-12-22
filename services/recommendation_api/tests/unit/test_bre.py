@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.bre.engine import BusinessRulesEngine
-from app.bre.models import RuleContext, RuleOutcome
+from app.bre.models import RuleContext, RuleOutcome, RuleResult
 from app.bre.rules import budget_reservation, ml_rate_cap
 
 
@@ -596,3 +596,20 @@ async def test_r7_in_chain_blocks_before_redis_heavy_rules(settings):
     assert verdict.outcome is RuleOutcome.REJECT
     assert verdict.rule == "R7_ml_rate_cap"
     assert db.calls == []  # до бюджетного правила не дошли
+
+
+async def test_trailing_skip_does_not_reject_the_candidate():
+    """B42: SKIP «не валит цепочку», но раньше SKIP последнего правила
+    становился итоговым вердиктом, и API (пропускает только PASS) отсекал
+    кандидата."""
+    async def ok(ctx):
+        return RuleResult.passed_("R_ok")
+
+    async def skipped(ctx):
+        return RuleResult.skip("R_last", reason="n/a here")
+
+    verdict = await BusinessRulesEngine([("ok", ok), ("last", skipped)]).evaluate(_ctx())
+    assert verdict.outcome is RuleOutcome.PASS
+    assert verdict.metadata == {"skipped": True, "reason": "n/a here"}
+    only_skips = await BusinessRulesEngine([("last", skipped)]).evaluate(_ctx())
+    assert only_skips.outcome is RuleOutcome.PASS

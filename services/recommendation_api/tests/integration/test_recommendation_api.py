@@ -213,6 +213,7 @@ async def _insert_campaign(conn, categories: dict[str, str | None], *,
                            status: str = "ACTIVE", start: datetime | None = None,
                            end: datetime | None = None, budget_total: str = "100000",
                            budget_spent: str = "0", daily_limit: str | None = None,
+                           channels: list[str] | None = None,
                            archived: bool = False) -> str:
     """Кампания + её категории (MCC → минимум категории, None — минимум
     кампании); возвращает campaign_id."""
@@ -234,7 +235,7 @@ async def _insert_campaign(conn, categories: dict[str, str | None], *,
            "min": None if min_amount is None else Decimal(min_amount),
            "total": Decimal(budget_total), "spent": Decimal(budget_spent),
            "status": status, "s": start or now - timedelta(days=1),
-           "e": end or now + timedelta(days=30), "channels": ALL_CHANNELS,
+           "e": end or now + timedelta(days=30), "channels": channels or ALL_CHANNELS,
            "daily": None if daily_limit is None else Decimal(daily_limit),
            "rfm_min": rfm_min, "rfm_max": rfm_max,
            "archived": now if archived else None})
@@ -845,3 +846,24 @@ async def test_ml_limits_apply_by_users_segment_from_postgres(stack, client):
     finally:
         await r.delete("ml_limits:snapshot")
         ml_rate_cap._reset_cache()
+
+
+async def test_best_campaign_is_chosen_among_those_fitting_amount_and_channel(stack, client):
+    """B42: на MCC две кампании — 10% (минимум 5000 ₽, только ONLINE) и 4%
+    (минимум 100 ₽, все каналы). Покупка на 500 ₽ или на POS: раньше
+    выбиралась 10%, R2/R5 её отсекали — оффера не было вовсе."""
+    mcc = "5732"            # свой сегмент 27: кампании других тестов не видны
+    rich = await _seed_campaign(stack, {mcc: "5000"}, rate="10.00",
+                                channels=["ONLINE"], segments=(27,))
+    plain = await _seed_campaign(stack, {mcc: "100"}, rate="4.00", segments=(27,))
+
+    async def offer(**params):
+        # Боевая выдача (explain суммы и канала не принимает); новый клиент
+        # на каждый вызов — R3 прячет уже показанный оффер.
+        uid = await _seed_user(stack, segment_id=27)
+        return (await _offers(client, uid, **params)).get(mcc)
+
+    assert await offer() == rich                                   # без контекста
+    assert await offer(transaction_amount=6000, channel="ONLINE") == rich
+    assert await offer(transaction_amount=500) == plain
+    assert await offer(transaction_amount=6000, channel="POS") == plain

@@ -179,14 +179,15 @@ def _feature_values_for(factors: dict[str, float], row) -> dict[str, float]:
 def _to_prob(x: float) -> float:
     """Число из explainer → вероятность [0.01, 0.99].
 
-    TreeExplainer.expected_value для классификатора обычно в лог-оддсах →
-    sigmoid; если значение уже похоже на вероятность (0..1) — берём как есть."""
+    TreeExplainer LightGBM-классификатора всегда отдаёт expected_value в
+    лог-оддсах (model_output="raw") → всегда sigmoid. B42: раньше значение
+    из [0, 1] считалось уже вероятностью — log-odds 0.3 (p≈0.57) выдавался
+    как 0.30."""
     try:
         v = float(x)
     except (TypeError, ValueError):
         return 0.18
-    if not (0.0 <= v <= 1.0):
-        v = 1.0 / (1.0 + np.exp(-v))
+    v = 1.0 / (1.0 + np.exp(-v))
     return max(0.01, min(0.99, v))
 
 
@@ -254,7 +255,13 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
      CROSS JOIN LATERAL (
            SELECT ec.*
              FROM eligible_campaigns(CAST(:user_id AS uuid), m.mcc_code,
-                                     NULL, CAST(:at AS timestamptz)) AS ec
+                                     CAST(:amount AS numeric),
+                                     CAST(:at AS timestamptz)) AS ec
+            -- B42: лучшая кампания среди подходящих по сумме (p_amount) и
+            -- каналу — иначе лучшую по ставке отсекали R2/R5, хотя
+            -- подходящая кампания с меньшей ставкой была.
+            WHERE CAST(:channel AS text) IS NULL
+               OR CAST(:channel AS text) = ANY(ec.allowed_channels)
             ORDER BY ec.cashback_rate DESC, ec.start_date DESC, ec.campaign_id
             LIMIT 1
      ) AS e
@@ -264,6 +271,7 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
 
 async def _fetch_campaigns_for_mccs(
     db_engine: Any, user_id: str, mccs: list[str], at: datetime | None = None,
+    *, amount: float | None = None, channel: str | None = None,
 ) -> dict[str, dict]:
     """Лучшая положенная клиенту кампания на каждый MCC-кандидат.
 
@@ -272,7 +280,8 @@ async def _fetch_campaigns_for_mccs(
     пустой ответ (ни одного оффера), а не оффер без проверки."""
     if not mccs:
         return {}
-    params = {"user_id": user_id, "mccs": mccs, "at": at or datetime.now(UTC)}
+    params = {"user_id": user_id, "mccs": mccs, "at": at or datetime.now(UTC),
+              "amount": amount, "channel": channel}
     out: dict[str, dict] = {}
     try:
         async with db_engine.connect() as conn:
@@ -368,7 +377,9 @@ async def _recommend(
             detail="ranking model not loaded yet",
         )
 
-    cols = loaded.feature_columns or list(features.keys()) + ["mcc_code_int"]
+    # B41: порядок признаков — всегда из модели (ModelWatcher не загрузит
+    # версию, для которой он неизвестен).
+    cols = loaded.feature_columns
     X = _build_feature_matrix(features, candidates, cols)
     if not cold_start:
         _warn_feature_gap(loaded.version, cols, features)
@@ -386,7 +397,9 @@ async def _recommend(
         order = np.argsort(-proba)  # high→low score
 
     # ---- 3. Campaign join + BRE filtering ---------------------------
-    campaigns = await _fetch_campaigns_for_mccs(state.db_engine, user_id, candidates)
+    campaigns = await _fetch_campaigns_for_mccs(
+        state.db_engine, user_id, candidates,
+        amount=transaction_amount, channel=channel)
 
     accepted: list[RecommendationItem] = []
     considered = 0

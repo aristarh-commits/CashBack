@@ -16,20 +16,14 @@ from app.api.recommendations import (
 
 
 # ── _to_prob ──────────────────────────────────────────────────────────────────
-def test_to_prob_passes_through_probabilities():
-    assert _to_prob(0.18) == 0.18
-    assert _to_prob(0.9) == 0.9
-
-
-def test_to_prob_sigmoids_log_odds():
-    # Значения вне [0,1] трактуются как лог-оддсы → sigmoid.
-    # Реальная база модели ~0.18 = sigmoid(-1.5).
-    assert abs(_to_prob(-1.5) - (1 / (1 + math.exp(1.5)))) < 1e-9
-    assert abs(_to_prob(2.0) - (1 / (1 + math.exp(-2.0)))) < 1e-9
+def test_to_prob_always_treats_input_as_log_odds():
+    """B42: TreeExplainer LightGBM всегда отдаёт log-odds. Раньше значение
+    из [0, 1] бралось как вероятность: log-odds 0.3 (p≈0.574) → 0.30."""
+    sig = lambda x: 1 / (1 + math.exp(-x))  # noqa: E731
+    for x in (-1.5, 0.0, 0.18, 0.3, 0.5, 0.9, 2.0):
+        assert abs(_to_prob(x) - sig(x)) < 1e-9
     assert _to_prob(10.0) == 0.99
     assert _to_prob(-10.0) == 0.01
-    # В диапазоне [0,1] — уже вероятность, берём как есть.
-    assert _to_prob(0.5) == 0.5
 
 
 def test_to_prob_clamps_and_handles_garbage():
