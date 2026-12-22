@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from logging.config import fileConfig
 
 from alembic import context
@@ -15,9 +16,11 @@ if config.config_file_name is not None:
 
 dsn = os.getenv("POSTGRES_DSN")
 if dsn:
-    if dsn.startswith("postgresql://"):
-        dsn = "postgresql+psycopg2://" + dsn[len("postgresql://") :]
-    config.set_main_option("sqlalchemy.url", dsn)
+    # Драйвер — всегда psycopg2, даже если DSN взят у сервисов (asyncpg).
+    dsn = re.sub(r"^postgres(ql)?(\+\w+)?://", "postgresql+psycopg2://", dsn)
+    # ConfigParser трактует «%» как подстановку, а он есть в любом пароле,
+    # закодированном для URL («%40»).
+    config.set_main_option("sqlalchemy.url", dsn.replace("%", "%%"))
 
 target_metadata = None
 

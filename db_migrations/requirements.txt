@@ -1,0 +1,4 @@
+# Чем накатывают миграции: scripts/init_db.sh и образ db-migrations (Dockerfile).
+alembic==1.13.2
+SQLAlchemy==2.0.30
+psycopg2-binary==2.9.9
