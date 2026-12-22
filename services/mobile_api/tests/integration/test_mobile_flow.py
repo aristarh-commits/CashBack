@@ -854,7 +854,7 @@ async def test_upstream_4xx_for_some_clients_does_not_open_breaker(primed):
         resp = await primed["client"].get(
             f"/v1/mobile/recommendations/{uid}", headers=bearer(make_token(sub=uid)))
         assert resp.status_code == 502, resp.text
-        assert "rejected the request: 404" in resp.json()["detail"]
+        assert resp.json()["detail"] == "recommendation service rejected the request"
     assert app.state.recommendation_client.breaker.state == "closed"
 
     ok = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")

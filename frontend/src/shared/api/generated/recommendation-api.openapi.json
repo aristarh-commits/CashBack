@@ -269,7 +269,7 @@
     },
     "/health/ready": {
       "get": {
-        "description": "Composite readiness — checks all hard dependencies.",
+        "description": "503 only when a hard dependency is down; soft ones → ``degraded``.",
         "operationId": "ready_health_ready_get",
         "responses": {
           "200": {

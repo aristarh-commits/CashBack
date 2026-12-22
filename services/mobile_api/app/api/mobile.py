@@ -241,14 +241,14 @@ async def get_mobile_recommendations(
                     error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"upstream recommendation api rejected the request: "
-                   f"{exc.status_code}",
+            detail="recommendation service rejected the request",
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("recommendation_api_failed", error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"upstream recommendation api error: {exc}",
+            # Без текста исключения: в нём внутренний URL апстрима.
+            detail="recommendation service error",
         )
 
     raw_items: list[dict] = list(upstream.get("recommendations", []))
@@ -460,6 +460,7 @@ def _respond_rejection(current: Any) -> HTTPException:
 #     соединение пула дольше _REDIS_OP_TIMEOUT_S (у redis-py 5.x тайм-аута
 #     сокета нет вовсе, у 8.x — 5 с на попытку плюс ретраи).
 _REDIS_OP_TIMEOUT_S = 1.0
+KAFKA_SEND_TIMEOUT_S = 2.0
 _ACTIVATION_VOID_TTL_S = 24 * 3600
 _ACTIVATION_VOID_KEY_FMT = "accepted_offers_void:{activation_id}"
 
@@ -615,13 +616,15 @@ async def respond_to_recommendation(
                 "ttl_seconds": ttl,
             }
             try:
-                await producer.send(
+                # Без тайм-аута send() ждёт метаданные топика до 40 с, если
+                # брокер пропал, — и вместе с ним ждёт клиент.
+                await asyncio.wait_for(producer.send(
                     settings.offer_accepted_topic,
                     key=row.user_id.encode("utf-8"),
                     value=json.dumps(event).encode("utf-8"),
-                )
+                ), timeout=KAFKA_SEND_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001
-                log.warning("kafka_publish_failed", error=str(exc))
+                log.warning("kafka_publish_failed", error=_describe(exc))
 
     elif payload.action is RespondAction.SNOOZE:
         snooze_until = row.snoozed_until

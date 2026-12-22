@@ -49,13 +49,6 @@ class Settings(BaseSettings):
     # Postgres
     postgres_dsn: str = "postgresql+asyncpg://cashback:cashback@postgres:5432/cashback"
 
-    # ClickHouse
-    clickhouse_host: str = "clickhouse"
-    clickhouse_http_port: int = 8123
-    clickhouse_user: str = "cashback"
-    clickhouse_password: str = "cashback"
-    clickhouse_db: str = "cashback"
-
     # Redis
     redis_url: str = "redis://redis:6379/0"
 

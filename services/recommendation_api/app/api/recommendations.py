@@ -229,6 +229,8 @@ def _rationale(top: RecommendationItem) -> str:
             f"{lead} (топ-{len(factors)} по |SHAP|).")
 
 
+KAFKA_SEND_TIMEOUT_S = 2.0
+
 # B21/B26: «кому положена кампания» решает только eligible_campaigns
 # (статус и архив, окно дат, категория, таргет-сегменты, последнее согласие,
 # RFM, остаток бюджета и дневной лимит). Сумма покупки при выдаче неизвестна
@@ -631,10 +633,13 @@ async def _persist_and_emit(
         }
         try:
             import json as _json
-            await producer.send(
+            # Без тайм-аута send() ждёт метаданные топика до 40 с, если
+            # брокер пропал, — и вместе с ним ждёт клиент.
+            await asyncio.wait_for(producer.send(
                 settings.recommendations_topic,
                 key=str(user_id).encode("utf-8"),
                 value=_json.dumps(payload).encode("utf-8"),
-            )
+            ), timeout=KAFKA_SEND_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
-            log.warning("recommendations_publish_failed", error=str(exc))
+            log.warning("recommendations_publish_failed",
+                        error=f"{type(exc).__name__}: {exc}")

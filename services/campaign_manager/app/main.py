@@ -77,19 +77,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from redis.asyncio import Redis
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
 
-    import clickhouse_connect
-    ch_client: Any | None = None
-    try:
-        ch_client = clickhouse_connect.get_client(
-            host=settings.clickhouse_host,
-            port=settings.clickhouse_http_port,
-            username=settings.clickhouse_user,
-            password=settings.clickhouse_password,
-            database=settings.clickhouse_db,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("clickhouse_init_failed", error=str(exc))
-
     # Планировщику ClickHouse не нужен: дневной лимит соблюдают
     # eligible_campaigns и транзакция начисления, а не пауза кампании (B22).
     scheduler = CampaignScheduler(
@@ -127,7 +114,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = db_engine
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
-    app.state.ch_client = ch_client
     app.state.scheduler = scheduler
     app.state.event_broker = event_broker
     app.state.sse_bridge = sse_bridge

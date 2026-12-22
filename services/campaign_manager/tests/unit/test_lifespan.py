@@ -1,13 +1,12 @@
 """Lifespan приложения: деградированный старт и аккуратный shutdown.
 
-Стенд без ClickHouse/Kafka (или со сбоем планировщика) должен подниматься:
+Стенд без Kafka (или со сбоем планировщика) должен подниматься:
 API работает, недоступные компоненты логируются и пропускаются. Engine и
 sessionmaker — настоящие (``make_engine`` ленивый, к БД не подключается),
 именно из ``app.state.sessionmaker`` берёт сессию ``get_session_dep``.
 """
 from __future__ import annotations
 
-import clickhouse_connect
 import httpx
 import pytest
 import redis.asyncio
@@ -19,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 
 @pytest.mark.parametrize("shutdown_fails", [False, True])
-def test_lifespan_starts_without_clickhouse_and_kafka(monkeypatch, shutdown_fails):
+def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
     calls: list[str] = []
 
     def _maybe_fail(name: str) -> None:
@@ -52,12 +51,8 @@ def test_lifespan_starts_without_clickhouse_and_kafka(monkeypatch, shutdown_fail
         async def stop(self):
             _maybe_fail("bridge.stop")
 
-    def _no_clickhouse(**_kw):
-        raise ConnectionError("clickhouse unreachable")
-
     monkeypatch.setattr(redis.asyncio.Redis, "from_url",
                         classmethod(lambda cls, url, **kw: _Redis()))
-    monkeypatch.setattr(clickhouse_connect, "get_client", _no_clickhouse)
     monkeypatch.setattr(main, "CampaignScheduler", _Scheduler)
     monkeypatch.setattr(events, "AccrualStreamBridge", _Bridge)
 
@@ -69,8 +64,7 @@ def test_lifespan_starts_without_clickhouse_and_kafka(monkeypatch, shutdown_fail
         assert r.headers["x-request-id"] == "rid-42"
 
         state = app.state
-        assert state.ch_client is None                  # ClickHouse недоступен
-        # планировщику ClickHouse не нужен (B22): только PG, Redis и интервал
+        # планировщику нужны только PG, Redis и интервал (B22)
         assert state.scheduler.db_engine is state.db_engine
         assert state.scheduler.kwargs == {
             "redis_client": state.redis,

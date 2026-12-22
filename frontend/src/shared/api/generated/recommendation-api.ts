@@ -50,7 +50,7 @@ export interface paths {
         };
         /**
          * Ready
-         * @description Composite readiness — checks all hard dependencies.
+         * @description 503 only when a hard dependency is down; soft ones → ``degraded``.
          */
         get: operations["ready_health_ready_get"];
         put?: never;

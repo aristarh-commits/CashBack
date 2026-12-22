@@ -34,8 +34,13 @@ class UpstreamClientError(Exception):
         self.status_code = status_code
 
 
-# 4xx, которые говорят о перегрузке/таймауте апстрима, а не об ошибке запроса.
-_RETRYABLE_4XX = frozenset({408, 429})
+# Повторять можно только то, что апстрим точно не выполнил: GET
+# /recommendations не идемпотентен — занимает слоты R3/R4 и пишет строки
+# показа. Повтор после 500 или тайм-аута чтения тратил бы второй набор
+# офферов, а клиент первого не увидел бы. 503 rec_api отдаёт до записи
+# («модель не загружена»); 408/429 — перегрузка, а не ошибка запроса.
+_NOT_PROCESSED = frozenset({408, 429, 503})
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class CircuitBreaker:
@@ -51,6 +56,7 @@ class CircuitBreaker:
         self._reset = reset_seconds
         self._failures = 0
         self._opened_at: float | None = None
+        self._probing = False
         self._lock = asyncio.Lock()
 
     @property
@@ -61,33 +67,52 @@ class CircuitBreaker:
             return "half_open"
         return "open"
 
-    async def before_call(self) -> None:
-        if self.state == "open":
-            raise CircuitBreakerOpen(
-                f"breaker open ({self._failures} failures); retry in "
-                f"{int(self._reset - (time.monotonic() - (self._opened_at or 0)))}s"
-            )
+    async def before_call(self) -> bool:
+        """Admit the call; ``True`` — it is the half-open probe."""
+        async with self._lock:
+            state = self.state
+            if state == "open":
+                raise CircuitBreakerOpen(
+                    f"breaker open ({self._failures} failures); retry in "
+                    f"{int(self._reset - (time.monotonic() - (self._opened_at or 0)))}s"
+                )
+            if state == "half_open":
+                if self._probing:
+                    raise CircuitBreakerOpen("breaker half-open, probe in progress")
+                self._probing = True
+                return True
+            return False
 
     async def record_success(self) -> None:
         async with self._lock:
             self._failures = 0
             self._opened_at = None
+            self._probing = False
 
     async def record_failure(self) -> None:
         async with self._lock:
             self._failures += 1
-            if self._failures >= self._threshold and self._opened_at is None:
+            # Неудачная проба снова открывает breaker на весь reset_seconds;
+            # раньше он навсегда оставался half-open и пропускал всех.
+            if self._failures >= self._threshold and self.state != "open":
                 self._opened_at = time.monotonic()
                 log.warning("circuit_breaker_opened", failures=self._failures)
+            self._probing = False
+
+    def abandon_probe(self) -> None:
+        """The probe ended without a verdict (cancelled) — let another try."""
+        self._probing = False
 
 
 # ---------------------------------------------------------------------------
 class RecommendationClient:
-    """Calls the Recommendation API; retries on 5xx / network errors.
+    """Calls the Recommendation API behind a circuit breaker.
 
-    Only those (and 408/429) count as breaker failures; any other 4xx is
-    raised as :class:`UpstreamClientError` at once and leaves the breaker
-    as it was — the service answered, it is alive."""
+    5xx, 408/429 and network errors count as breaker failures, but only the
+    ones where the request was not processed (``_NOT_PROCESSED``,
+    ``_NOT_SENT``) are retried. Any other 4xx is raised as
+    :class:`UpstreamClientError` at once and leaves a closed breaker as it
+    was — the service answered, it is alive."""
 
     def __init__(
         self,
@@ -111,14 +136,12 @@ class RecommendationClient:
 
     # ------------------------------------------------------------------
     async def _call(self, fn: Callable[[], Awaitable[httpx.Response]]) -> dict:
-        await self._breaker.before_call()
+        probe = await self._breaker.before_call()
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._max_attempts),
                 wait=wait_exponential_jitter(initial=0.1, max=2.0),
-                retry=retry_if_exception_type(
-                    (httpx.HTTPError, _RetryableUpstream)
-                ),
+                retry=retry_if_exception_type((*_NOT_SENT, _RetryableUpstream)),
                 reraise=True,
             ):
                 with attempt:
@@ -126,17 +149,25 @@ class RecommendationClient:
                     code = response.status_code
                     where = (f"{response.request.method} {response.request.url} "
                              f"-> {code}")
-                    if code >= 500 or code in _RETRYABLE_4XX:
+                    if code in _NOT_PROCESSED:
                         raise _RetryableUpstream(where)
+                    if code >= 500:
+                        raise UpstreamServerError(where)
                     if code >= 400:
                         raise UpstreamClientError(code, where)
                     response.raise_for_status()
                     await self._breaker.record_success()
                     return response.json()
         except UpstreamClientError:
+            if probe:
+                await self._breaker.record_success()
             raise
         except Exception:
             await self._breaker.record_failure()
+            raise
+        except BaseException:      # отмена запроса: пробу не засчитываем
+            if probe:
+                self._breaker.abandon_probe()
             raise
 
     # ------------------------------------------------------------------
@@ -167,5 +198,9 @@ class RecommendationClient:
         return await self._call(_do)
 
 
-class _RetryableUpstream(Exception):
-    """Internal marker for 5xx responses so tenacity treats them as retryable."""
+class UpstreamServerError(Exception):
+    """Upstream failed (5xx) and may have done part of the work: no retry."""
+
+
+class _RetryableUpstream(UpstreamServerError):
+    """Upstream refused before doing anything: safe to retry."""
