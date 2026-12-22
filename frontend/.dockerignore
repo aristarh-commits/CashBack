@@ -1,0 +1,10 @@
+# `COPY . .` идёт после `npm ci`: без этого файла локальный node_modules
+# (другая платформа, другие версии) затирал бы установленный в образе.
+node_modules
+dist
+e2e
+test-results
+playwright-report
+*.tsbuildinfo
+.env
+.env.*

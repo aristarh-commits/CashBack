@@ -25,10 +25,18 @@ ENV VITE_CAMPAIGN_API_URL=/api/campaigns
 RUN npm run build
 
 # ---- Stage 2: nginx static serve ------------------------------------
-FROM nginx:1.27-alpine AS runtime
+# Непривилегированный образ: процесс — uid 101, pid и временные файлы в /tmp
+# (кластер запускает под только с runAsNonRoot).
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
-COPY --from=builder /app/dist        /usr/share/nginx/html
-COPY            nginx.conf            /etc/nginx/nginx.conf
+# Адреса API для шаблона nginx. Фильтр — чтобы envsubst не тронул
+# переменные самого nginx ($uri, $host, …).
+ENV CAMPAIGN_API_UPSTREAM=campaign-manager:8002 \
+    MOBILE_API_UPSTREAM=mobile-api:8003 \
+    NGINX_ENVSUBST_FILTER=^(CAMPAIGN|MOBILE)_API_UPSTREAM$
+
+COPY --from=builder /app/dist                    /usr/share/nginx/html
+COPY                nginx/default.conf.template  /etc/nginx/templates/default.conf.template
 
 EXPOSE 3000
 

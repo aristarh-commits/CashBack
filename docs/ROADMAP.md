@@ -376,7 +376,7 @@ SSE проще (нет upgrade, работает через nginx из коро�
    `campaign-manager-sse`, события `{type: 'stats', campaign_id,
    budget_spent, accepted_delta}` с батчингом раз в 2 с; heartbeat-комментарий
    каждые 15 с (иначе nginx рвёт idle-соединение); `proxy_buffering off` для
-   `/api/campaigns/events/` в `frontend/nginx.conf`.
+   `/api/campaigns/events/` в `frontend/nginx/default.conf.template`.
 2. Фронтенд: `useEventStream` (EventSource + invalidateQueries по
    `campaignKeys.all` с дебаунсом) — активен только в live-режиме; индикатор
    «обновлено N с назад» в TopBar.
