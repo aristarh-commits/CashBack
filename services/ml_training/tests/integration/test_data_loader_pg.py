@@ -142,7 +142,9 @@ def test_loader_query_returns_terminal_recommendations(pg_dsn, seeded):
     ours = df[df["user_id"].isin(seeded["users"])]
     assert dict(zip(ours["recommendation_id"], ours["response_status"])) == seeded["in_window"]
     assert ours["mcc_code"].str.len().eq(4).all()
-    assert (ours["age_seconds"] >= 0).all()
+    # B31: из Postgres — только ключи и метка, ни одного признака.
+    assert list(df.columns) == ["recommendation_id", "user_id", "campaign_id",
+                                "mcc_code", "response_status"]
 
 
 def test_build_pairs_with_sqlalchemy_asyncpg_dsn(pg_dsn, seeded):
@@ -162,4 +164,4 @@ def test_build_pairs_with_sqlalchemy_asyncpg_dsn(pg_dsn, seeded):
 
     assert len(X) == len(y) == len(seeded["in_window"])
     assert int(y.sum()) == 1  # the only in-window ACCEPTED
-    assert {"model_score", "age_seconds", "rfm_score", "mcc_code_int"} <= set(X.columns)
+    assert list(X.columns) == ["rfm_score", "mcc_code_int"]

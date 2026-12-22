@@ -66,3 +66,24 @@ async def test_explain_stays_404_for_user_without_features(rec_app, mint):
         f"/recommendations/{NEW_USER}/explain",
         headers=_auth(mint(iss="campaign-manager")))
     assert resp.status_code == 404
+
+
+async def test_feature_gap_is_reported_once_per_model_version(rec_app, mint, monkeypatch):
+    """B31: модель ждёт признак, которого нет в feature store, — warning."""
+    from app.api import recommendations as rec
+
+    from tests.unit.fakes import USER_ID
+
+    events: list[dict] = []
+    monkeypatch.setattr(rec.log, "warning",
+                        lambda event, **kw: events.append({"event": event, **kw}))
+    monkeypatch.setattr(rec, "_feature_gap_reported", set())
+    loaded, _ = await rec_app.app.state.model_watcher.get_for_user(USER_ID)
+    monkeypatch.setattr(loaded, "feature_columns",
+                        [*loaded.feature_columns, "model_score"])
+
+    for _ in range(2):
+        await _serve(rec_app, mint, uid=USER_ID)
+
+    gaps = [e for e in events if e["event"] == "feature_parity_gap"]
+    assert len(gaps) == 1 and gaps[0]["missing"] == ["model_score"]

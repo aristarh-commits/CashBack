@@ -99,6 +99,23 @@ class RecommendationResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# B31: признак, которого модель ждёт, а выдача не знает, молча становится 0
+# (так model_score/age_seconds из обучения были нулями при выдаче). Паритет
+# держат тесты ml_training/etl против DDL user_rfm_features; здесь — сигнал
+# в лог, если в проде всё же разошлось (раз на версию модели).
+_feature_gap_reported: set[str] = set()
+
+
+def _warn_feature_gap(version: str, columns: list[str], features: dict) -> None:
+    if version in _feature_gap_reported:
+        return
+    missing = [c for c in columns if c != "mcc_code_int" and c not in features]
+    if missing:
+        _feature_gap_reported.add(version)
+        log.warning("feature_parity_gap", model_version=version,
+                    n_missing=len(missing), missing=missing[:20])
+
+
 def _build_feature_matrix(
     user_features: dict,
     mcc_codes: list[str],
@@ -334,6 +351,8 @@ async def _recommend(
 
     cols = loaded.feature_columns or list(features.keys()) + ["mcc_code_int"]
     X = _build_feature_matrix(features, candidates, cols)
+    if not cold_start:
+        _warn_feature_gap(loaded.version, cols, features)
 
     if cold_start:
         proba = np.full(len(candidates), _base_value(loaded.explainer))

@@ -17,7 +17,10 @@ TERMINAL_STATUSES: tuple[str, ...] = ("ACCEPTED", "DECLINED", "EXPIRED", "SNOOZE
 
 
 # Pulled from PostgreSQL: one row per (user_id, recommendation), with the
-# recommendation's terminal response_status as label.
+# recommendation's terminal response_status as label. Only keys and the label:
+# no column of this row is a model feature (B31) — model_score (the previous
+# model's own output) and the row's age are unknown when serving, where they
+# used to be filled with 0.
 # ``response_status`` is the ``recommendation_response_status`` enum while the
 # statuses arrive as a text[] parameter; PostgreSQL has no ``enum = text``
 # operator, so the column is compared as text.
@@ -27,8 +30,6 @@ PG_RECOMMENDATIONS_SQL = """
         user_id::text             AS user_id,
         campaign_id::text         AS campaign_id,
         mcc_code,
-        model_score,
-        EXTRACT(EPOCH FROM (now() - generated_at))::float AS age_seconds,
         response_status::text     AS response_status
       FROM recommendations
      WHERE response_status::text = ANY(%s)
@@ -42,6 +43,22 @@ CH_RFM_SQL = """
       FROM user_rfm_features
      WHERE computed_at >= now() - INTERVAL {window_days} DAY
 """
+
+
+# Columns of user_rfm_features that are keys/bookkeeping, not features.
+RFM_NON_FEATURE_COLUMNS: frozenset[str] = frozenset({"user_id", "computed_at"})
+# The candidate's category, encoded the way recommendation_api encodes it.
+MCC_FEATURE = "mcc_code_int"
+
+
+def serving_feature_columns(rfm_columns) -> list[str]:
+    """The model's feature set: what recommendation_api has when it serves.
+
+    There a candidate row is the user's ``features:{user_id}`` payload (the
+    ETL's user_rfm_features row) plus ``mcc_code_int`` — nothing else, so
+    training uses exactly that (B31). Order: RFM columns as loaded, then MCC.
+    """
+    return [c for c in rfm_columns if c not in RFM_NON_FEATURE_COLUMNS] + [MCC_FEATURE]
 
 
 _SQLALCHEMY_DRIVER_RE = re.compile(r"^(postgres(?:ql)?)\+\w+://")
@@ -131,15 +148,11 @@ class TrainingDataLoader:
 
         # Hash mcc_code into an integer for tree-based models.
         merged["mcc_code"] = merged["mcc_code"].astype(str).str.zfill(4)
-        merged["mcc_code_int"] = (
+        merged[MCC_FEATURE] = (
             merged["mcc_code"].str.replace(r"\D", "0", regex=True).astype(int)
         )
 
-        drop_cols = {
-            "recommendation_id", "campaign_id", "mcc_code",
-            "response_status", "user_id", "computed_at", "accepted",
-        }
-        feature_cols = [c for c in merged.columns if c not in drop_cols]
+        feature_cols = serving_feature_columns(rfm.columns)
 
         X = merged[feature_cols].copy()
         # Convert numeric-like columns to float; coerce errors to 0.
