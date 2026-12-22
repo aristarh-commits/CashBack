@@ -5,6 +5,7 @@ API работает, недоступные компоненты логирую
 sessionmaker — настоящие (``make_engine`` ленивый, к БД не подключается),
 именно из ``app.state.sessionmaker`` берёт сессию ``get_session_dep``.
 """
+
 from __future__ import annotations
 
 import httpx
@@ -36,7 +37,7 @@ def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
             self.db_engine, self.kwargs = db_engine, kwargs
 
         def start(self):
-            raise RuntimeError("apscheduler broken")   # сбой старта не роняет API
+            raise RuntimeError("apscheduler broken")  # сбой старта не роняет API
 
         def shutdown(self):
             _maybe_fail("scheduler.shutdown")
@@ -51,13 +52,14 @@ def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
         async def stop(self):
             _maybe_fail("bridge.stop")
 
-    monkeypatch.setattr(redis.asyncio.Redis, "from_url",
-                        classmethod(lambda cls, url, **kw: _Redis()))
+    monkeypatch.setattr(
+        redis.asyncio.Redis, "from_url", classmethod(lambda cls, url, **kw: _Redis())
+    )
     monkeypatch.setattr(main, "CampaignScheduler", _Scheduler)
     monkeypatch.setattr(events, "AccrualStreamBridge", _Bridge)
 
     app = main.create_app()
-    with TestClient(app) as client:                     # запускает lifespan
+    with TestClient(app) as client:  # запускает lifespan
         r = client.get("/", headers={"X-Request-ID": "rid-42"})
         assert r.status_code == 200
         assert r.json()["request_id"] == "rid-42"
@@ -94,13 +96,11 @@ def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
         rec_api = state.rec_api_client
         assert isinstance(rec_api, httpx.AsyncClient)
         assert rec_api.base_url == get_settings().recommendation_api_url
-        assert rec_api.timeout == httpx.Timeout(
-            get_settings().recommendation_api_timeout_seconds)
+        assert rec_api.timeout == httpx.Timeout(get_settings().recommendation_api_timeout_seconds)
 
     # shutdown закрывает SSE-потоки и клиента rec_api
     assert app.state.event_broker.closed
     assert app.state.rec_api_client.is_closed
 
     # shutdown закрывает всё, даже если отдельные шаги падают
-    assert calls == ["scheduler.init", "bridge.stop", "scheduler.shutdown",
-                     "redis.aclose"]
+    assert calls == ["scheduler.init", "bridge.stop", "scheduler.shutdown", "redis.aclose"]

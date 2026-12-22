@@ -4,6 +4,7 @@
 корзина→децили, дельта-тренд и pending-контракт воронки (доставлено, но нет
 откликов → пост-доставочные стадии «ждут данных»).
 """
+
 from __future__ import annotations
 
 from app.api.analytics import (
@@ -30,7 +31,7 @@ def test_deciles_for_none_without_filter():
 def test_delta_pct():
     assert _delta_pct(110, 100, n_now=110, n_prev=100) == 10.0
     assert _delta_pct(80, 100, n_now=80, n_prev=100) == -20.0
-    assert _delta_pct(5, 0, n_now=50, n_prev=50) is None      # нет базы
+    assert _delta_pct(5, 0, n_now=50, n_prev=50) is None  # нет базы
 
 
 def test_delta_pct_is_none_on_small_base():
@@ -43,8 +44,11 @@ def test_delta_pct_is_none_on_small_base():
 
 # ── funnel pending contract ───────────────────────────────────────────────────
 def _steps(target, received, opened, accepted, transacted, paid):
-    return _funnel_steps(dict(zip(FUNNEL_STAGES, (
-        target, received, opened, accepted, transacted, paid), strict=True)))
+    return _funnel_steps(
+        dict(
+            zip(FUNNEL_STAGES, (target, received, opened, accepted, transacted, paid), strict=True)
+        )
+    )
 
 
 def test_funnel_marks_post_delivery_pending_when_no_response():
@@ -72,8 +76,14 @@ def test_funnel_paid_stage_pending_until_settled():
     # Начисления есть, выплат нет (PENDING → PAID в контуре не моделируется):
     # последняя стадия «ждёт данных», а не провал воронки.
     pending = {s.name: s.pending for s in _steps(2000, 1000, 500, 200, 100, 0)}
-    assert pending == {"target_audience": False, "received": False, "opened": False,
-                       "accepted": False, "transacted": False, "cashback_paid": True}
+    assert pending == {
+        "target_audience": False,
+        "received": False,
+        "opened": False,
+        "accepted": False,
+        "transacted": False,
+        "cashback_paid": True,
+    }
 
 
 def test_funnel_drop_off_is_share_of_previous_step():

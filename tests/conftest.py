@@ -14,6 +14,7 @@ Usage in a test module::
         dsn = postgres_container.get_connection_url()
         ...
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -69,8 +70,7 @@ CLICKHOUSE_MIGRATIONS = _REPO_ROOT / "infrastructure" / "clickhouse" / "migratio
 def _infra_unavailable(reason: str) -> NoReturn:
     """Skip locally, fail under CI: integration tests must really run there."""
     if os.getenv("CI", "").strip().lower() in {"1", "true", "yes"}:
-        pytest.fail(f"{reason} — integration tests must not be skipped in CI",
-                    pytrace=False)
+        pytest.fail(f"{reason} — integration tests must not be skipped in CI", pytrace=False)
     pytest.skip(reason)
 
 
@@ -103,6 +103,7 @@ def _free_port() -> int:
 def require_tool():
     """``shutil.which`` for host tools (make, openssl, docker …): a missing
     one skips locally and fails under CI, like the container fixtures."""
+
     def _which(name: str) -> str:
         path = shutil.which(name)
         if path is None:
@@ -117,6 +118,7 @@ def _docker_available() -> bool:
     """Detect whether Docker is reachable. Skips heavy fixtures if not."""
     try:
         import docker  # type: ignore[import]
+
         client = docker.from_env()
         client.ping()
         return True
@@ -150,8 +152,9 @@ def clickhouse_container(_docker_available):
     if not _docker_available:
         _infra_unavailable("Docker is not available — skipping testcontainers fixture")
     ClickHouseContainer = _tc("clickhouse", "ClickHouseContainer")
-    with ClickHouseContainer(CLICKHOUSE_IMAGE, username="cashback",
-                             password="cashback", dbname="cashback") as ch:
+    with ClickHouseContainer(
+        CLICKHOUSE_IMAGE, username="cashback", password="cashback", dbname="cashback"
+    ) as ch:
         yield ch
 
 
@@ -181,20 +184,21 @@ def kafka_container(_docker_available):
             .with_env("KAFKA_NODE_ID", "1")
             .with_env("KAFKA_PROCESS_ROLES", "broker,controller")
             .with_env("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
-            .with_env("KAFKA_LISTENERS",
-                      "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094")
-            .with_env("KAFKA_ADVERTISED_LISTENERS",
-                      f"INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:{port}")
-            .with_env("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
-                      "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT")
+            .with_env("KAFKA_LISTENERS", "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094")
+            .with_env(
+                "KAFKA_ADVERTISED_LISTENERS", f"INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:{port}"
+            )
+            .with_env(
+                "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
+                "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT",
+            )
             .with_env("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
             .with_env("KAFKA_INTER_BROKER_LISTENER_NAME", "INTERNAL")
             .with_env("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
             .with_env("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
             .with_env("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
             .with_env("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
-            .waiting_for(LogMessageWaitStrategy(r"Kafka Server started")
-                         .with_startup_timeout(120))
+            .waiting_for(LogMessageWaitStrategy(r"Kafka Server started").with_startup_timeout(120))
         )
         with container:
             container.bootstrap_server = f"127.0.0.1:{port}"
@@ -214,11 +218,9 @@ def schema_registry_container(kafka_container):
         .with_exposed_ports(8081)
         .with_env("SCHEMA_REGISTRY_HOST_NAME", "schema-registry")
         .with_env("SCHEMA_REGISTRY_LISTENERS", "http://0.0.0.0:8081")
-        .with_env("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS",
-                  "PLAINTEXT://kafka:9092")
+        .with_env("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", "PLAINTEXT://kafka:9092")
         .with_env("SCHEMA_REGISTRY_KAFKASTORE_TOPIC", "_schemas")
-        .waiting_for(HttpWaitStrategy(8081, "/subjects")
-                     .with_startup_timeout(180))
+        .waiting_for(HttpWaitStrategy(8081, "/subjects").with_startup_timeout(180))
     )
     with container:
         yield container
@@ -230,7 +232,8 @@ def schema_registry_container(kafka_container):
 @pytest.fixture(scope="session")
 def postgres_dsn(postgres_container) -> str:
     return postgres_container.get_connection_url().replace(
-        "postgresql+psycopg2", "postgresql+asyncpg",
+        "postgresql+psycopg2",
+        "postgresql+asyncpg",
     )
 
 
@@ -250,11 +253,12 @@ def migrated_postgres_dsn(postgres_container) -> str:
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=_REPO_ROOT / "db_migrations",
         env={**os.environ, "POSTGRES_DSN": f"postgresql://{auth}@{where}"},
-        capture_output=True, text=True, timeout=180,
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
     if proc.returncode != 0:
-        pytest.fail(f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}",
-                    pytrace=False)
+        pytest.fail(f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}", pytrace=False)
     return f"postgresql+asyncpg://{auth}@{where}"
 
 
@@ -289,7 +293,8 @@ def migrated_clickhouse_url(clickhouse_url) -> dict[str, Any]:
     try:
         for path in sorted(CLICKHOUSE_MIGRATIONS.glob("*.sql")):
             body = "\n".join(
-                line for line in path.read_text(encoding="utf-8").splitlines()
+                line
+                for line in path.read_text(encoding="utf-8").splitlines()
                 if not line.lstrip().startswith("--")
             )
             for stmt in (s.strip() for s in body.split(";")):

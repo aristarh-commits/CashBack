@@ -20,6 +20,7 @@
   недоступен → 503 (fail-closed, как у refresh): realtime опционален,
   дашборд опрашивает API сам.
 """
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -64,8 +65,10 @@ async def _stream_access(claims: dict[str, Any], session: AsyncSession) -> AuthU
     трогает)."""
     user = await authenticate_sse_claims(claims, session)
     if not (await permissions_for(user.role, session))["dashboard"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail=f"role {user.role} lacks permission 'dashboard'")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"role {user.role} lacks permission 'dashboard'",
+        )
     return user
 
 
@@ -73,31 +76,35 @@ async def _use_once(request: Request, claims: dict[str, Any]) -> None:
     """Гасит ``jti`` sse-токена: второе подключение с ним — 401."""
     jti = claims.get("jti")
     if not (isinstance(jti, str) and jti):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="invalid or expired token",
-                            headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     redis = getattr(request.app.state, "redis", None)
     try:
         if redis is None:
             raise ConnectionError("redis client is not initialised")
-        fresh = await redis.set(f"auth:sse_used:{jti}", "1", nx=True,
-                                ex=SSE_TOKEN_TTL_SECONDS)
+        fresh = await redis.set(f"auth:sse_used:{jti}", "1", nx=True, ex=SSE_TOKEN_TTL_SECONDS)
     except (RedisError, OSError) as exc:
         log.error("session_store_unavailable", error=str(exc))
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail="session store unavailable",
-                            headers={"Retry-After": "5"}) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="session store unavailable",
+            headers={"Retry-After": "5"},
+        ) from exc
     if not fresh:
         log.warning("sse_token_reused", sub=claims.get("sub"))
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="sse token already used",
-                            headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="sse token already used",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 async def require_sse_token(
     request: Request,
-    token: str | None = Query(default=None,
-                              description="sse-токен из POST /events/token"),
+    token: str | None = Query(default=None, description="sse-токен из POST /events/token"),
 ) -> AuthUser:
     """sse-токен из ``?token=``: те же проверки по БД, что у access-токена,
     право ``dashboard`` и одноразовость.
@@ -137,8 +144,7 @@ def _revalidator(request: Request, user: AuthUser) -> Callable[[], Awaitable[boo
 async def issue_stream_token(
     user: AuthUser = Depends(require_permission("dashboard")),
 ) -> SseTokenResponse:
-    return SseTokenResponse(token=issue_sse_token(user),
-                            expires_in=SSE_TOKEN_TTL_SECONDS)
+    return SseTokenResponse(token=issue_sse_token(user), expires_in=SSE_TOKEN_TTL_SECONDS)
 
 
 @router.get("/stream")
@@ -151,13 +157,20 @@ async def stream(
         # Подписка — до ответа: отказ ещё можно отдать статусом 503/429.
         q = broker.subscribe(owner=user.user_id)
     except SubscriptionRefused as exc:
-        log.warning("sse_subscription_refused", reason=str(exc), sub=user.user_id,
-                    subscribers=broker.n_subscribers)
-        code = (status.HTTP_429_TOO_MANY_REQUESTS
-                if isinstance(exc, TooManyUserSubscriptions)
-                else status.HTTP_503_SERVICE_UNAVAILABLE)
-        raise HTTPException(status_code=code, detail=str(exc),
-                            headers={"Retry-After": "5"}) from exc
+        log.warning(
+            "sse_subscription_refused",
+            reason=str(exc),
+            sub=user.user_id,
+            subscribers=broker.n_subscribers,
+        )
+        code = (
+            status.HTTP_429_TOO_MANY_REQUESTS
+            if isinstance(exc, TooManyUserSubscriptions)
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+        raise HTTPException(
+            status_code=code, detail=str(exc), headers={"Retry-After": "5"}
+        ) from exc
     return StreamingResponse(
         sse_response_stream(broker, q, revalidate=_revalidator(request, user)),
         media_type="text/event-stream",

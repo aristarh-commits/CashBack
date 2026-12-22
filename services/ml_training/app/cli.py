@@ -13,6 +13,7 @@
 a gate (the JSON says which and why). Non-zero — an error: data missing,
 MLflow unreachable, or a failed promotion (Production restored).
 """
+
 from __future__ import annotations
 
 import json
@@ -27,8 +28,7 @@ from app.settings import get_settings
 structlog.configure(
     wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
 )
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s %(levelname)-7s %(name)s | %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s | %(message)s")
 log = structlog.get_logger("ml.cli")
 
 
@@ -106,10 +106,19 @@ def promote_cmd(run_id: str) -> None:
     from app.promote_model import evaluate_and_promote
 
     cfg = get_settings()
-    decision = evaluate_and_promote(run_id, tracking_uri=cfg.mlflow_tracking_uri,
-                                    min_auc=cfg.min_cv_auc)
-    click.echo(json.dumps({"run_id": run_id, "promoted": decision.promoted,
-                           "reason": decision.reason, "version": decision.version}))
+    decision = evaluate_and_promote(
+        run_id, tracking_uri=cfg.mlflow_tracking_uri, min_auc=cfg.min_cv_auc
+    )
+    click.echo(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "promoted": decision.promoted,
+                "reason": decision.reason,
+                "version": decision.version,
+            }
+        )
+    )
     sys.exit(0 if decision.promoted else 2)
 
 
@@ -161,8 +170,9 @@ def train_all_cmd(experiment: str) -> None:
     log.info("lgbm_done", run_id=lgbm_run_id)
 
     # ---- Promote -------------------------------------------------------
-    decision = evaluate_and_promote(lgbm_run_id, tracking_uri=cfg.mlflow_tracking_uri,
-                                    min_auc=cfg.min_cv_auc)
+    decision = evaluate_and_promote(
+        lgbm_run_id, tracking_uri=cfg.mlflow_tracking_uri, min_auc=cfg.min_cv_auc
+    )
     click.echo(
         json.dumps(
             {

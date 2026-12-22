@@ -4,6 +4,7 @@
 по daily_limit из планировщика убрана (этап C, B22): лимит соблюдают
 eligible_campaigns и транзакция начисления — см. test_scheduling_jobs.py.
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -29,9 +30,14 @@ _BASE = dict(
 
 # ── schema validation ─────────────────────────────────────────────────────────
 def test_create_accepts_wizard_fields():
-    c = CampaignCreate(**_BASE, daily_limit="50000", auto_pause=False,
-                       rfm_min=2, rfm_max=4,
-                       min_tx_amounts={"5411": "700"})
+    c = CampaignCreate(
+        **_BASE,
+        daily_limit="50000",
+        auto_pause=False,
+        rfm_min=2,
+        rfm_max=4,
+        min_tx_amounts={"5411": "700"},
+    )
     assert c.daily_limit == 50000
     assert c.auto_pause is False
     assert c.min_tx_amounts["5411"] == 700
@@ -49,7 +55,7 @@ def test_create_rejects_daily_limit_over_budget():
 
 def test_create_rejects_rfm_out_of_range():
     with pytest.raises(ValidationError):
-        CampaignCreate(**_BASE, rfm_min=0)   # квантили 1..5
+        CampaignCreate(**_BASE, rfm_min=0)  # квантили 1..5
     with pytest.raises(ValidationError):
         CampaignCreate(**_BASE, rfm_max=6)
 
@@ -65,8 +71,11 @@ def test_patch_is_checked_on_the_merged_draft():
         merged_draft(_draft_row(rfm_min=5), {"5411": None}, CampaignUpdate(rfm_max=1))
     assert err.value.status_code == 422
     assert err.value.detail == "rfm_min must be ≤ rfm_max"
-    draft = merged_draft(_draft_row(rfm_min=5), {"5411": None},
-                         CampaignUpdate(rfm_min=1, rfm_max=3, daily_limit="10"))
+    draft = merged_draft(
+        _draft_row(rfm_min=5),
+        {"5411": None},
+        CampaignUpdate(rfm_min=1, rfm_max=3, daily_limit="10"),
+    )
     assert (draft.rfm_min, draft.rfm_max, draft.daily_limit) == (1, 3, 10)
 
 
@@ -78,8 +87,11 @@ def test_patch_null_in_required_field_is_422():
 
 def test_patch_keeps_own_category_minimums():
     row = _draft_row(min_transaction_amount="100")
-    draft = merged_draft(row, {"5411": Decimal("700"), "5812": Decimal("100")},
-                         CampaignUpdate(min_transaction_amount="50"))
+    draft = merged_draft(
+        row,
+        {"5411": Decimal("700"), "5812": Decimal("100")},
+        CampaignUpdate(min_transaction_amount="50"),
+    )
     # у 5812 минимум был общим — он и меняется вслед за общим
     assert draft.min_tx_amounts == {"5411": 700}
     assert draft.min_transaction_amount == 50

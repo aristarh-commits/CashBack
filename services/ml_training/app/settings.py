@@ -1,4 +1,5 @@
 """Centralised configuration for the ML training service."""
+
 from __future__ import annotations
 
 import os

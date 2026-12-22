@@ -11,6 +11,7 @@ B52), Redis и Kafka-продюсер; клиент — владелец офф�
 ключа независимо от команды (SETEX или Lua-скрипт): запись не дошла, дошла
 без ответа, «зависла» и дошла позже.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +80,9 @@ class FakeRecommendationsDB:
         row = self.rows[rid]
         exp = row["expires_at"]
         return SimpleNamespace(
-            rid=rid, **row, expired=exp is None or exp <= self.now,
+            rid=rid,
+            **row,
+            expired=exp is None or exp <= self.now,
         )
 
     def begin(self) -> _FakeTx:
@@ -112,8 +115,11 @@ class _FakeConn:
         sql = " ".join(str(clause).split())
         rid = str(params["rid"])
         row = self._db.rows.get(rid)
-        if row is not None and "user_id = :uid" in sql.split(" WHERE ", 1)[-1] \
-                and row["user_id"] != str(params["uid"]):
+        if (
+            row is not None
+            and "user_id = :uid" in sql.split(" WHERE ", 1)[-1]
+            and row["user_id"] != str(params["uid"])
+        ):
             row = None  # чужая строка под фильтром владельца не видна
         if sql.startswith("SELECT"):
             return _Result([self._db.view(rid)] if row else [])
@@ -142,11 +148,11 @@ class _FakeConn:
             row["responded_at"] = self._db.now
         if "snoozed_until = CASE WHEN CAST(:snooze AS boolean)" in set_part:
             row["snoozed_until"] = (
-                self._db.now + timedelta(days=params["snooze_days"])
-                if params["snooze"] else None)
+                self._db.now + timedelta(days=params["snooze_days"]) if params["snooze"] else None
+            )
         if "channel = :channel" in set_part:
             row["channel"] = params["channel"]
-        elif "COALESCE(channel," in set_part:     # B29: канал показа не меняется
+        elif "COALESCE(channel," in set_part:  # B29: канал показа не меняется
             row["channel"] = row["channel"] or params["channel"]
         return _Result([self._db.view(rid)] if "RETURNING" in sql else [])
 
@@ -266,18 +272,24 @@ async def env():
 
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(
-        transport=transport, base_url="http://test",
+        transport=transport,
+        base_url="http://test",
         headers=bearer(make_token(sub=str(owner))),
     ) as client:
         yield SimpleNamespace(
-            client=client, db=db, redis=redis, producer=producer,
-            settings=app.state.settings, owner=owner,
+            client=client,
+            db=db,
+            redis=redis,
+            producer=producer,
+            settings=app.state.settings,
+            owner=owner,
         )
 
 
 async def _respond(env, rid: uuid.UUID, action: str) -> httpx.Response:
     return await env.client.post(
-        f"/v1/mobile/recommendations/{rid}/respond", json={"action": action},
+        f"/v1/mobile/recommendations/{rid}/respond",
+        json={"action": action},
     )
 
 
@@ -361,12 +373,14 @@ async def test_other_users_recommendation_is_404_like_unknown(env, action):
     _assert_no_side_effects(env)
 
 
-@pytest.mark.parametrize(("status", "expires_in"), [
-    ("ACCEPTED", timedelta(hours=2)),   # иначе было бы 409
-    ("PENDING", timedelta(seconds=-1)),  # иначе было бы 410
-])
-async def test_other_users_answered_or_expired_offer_does_not_leak_state(
-        env, status, expires_in):
+@pytest.mark.parametrize(
+    ("status", "expires_in"),
+    [
+        ("ACCEPTED", timedelta(hours=2)),  # иначе было бы 409
+        ("PENDING", timedelta(seconds=-1)),  # иначе было бы 410
+    ],
+)
+async def test_other_users_answered_or_expired_offer_does_not_leak_state(env, status, expires_in):
     rid = env.db.add(user_id=uuid.uuid4(), status=status, expires_in=expires_in)
 
     resp = await _respond(env, rid, "ACCEPTED")
@@ -378,7 +392,8 @@ async def test_other_users_answered_or_expired_offer_does_not_leak_state(
 async def test_owner_still_responds_after_foreign_attempt(env):
     rid = env.db.add()
     foreign = await env.client.post(
-        f"/v1/mobile/recommendations/{rid}/respond", json={"action": "DECLINED"},
+        f"/v1/mobile/recommendations/{rid}/respond",
+        json={"action": "DECLINED"},
         headers=bearer(make_token(sub=str(uuid.uuid4()))),
     )
     assert foreign.status_code == 404, foreign.text
@@ -447,7 +462,7 @@ async def test_snoozed_offer_can_be_accepted_once_before_it_resurfaces(env):
     assert accept.status_code == 200, accept.text
     assert accept.json()["accepted_offer_key"] in env.redis.store
     assert env.db.rows[str(rid)]["response_status"] == "ACCEPTED"
-    assert env.db.rows[str(rid)]["snoozed_until"] is None   # больше не всплывёт
+    assert env.db.rows[str(rid)]["snoozed_until"] is None  # больше не всплывёт
 
     env.redis.store.clear()  # listener начислил кэшбэк и удалил ключ
 
@@ -482,7 +497,8 @@ async def test_snooze_survives_without_any_in_process_job(env):
     again = await _respond(env, rid, "SNOOZE")
     assert again.status_code == 200, again.text
     assert env.db.rows[str(rid)]["snoozed_until"] == (
-        env.db.now + timedelta(days=env.settings.snooze_days))
+        env.db.now + timedelta(days=env.settings.snooze_days)
+    )
 
     later = await _respond(env, rid, "ACCEPTED")
     assert later.status_code == 200, later.text
@@ -545,28 +561,39 @@ async def test_offer_without_expires_at_is_not_activated(env):
 
 
 def _state(response_status: str, *, expired: bool, category_taken: bool = False):
-    return SimpleNamespace(response_status=response_status, expired=expired,
-                           category_taken=category_taken)
+    return SimpleNamespace(
+        response_status=response_status, expired=expired, category_taken=category_taken
+    )
 
 
-@pytest.mark.parametrize(("current", "code", "detail"), [
-    (_state("PENDING", expired=False, category_taken=True), 409,
-     "another accepted offer in this category is still active"),
-    (None, 404, "recommendation not found"),
-    (_state("PENDING", expired=True), 410, "recommendation expired"),
-    (_state("EXPIRED", expired=False), 410, "recommendation expired"),
-    # UPDATE не прошёл, а оффер открыт (PENDING/SNOOZE) и не истёк — строку
-    # изменили между UPDATE и SELECT: конфликт, повтор получит итоговый ответ.
-    (_state("PENDING", expired=False), 409,
-     "recommendation changed concurrently, retry"),
-    (_state("SNOOZE", expired=True), 410, "recommendation expired"),
-    (_state("SNOOZE", expired=False), 409,
-     "recommendation changed concurrently, retry"),
-    (_state("ACCEPTED", expired=True), 409,
-     "recommendation already responded (status=ACCEPTED)"),
-    (_state("DECLINED", expired=False), 409,
-     "recommendation already responded (status=DECLINED)"),
-])
+@pytest.mark.parametrize(
+    ("current", "code", "detail"),
+    [
+        (
+            _state("PENDING", expired=False, category_taken=True),
+            409,
+            "another accepted offer in this category is still active",
+        ),
+        (None, 404, "recommendation not found"),
+        (_state("PENDING", expired=True), 410, "recommendation expired"),
+        (_state("EXPIRED", expired=False), 410, "recommendation expired"),
+        # UPDATE не прошёл, а оффер открыт (PENDING/SNOOZE) и не истёк — строку
+        # изменили между UPDATE и SELECT: конфликт, повтор получит итоговый ответ.
+        (_state("PENDING", expired=False), 409, "recommendation changed concurrently, retry"),
+        (_state("SNOOZE", expired=True), 410, "recommendation expired"),
+        (_state("SNOOZE", expired=False), 409, "recommendation changed concurrently, retry"),
+        (
+            _state("ACCEPTED", expired=True),
+            409,
+            "recommendation already responded (status=ACCEPTED)",
+        ),
+        (
+            _state("DECLINED", expired=False),
+            409,
+            "recommendation already responded (status=DECLINED)",
+        ),
+    ],
+)
 def test_rejection_maps_current_state_to_status_code(current, code, detail):
     exc = mobile._respond_rejection(current)
     assert (exc.status_code, exc.detail) == (code, detail)
@@ -637,8 +664,7 @@ async def test_failed_activation_keeps_other_offer_key_for_same_mcc(env):
     rid = env.db.add()
     row = env.db.rows[str(rid)]
     key = f"accepted_offers:{row['user_id']}:5411"
-    other = json.dumps({"campaign_id": str(uuid.uuid4()),
-                        "recommendation_id": str(uuid.uuid4())})
+    other = json.dumps({"campaign_id": str(uuid.uuid4()), "recommendation_id": str(uuid.uuid4())})
     env.redis.store[key] = other
     env.redis.fail_write = True
 

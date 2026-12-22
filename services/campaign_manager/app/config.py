@@ -1,4 +1,5 @@
 """Pydantic-settings configuration for the Campaign Manager."""
+
 from __future__ import annotations
 
 import json
@@ -10,10 +11,16 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Значения-заглушки из старых .env.example / compose / helm (B19): с любым из
 # них токен подделывает каждый, кто читал репозиторий.
-KNOWN_DEFAULT_SECRETS = frozenset({
-    "dev-secret-change-me", "please-change-me", "change-me", "changeme",
-    "secret", "test-secret",
-})
+KNOWN_DEFAULT_SECRETS = frozenset(
+    {
+        "dev-secret-change-me",
+        "please-change-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "test-secret",
+    }
+)
 MIN_SECRET_BYTES = 32
 
 
@@ -34,8 +41,7 @@ def check_secret(name: str, value: str) -> None:
 class Settings(BaseSettings):
     # hide_input_in_errors: ValidationError иначе печатает input_value —
     # то есть сам секрет — в лог упавшего старта.
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore",
-                                      hide_input_in_errors=True)
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     # API
     api_host: str = "0.0.0.0"
@@ -94,8 +100,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _distinct_secrets(self) -> Settings:
-        if (self.jwt_secret.get_secret_value()
-                == self.service_jwt_secret.get_secret_value()):
+        if self.jwt_secret.get_secret_value() == self.service_jwt_secret.get_secret_value():
             raise ValueError("JWT_SECRET and SERVICE_JWT_SECRET must differ")
         return self
 

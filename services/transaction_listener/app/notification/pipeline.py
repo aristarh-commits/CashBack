@@ -5,6 +5,7 @@ Chain of Responsibility: ``ChannelSelector`` walks an ordered list of
 ``can_handle`` (matches the user's allowed channels) and successfully
 ``deliver``\\s wins; subsequent adapters are skipped.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -72,7 +73,9 @@ class NotificationAdapter(ABC):
 
     @abstractmethod
     async def deliver(
-        self, rec: Recommendation, prefs: UserPreferences,
+        self,
+        rec: Recommendation,
+        prefs: UserPreferences,
     ) -> bool:  # pragma: no cover - abstract
         ...
 
@@ -85,8 +88,7 @@ class PushAdapter(NotificationAdapter):
 
     name = "push"
 
-    def __init__(self, http_client: Any = None,
-                 endpoint: str = "", token: str = "") -> None:
+    def __init__(self, http_client: Any = None, endpoint: str = "", token: str = "") -> None:
         self._http = http_client
         self._endpoint = endpoint
         self._token = token
@@ -100,8 +102,7 @@ class PushAdapter(NotificationAdapter):
             "notification": {
                 "title": rec.campaign_name,
                 "body": (
-                    f"Кэшбэк {rec.cashback_rate or 0}% по категории "
-                    f"{rec.mcc_code} ждёт вас!"
+                    f"Кэшбэк {rec.cashback_rate or 0}% по категории " f"{rec.mcc_code} ждёт вас!"
                 ),
             },
             "data": {
@@ -119,8 +120,7 @@ class PushAdapter(NotificationAdapter):
                     timeout=5.0,
                 )
                 ok = 200 <= resp.status_code < 300
-                DELIVERY.labels(channel=self.name,
-                                outcome="ok" if ok else "fcm_error").inc()
+                DELIVERY.labels(channel=self.name, outcome="ok" if ok else "fcm_error").inc()
                 return ok
             except Exception as exc:  # noqa: BLE001
                 log.warning("push_failed", error=str(exc))
@@ -152,16 +152,14 @@ class EmailAdapter(NotificationAdapter):
     async def deliver(self, rec: Recommendation, prefs: UserPreferences) -> bool:
         try:
             tpl = self._env.get_template("cashback_offer.html")
-            html = tpl.render(rec=rec, user=prefs,
-                              now=datetime.now(UTC))
+            html = tpl.render(rec=rec, user=prefs, now=datetime.now(UTC))
         except Exception as exc:  # noqa: BLE001
             log.warning("template_failed", error=str(exc))
             DELIVERY.labels(channel=self.name, outcome="template_error").inc()
             return False
 
         path = self._sent_dir / (
-            f"{datetime.now(UTC):%Y%m%dT%H%M%S}_"
-            f"{prefs.user_id}_{uuid.uuid4().hex[:8]}.html"
+            f"{datetime.now(UTC):%Y%m%dT%H%M%S}_" f"{prefs.user_id}_{uuid.uuid4().hex[:8]}.html"
         )
 
         def _write() -> None:
@@ -187,8 +185,7 @@ class SmsAdapter(NotificationAdapter):
 
     async def deliver(self, rec: Recommendation, prefs: UserPreferences) -> bool:
         text = (
-            f"Кэшбэк {rec.cashback_rate or 0}% по MCC {rec.mcc_code} — "
-            f"подробнее в приложении."
+            f"Кэшбэк {rec.cashback_rate or 0}% по MCC {rec.mcc_code} — " f"подробнее в приложении."
         )
         log.info("sms_sent_stub", phone=prefs.phone, text=text)
         DELIVERY.labels(channel=self.name, outcome="stub").inc()
@@ -268,7 +265,9 @@ class ChannelSelector:
             except Exception as exc:  # noqa: BLE001
                 log.warning(
                     "adapter_exception",
-                    adapter=adapter.name, error=str(exc), user_id=prefs.user_id,
+                    adapter=adapter.name,
+                    error=str(exc),
+                    user_id=prefs.user_id,
                 )
                 continue
             if ok:

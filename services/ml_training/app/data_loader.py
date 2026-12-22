@@ -1,4 +1,5 @@
 """Build the training dataset by joining CH RFM features with PG recommendations."""
+
 from __future__ import annotations
 
 import logging
@@ -113,9 +114,7 @@ class TrainingDataLoader:
             return pd.DataFrame()
         # Keep the most recent row per user (ReplacingMergeTree may still
         # have duplicates before a merge runs).
-        df = df.sort_values("computed_at").drop_duplicates(
-            subset=["user_id"], keep="last"
-        )
+        df = df.sort_values("computed_at").drop_duplicates(subset=["user_id"], keep="last")
         df["user_id"] = df["user_id"].astype(str)
         log.info("loaded_rfm_features", rows=len(df), cols=df.shape[1])
         return df
@@ -132,9 +131,7 @@ class TrainingDataLoader:
                 "run scripts/seed_recommendations.py first"
             )
         if rfm.empty:
-            raise RuntimeError(
-                "user_rfm_features is empty — run the daily ETL first"
-            )
+            raise RuntimeError("user_rfm_features is empty — run the daily ETL first")
 
         merged = recs.merge(rfm, on="user_id", how="inner")
         if merged.empty:
@@ -148,9 +145,7 @@ class TrainingDataLoader:
 
         # Hash mcc_code into an integer for tree-based models.
         merged["mcc_code"] = merged["mcc_code"].astype(str).str.zfill(4)
-        merged[MCC_FEATURE] = (
-            merged["mcc_code"].str.replace(r"\D", "0", regex=True).astype(int)
-        )
+        merged[MCC_FEATURE] = merged["mcc_code"].str.replace(r"\D", "0", regex=True).astype(int)
 
         feature_cols = serving_feature_columns(rfm.columns)
 
@@ -163,7 +158,8 @@ class TrainingDataLoader:
         y = merged["accepted"].astype(int)
         log.info(
             "built_pairs",
-            rows=len(X), features=X.shape[1],
+            rows=len(X),
+            features=X.shape[1],
             positive_rate=float(y.mean()),
         )
         return X, y

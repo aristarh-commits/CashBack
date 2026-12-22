@@ -26,6 +26,7 @@ transaction_listener при каждом начислении) и ``offer.accept
   (учётка активна, ``ver`` текущий, право dashboard) и закрывается, если
   его больше нет: раньше проверка была только при подключении.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -70,8 +71,9 @@ class TooManyUserSubscriptions(SubscriptionRefused):
 class EventBroker:
     """Fan-out очередей: одна на активное SSE-соединение."""
 
-    def __init__(self, *, max_subscribers: int | None = None,
-                 max_per_user: int | None = None) -> None:
+    def __init__(
+        self, *, max_subscribers: int | None = None, max_per_user: int | None = None
+    ) -> None:
         self._subscribers: set[asyncio.Queue] = set()
         self._owners: dict[asyncio.Queue, str] = {}
         self._per_user: Counter[str] = Counter()
@@ -82,11 +84,13 @@ class EventBroker:
     def subscribe(self, owner: str | None = None) -> asyncio.Queue:
         if self._closed:
             raise SubscriptionRefused("server is shutting down")
-        if (self._max_subscribers is not None
-                and len(self._subscribers) >= self._max_subscribers):
+        if self._max_subscribers is not None and len(self._subscribers) >= self._max_subscribers:
             raise SubscriptionRefused("too many event stream subscribers")
-        if (owner is not None and self._max_per_user is not None
-                and self._per_user[owner] >= self._max_per_user):
+        if (
+            owner is not None
+            and self._max_per_user is not None
+            and self._per_user[owner] >= self._max_per_user
+        ):
             raise TooManyUserSubscriptions("too many event streams for this user")
         q: asyncio.Queue = asyncio.Queue(maxsize=MAX_QUEUE)
         self._subscribers.add(q)
@@ -143,7 +147,7 @@ def close_on_shutdown_signal(broker: EventBroker) -> Callable[[], None]:
     перехвата держит остановку до таймаута (B36).
     """
     if threading.current_thread() is not threading.main_thread():
-        return lambda: None          # сигналы ставятся только из главного потока
+        return lambda: None  # сигналы ставятся только из главного потока
     loop = asyncio.get_running_loop()
     previous: dict[int, Any] = {}
 
@@ -179,10 +183,15 @@ class AccrualStreamBridge:
     брокер. В снапшоте кампании за окно: ``spent_delta`` и ``accrued_delta``
     (сумма и число начислений), ``accepted_delta`` (число принятых офферов)."""
 
-    def __init__(self, broker: EventBroker, *, bootstrap: str,
-                 topic: str = "cashback.accrued",
-                 accepted_topic: str | None = "offer.accepted",
-                 group_id: str | None = None) -> None:
+    def __init__(
+        self,
+        broker: EventBroker,
+        *,
+        bootstrap: str,
+        topic: str = "cashback.accrued",
+        accepted_topic: str | None = "offer.accepted",
+        group_id: str | None = None,
+    ) -> None:
         self._broker = broker
         self._bootstrap = bootstrap
         self._topic = topic
@@ -229,17 +238,18 @@ class AccrualStreamBridge:
                 await consumer.start()
                 started = True
                 delay = RECONNECT_MIN_DELAY
-                log.info("sse_consumer_started", topics=list(self._topics),
-                         group_id=self._group_id)
+                log.info("sse_consumer_started", topics=list(self._topics), group_id=self._group_id)
                 async for msg in consumer:
                     self._ingest(msg.value, getattr(msg, "topic", self._topic))
                 log.warning("sse_consumer_stopped")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — нет Kafka → SSE молчит, сервис жив
-                log.warning("sse_consumer_failed" if started
-                            else "sse_consumer_start_failed",
-                            error=str(exc), retry_in=delay)
+                log.warning(
+                    "sse_consumer_failed" if started else "sse_consumer_start_failed",
+                    error=str(exc),
+                    retry_in=delay,
+                )
             finally:
                 # И после неудачного start(): иначе «Unclosed AIOKafkaConsumer».
                 with contextlib.suppress(Exception):
@@ -257,7 +267,7 @@ class AccrualStreamBridge:
             log.warning("sse_event_parse_failed", error=str(exc))
             return
         if not cid:
-            return                      # оффер без кампании — нечего обновлять
+            return  # оффер без кампании — нечего обновлять
         cid = str(cid)
         if accepted:
             self._accepted_delta[cid] = self._accepted_delta.get(cid, 0) + 1
@@ -272,20 +282,24 @@ class AccrualStreamBridge:
             if not self._pending and not self._accepted_delta:
                 continue
             for cid in dict.fromkeys([*self._pending, *self._accepted_delta]):
-                self._broker.publish({
-                    "type": "stats",
-                    "campaign_id": cid,
-                    "spent_delta": round(self._pending.get(cid, 0.0), 2),
-                    "accrued_delta": self._accrued_delta.get(cid, 0),
-                    "accepted_delta": self._accepted_delta.get(cid, 0),
-                })
+                self._broker.publish(
+                    {
+                        "type": "stats",
+                        "campaign_id": cid,
+                        "spent_delta": round(self._pending.get(cid, 0.0), 2),
+                        "accrued_delta": self._accrued_delta.get(cid, 0),
+                        "accepted_delta": self._accepted_delta.get(cid, 0),
+                    }
+                )
             self._pending.clear()
             self._accrued_delta.clear()
             self._accepted_delta.clear()
 
 
 async def sse_response_stream(
-    broker: EventBroker, q: asyncio.Queue, *,
+    broker: EventBroker,
+    q: asyncio.Queue,
+    *,
     revalidate: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[bytes]:
     """Тело SSE для подписки ``q``: события брокера + heartbeat, чтобы

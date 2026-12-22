@@ -1,4 +1,5 @@
 """RFM feature computation — chapter 3.1, listing 3.6."""
+
 from __future__ import annotations
 
 import json
@@ -13,27 +14,66 @@ log = structlog.get_logger("etl.feature_eng")
 # Top-50 MCC codes — must match infrastructure/clickhouse/migrations/002
 # (otherwise insert into user_rfm_features fails on column mismatch).
 TOP50_MCC: tuple[str, ...] = (
-    "5411", "5812", "5814", "5541", "5499", "5912", "5311", "5651",
-    "5732", "5942", "5921", "5462", "4111", "4121", "4131", "4814",
-    "4829", "4900", "7832", "7011", "7299", "7211", "7230", "7538",
-    "7995", "8011", "8021", "8062", "8099", "8211", "8398", "8999",
-    "5993", "5995", "5970", "5945", "5947", "5946", "5641", "5611",
-    "5621", "5712", "5722", "5933", "5200", "5599", "5331", "5300",
-    "4511", "5691",
+    "5411",
+    "5812",
+    "5814",
+    "5541",
+    "5499",
+    "5912",
+    "5311",
+    "5651",
+    "5732",
+    "5942",
+    "5921",
+    "5462",
+    "4111",
+    "4121",
+    "4131",
+    "4814",
+    "4829",
+    "4900",
+    "7832",
+    "7011",
+    "7299",
+    "7211",
+    "7230",
+    "7538",
+    "7995",
+    "8011",
+    "8021",
+    "8062",
+    "8099",
+    "8211",
+    "8398",
+    "8999",
+    "5993",
+    "5995",
+    "5970",
+    "5945",
+    "5947",
+    "5946",
+    "5641",
+    "5611",
+    "5621",
+    "5712",
+    "5722",
+    "5933",
+    "5200",
+    "5599",
+    "5331",
+    "5300",
+    "4511",
+    "5691",
 )
 assert len(TOP50_MCC) == 50 and len(set(TOP50_MCC)) == 50
 
 
 def _freq_cols(codes: Iterable[str]) -> str:
-    return ",\n    ".join(
-        f"countIf(mcc_code = '{m}') AS freq_{m}" for m in codes
-    )
+    return ",\n    ".join(f"countIf(mcc_code = '{m}') AS freq_{m}" for m in codes)
 
 
 def _amt_cols(codes: Iterable[str]) -> str:
-    return ",\n    ".join(
-        f"sumIf(amount, mcc_code = '{m}') AS amt_{m}" for m in codes
-    )
+    return ",\n    ".join(f"sumIf(amount, mcc_code = '{m}') AS amt_{m}" for m in codes)
 
 
 RFM_QUERY: str = f"""

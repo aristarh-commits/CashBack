@@ -8,6 +8,7 @@ B25: ``activate`` после ``end_date`` → 409; до ``start_date`` можн�
 говорит ``starts_in_future``. Гонка с настоящим планировщиком на настоящем
 Postgres — tests/integration/test_money_integrity.py.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -25,10 +26,16 @@ from tests.unit.fakes import ScriptedSession, sql
 NOW = datetime.now(UTC)
 
 
-def _row(status: str, *, start=NOW - timedelta(days=1), end=NOW + timedelta(days=30),
-         archived_at=None) -> SimpleNamespace:
-    return SimpleNamespace(campaign_id=uuid.uuid4(), status=status, start_date=start,
-                           end_date=end, archived_at=archived_at)
+def _row(
+    status: str, *, start=NOW - timedelta(days=1), end=NOW + timedelta(days=30), archived_at=None
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        campaign_id=uuid.uuid4(),
+        status=status,
+        start_date=start,
+        end_date=end,
+        archived_at=archived_at,
+    )
 
 
 def _patch(row, action: str, *replies):
@@ -55,11 +62,16 @@ GUARD = "campaign status transition COMPLETED -> ACTIVE is not allowed"
 
 
 # ── compare-and-set ───────────────────────────────────────────────────────────
-@pytest.mark.parametrize(("status", "action", "new"), [
-    ("DRAFT", "activate", "ACTIVE"), ("ACTIVE", "pause", "PAUSED"),
-    ("ACTIVE", "complete", "COMPLETED"), ("PAUSED", "activate", "ACTIVE"),
-    ("PAUSED", "complete", "COMPLETED"),
-])
+@pytest.mark.parametrize(
+    ("status", "action", "new"),
+    [
+        ("DRAFT", "activate", "ACTIVE"),
+        ("ACTIVE", "pause", "PAUSED"),
+        ("ACTIVE", "complete", "COMPLETED"),
+        ("PAUSED", "activate", "ACTIVE"),
+        ("PAUSED", "complete", "COMPLETED"),
+    ],
+)
 async def test_update_is_conditional_on_the_status_that_was_read(status, action, new):
     row = _row(status)
     session, call = _patch(row, action, SimpleNamespace(starts_in_future=False))
@@ -97,11 +109,14 @@ async def test_status_guard_trigger_rejection_is_409():
     assert session.commits == 0 and session.rollbacks == 1
 
 
-@pytest.mark.parametrize("err", [
-    # другой CHECK с тем же SQLSTATE и сбой соединения — не «конфликт статуса»
-    _db_error(IntegrityError, "23514", "ck_campaign_budget", "violates check"),
-    _db_error(OperationalError, "08006", None, "connection lost"),
-])
+@pytest.mark.parametrize(
+    "err",
+    [
+        # другой CHECK с тем же SQLSTATE и сбой соединения — не «конфликт статуса»
+        _db_error(IntegrityError, "23514", "ck_campaign_budget", "violates check"),
+        _db_error(OperationalError, "08006", None, "connection lost"),
+    ],
+)
 async def test_other_db_errors_are_not_masked_as_409(err):
     row = _row("ACTIVE")
     session, call = _patch(row, "pause", err)
@@ -111,12 +126,19 @@ async def test_other_db_errors_are_not_masked_as_409(err):
 
 
 def test_status_guard_rejection_reads_the_driver_error():
-    assert status_guard_rejection(
-        _db_error(IntegrityError, "23514", "trg_campaign_status_guard", GUARD)) == GUARD
-    assert status_guard_rejection(
-        _db_error(IntegrityError, "23514", "ck_campaign_dates", "x")) is None
-    assert status_guard_rejection(
-        _db_error(IntegrityError, "23505", "trg_campaign_status_guard", "x")) is None
+    assert (
+        status_guard_rejection(
+            _db_error(IntegrityError, "23514", "trg_campaign_status_guard", GUARD)
+        )
+        == GUARD
+    )
+    assert (
+        status_guard_rejection(_db_error(IntegrityError, "23514", "ck_campaign_dates", "x")) is None
+    )
+    assert (
+        status_guard_rejection(_db_error(IntegrityError, "23505", "trg_campaign_status_guard", "x"))
+        is None
+    )
 
 
 # ── окно дат (B25) ─────────────────────────────────────────────────────────────

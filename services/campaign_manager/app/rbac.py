@@ -20,6 +20,7 @@
   повышает пользователя до ADMIN и меняет учётки ADMIN
   (``forbid_admin_escalation``), иначе MARKETER с ``users`` повысит себя.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -32,8 +33,13 @@ from app.models import RolePermission
 from app.security import AuthUser, get_current_user
 
 PERMISSION_KEYS = (
-    "dashboard", "campaigns_view", "campaigns_create", "campaigns_edit",
-    "campaigns_delete", "analytics", "users",
+    "dashboard",
+    "campaigns_view",
+    "campaigns_create",
+    "campaigns_edit",
+    "campaigns_delete",
+    "analytics",
+    "users",
 )
 
 _ALL = {k: True for k in PERMISSION_KEYS}
@@ -41,8 +47,12 @@ DEFAULT_PERMISSIONS: dict[str, dict[str, bool]] = {
     "ADMIN": dict(_ALL),
     "MARKETER": {**_ALL, "campaigns_delete": False, "analytics": False, "users": False},
     "ANALYST": {
-        "dashboard": True, "campaigns_view": True, "campaigns_create": False,
-        "campaigns_edit": False, "campaigns_delete": False, "analytics": True,
+        "dashboard": True,
+        "campaigns_view": True,
+        "campaigns_create": False,
+        "campaigns_edit": False,
+        "campaigns_delete": False,
+        "analytics": True,
         "users": False,
     },
 }

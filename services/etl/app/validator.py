@@ -21,6 +21,7 @@ load. A rule never raises: an unexpected error rejects the record instead
 of stopping the ETL. :func:`cleanse` turns valid records into the shape the
 loader inserts (``transaction_date`` as an aware UTC datetime).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -39,10 +40,40 @@ log = logging.getLogger(__name__)
 # ISO 4217 — common currencies. Validation only checks shape + membership.
 ISO_4217: frozenset[str] = frozenset(
     {
-        "RUB", "USD", "EUR", "GBP", "JPY", "CNY", "CHF", "CAD", "AUD",
-        "NZD", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "BYN",
-        "KZT", "UZS", "AMD", "AZN", "GEL", "UAH", "MDL", "AED", "SGD",
-        "HKD", "KRW", "INR", "BRL", "MXN", "ZAR", "ILS",
+        "RUB",
+        "USD",
+        "EUR",
+        "GBP",
+        "JPY",
+        "CNY",
+        "CHF",
+        "CAD",
+        "AUD",
+        "NZD",
+        "SEK",
+        "NOK",
+        "DKK",
+        "PLN",
+        "CZK",
+        "HUF",
+        "TRY",
+        "BYN",
+        "KZT",
+        "UZS",
+        "AMD",
+        "AZN",
+        "GEL",
+        "UAH",
+        "MDL",
+        "AED",
+        "SGD",
+        "HKD",
+        "KRW",
+        "INR",
+        "BRL",
+        "MXN",
+        "ZAR",
+        "ILS",
     }
 )
 
@@ -226,10 +257,7 @@ class DataValidator:
         if ts > now + timedelta(minutes=5):
             return f"transaction_date {ts.isoformat()} is in the future"
         if ts < now - timedelta(days=cls.MAX_AGE_DAYS):
-            return (
-                f"transaction_date {ts.isoformat()} older than "
-                f"{cls.MAX_AGE_DAYS} days"
-            )
+            return f"transaction_date {ts.isoformat()} older than " f"{cls.MAX_AGE_DAYS} days"
         return None
 
     # ------------------------------------------------------------------ R5

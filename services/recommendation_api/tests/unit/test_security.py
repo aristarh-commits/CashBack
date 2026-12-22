@@ -8,6 +8,7 @@ recommendation-api, type service) и сверяет издателя со спи
 «старом» формате без ``aud``/``iss``: прежняя проверка не требовала ни
 ``aud``, ни ``exp`` и принимала такой токен.
 """
+
 from __future__ import annotations
 
 import base64
@@ -86,8 +87,9 @@ async def test_missing_credentials_rejected():
         assert exc.value.headers == {"WWW-Authenticate": "Bearer"}
 
 
-async def test_admin_access_token_rejected_everywhere(admin_access_token,
-                                                     legacy_admin_access_token):
+async def test_admin_access_token_rejected_everywhere(
+    admin_access_token, legacy_admin_access_token
+):
     """B27: админский access-токен (JWT_SECRET) не принимается нигде —
     ни в формате stage B, ни в прежнем."""
     for dependency in (require_mobile_api, require_campaign_manager):
@@ -99,8 +101,9 @@ async def test_access_token_signed_with_service_secret_rejected(mint):
     """Даже при ошибке оператора (JWT_SECRET == SERVICE_JWT_SECRET)
     админский токен не проходит: aud и type не те."""
     tokens = [
-        mint(iss="cashback-campaign-manager", aud="cashback-admin",
-             token_type="access", role="ADMIN"),
+        mint(
+            iss="cashback-campaign-manager", aud="cashback-admin", token_type="access", role="ADMIN"
+        ),
         mint(token_type="access", role="ADMIN", drop=LEGACY),
     ]
     for dependency in (require_mobile_api, require_campaign_manager):
@@ -110,8 +113,7 @@ async def test_access_token_signed_with_service_secret_rejected(mint):
 
 @pytest.mark.parametrize("token_type", ["access", "refresh", "sse", "customer", None])
 async def test_non_service_type_rejected(mint, token_type):
-    for token in (mint(token_type=token_type),
-                  mint(token_type=token_type, drop=LEGACY)):
+    for token in (mint(token_type=token_type), mint(token_type=token_type, drop=LEGACY)):
         assert await _status(require_mobile_api, token) == 401
 
 
@@ -141,8 +143,7 @@ async def test_expired_token_rejected(mint):
 async def test_service_token_signed_with_jwt_secret_rejected(mint):
     """JWT_SECRET есть в окружении (tests/conftest.py), но rec_api его не
     читает: service-токен, подписанный им, — 401."""
-    for token in (mint(secret=ADMIN_JWT_SECRET),
-                  mint(secret=ADMIN_JWT_SECRET, drop=LEGACY)):
+    for token in (mint(secret=ADMIN_JWT_SECRET), mint(secret=ADMIN_JWT_SECRET, drop=LEGACY)):
         assert await _status(require_mobile_api, token) == 401
 
 
@@ -173,9 +174,14 @@ def _b64(obj: dict) -> str:
 
 async def test_unsigned_alg_none_token_rejected():
     now = int(time.time())
-    claims = {"iss": "mobile-api", "sub": "mobile-api",
-              "aud": "recommendation-api", "type": "service",
-              "iat": now, "exp": now + 300}
+    claims = {
+        "iss": "mobile-api",
+        "sub": "mobile-api",
+        "aud": "recommendation-api",
+        "type": "service",
+        "iat": now,
+        "exp": now + 300,
+    }
     token = f"{_b64({'alg': 'none', 'typ': 'JWT'})}.{_b64(claims)}."
     assert await _status(require_mobile_api, token) == 401
 

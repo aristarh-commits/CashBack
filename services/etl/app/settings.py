@@ -1,4 +1,5 @@
 """Centralised configuration via pydantic-settings."""
+
 from __future__ import annotations
 
 from pydantic_settings import BaseSettings, SettingsConfigDict

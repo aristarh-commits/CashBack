@@ -1,4 +1,5 @@
 """Population Stability Index — feature-level distribution drift metric."""
+
 from __future__ import annotations
 
 from typing import Iterable
@@ -19,10 +20,10 @@ def compute_psi(
     Both samples are bucketed using quantile edges from ``reference`` so
     that each bucket starts with ~1/bins of the reference distribution.
     """
-    ref = np.asarray(list(reference) if not hasattr(reference, "__array__")
-                     else reference, dtype=float)
-    cur = np.asarray(list(current)   if not hasattr(current, "__array__")
-                     else current,   dtype=float)
+    ref = np.asarray(
+        list(reference) if not hasattr(reference, "__array__") else reference, dtype=float
+    )
+    cur = np.asarray(list(current) if not hasattr(current, "__array__") else current, dtype=float)
     ref = ref[~np.isnan(ref)]
     cur = cur[~np.isnan(cur)]
 
@@ -60,12 +61,13 @@ def compute_psi_per_feature(
     common = [c for c in reference.columns if c in current.columns]
     for col in common:
         ref_col = pd.to_numeric(reference[col], errors="coerce").dropna()
-        cur_col = pd.to_numeric(current[col],   errors="coerce").dropna()
+        cur_col = pd.to_numeric(current[col], errors="coerce").dropna()
         if ref_col.empty or cur_col.empty:
             out[col] = 0.0
             continue
         out[col] = compute_psi(ref_col, cur_col, bins=bins)
     return out
+
 
 def _sketch_cdf(quantiles: np.ndarray):
     """Right-continuous CDF of a quantile sketch (p0..p100, equal steps).
@@ -117,8 +119,11 @@ def compute_psi_from_quantiles(
     cur_q = np.asarray(cur_quantiles, dtype=float)
     if ref_q.size < 2 or cur_q.size < 2:
         return 0.0
-    if np.allclose(ref_q, ref_q[0]) and np.allclose(cur_q, cur_q[0]) \
-            and np.isclose(ref_q[0], cur_q[0]):
+    if (
+        np.allclose(ref_q, ref_q[0])
+        and np.allclose(cur_q, cur_q[0])
+        and np.isclose(ref_q[0], cur_q[0])
+    ):
         return 0.0
 
     grid = np.linspace(0.0, 1.0, ref_q.size)
@@ -140,7 +145,5 @@ def compute_psi_per_feature_from_quantiles(
 ) -> dict[str, float]:
     """PSI по каждому общему признаку двух квантильных сводок."""
     return {
-        col: compute_psi_from_quantiles(ref[col], cur[col], bins=bins)
-        for col in ref
-        if col in cur
+        col: compute_psi_from_quantiles(ref[col], cur[col], bins=bins) for col in ref if col in cur
     }

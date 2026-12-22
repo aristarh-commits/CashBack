@@ -1,4 +1,5 @@
 """Unit tests for the campaign FSM (chapter 3.2)."""
+
 from __future__ import annotations
 
 import pytest
@@ -19,8 +20,8 @@ from app.fsm import (
 @pytest.mark.parametrize(
     "current, action, expected",
     [
-        ("DRAFT",  "activate", "ACTIVE"),
-        ("ACTIVE", "pause",    "PAUSED"),
+        ("DRAFT", "activate", "ACTIVE"),
+        ("ACTIVE", "pause", "PAUSED"),
         ("ACTIVE", "complete", "COMPLETED"),
         ("PAUSED", "activate", "ACTIVE"),
         ("PAUSED", "complete", "COMPLETED"),
@@ -73,9 +74,9 @@ def test_unknown_action_raises():
 @pytest.mark.parametrize(
     "current, expected_set",
     [
-        ("DRAFT",     {"activate"}),
-        ("ACTIVE",    {"pause", "complete"}),
-        ("PAUSED",    {"activate", "complete"}),
+        ("DRAFT", {"activate"}),
+        ("ACTIVE", {"pause", "complete"}),
+        ("PAUSED", {"activate", "complete"}),
         ("COMPLETED", set()),
     ],
 )

@@ -165,8 +165,10 @@ def test_build_pairs_fails_loudly_on_missing_data(recs, rfm, message):
 # ---------------------------------------------------------------------------
 # B31: feature parity — the model learns only what serving has
 # ---------------------------------------------------------------------------
-RFM_DDL = (Path(__file__).resolve().parents[4]
-           / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql")
+RFM_DDL = (
+    Path(__file__).resolve().parents[4]
+    / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql"
+)
 
 
 def rfm_table_columns() -> list[str]:
@@ -175,8 +177,11 @@ def rfm_table_columns() -> list[str]:
     Redis ``features:{user_id}``, which recommendation_api serves from)."""
     body = RFM_DDL.read_text().split("(", 1)[1].rsplit(")", 1)[0]
     body = re.sub(r"--[^\n]*", "", body.split("ENGINE")[0])
-    return re.findall(r"(?:^|,)\s*([a-z_][a-z0-9_]*)\s+(?:UInt|Int|Float|Decimal|DateTime|UUID|String|LowCardinality)",
-                      body, flags=re.M)
+    return re.findall(
+        r"(?:^|,)\s*([a-z_][a-z0-9_]*)\s+(?:UInt|Int|Float|Decimal|DateTime|UUID|String|LowCardinality)",
+        body,
+        flags=re.M,
+    )
 
 
 def test_rfm_ddl_parses_into_the_documented_108_features():
@@ -191,8 +196,20 @@ def test_training_features_are_exactly_what_serving_has():
     строку кандидата. Раньше в X попадали model_score и age_seconds из
     Postgres: при выдаче их нет, и модель получала там нули."""
     table = rfm_table_columns()
-    rfm = pd.DataFrame([{c: (pd.Timestamp("2026-01-01") if c == "computed_at" else
-                             "u1" if c == "user_id" else 1) for c in table}])
+    rfm = pd.DataFrame(
+        [
+            {
+                c: (
+                    pd.Timestamp("2026-01-01")
+                    if c == "computed_at"
+                    else "u1"
+                    if c == "user_id"
+                    else 1
+                )
+                for c in table
+            }
+        ]
+    )
     recs = _recs().assign(user_id="u1")
 
     X, _ = _loader(FakeCH(rfm), recs).build_pairs()

@@ -10,6 +10,7 @@ PATCH — один атомарный upsert со слиянием JSONB в Post
 переключения при параллельных PATCH. Кэша прав нет (``rbac``) — изменение
 видно следующему запросу в любой реплике.
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -29,7 +30,8 @@ from app.security import AuthUser, get_current_user, require_role
 log = structlog.get_logger("api.roles")
 
 router = APIRouter(
-    prefix="/roles", tags=["roles"],
+    prefix="/roles",
+    tags=["roles"],
     dependencies=[Depends(get_current_user)],
 )
 
@@ -38,8 +40,9 @@ _ROLES = ("ADMIN", "MARKETER", "ANALYST")
 # Строки нет (007 сеет все три роли, но таблицу могли почистить) → вставка
 # патча; есть → слияние под блокировкой строки. Ключи, которых нет в
 # строке, при чтении берутся из дефолтов роли (rbac.effective_permissions).
-_MERGE_PERMISSIONS = text(
-    """
+_MERGE_PERMISSIONS = (
+    text(
+        """
     INSERT INTO role_permissions AS rp (role, permissions, updated_at, updated_by)
     VALUES (:role, :patch, :updated_at, :updated_by)
     ON CONFLICT (role) DO UPDATE
@@ -48,11 +51,17 @@ _MERGE_PERMISSIONS = text(
            updated_by  = EXCLUDED.updated_by
     RETURNING permissions
     """
-).bindparams(bindparam("patch", type_=JSONB)).columns(permissions=JSONB)
+    )
+    .bindparams(bindparam("patch", type_=JSONB))
+    .columns(permissions=JSONB)
+)
 
 
-@router.get("/permissions", response_model=dict[str, dict[str, bool]],
-            dependencies=[Depends(require_permission("users"))])
+@router.get(
+    "/permissions",
+    response_model=dict[str, dict[str, bool]],
+    dependencies=[Depends(require_permission("users"))],
+)
 async def get_permissions(
     session: AsyncSession = Depends(get_session_dep),
 ) -> dict[str, dict[str, bool]]:
@@ -62,8 +71,11 @@ async def get_permissions(
     return {role: effective_permissions(role, by_role.get(role)) for role in _ROLES}
 
 
-@router.patch("/{role}/permissions", response_model=dict[str, bool],
-              dependencies=[Depends(require_role("ADMIN"))])
+@router.patch(
+    "/{role}/permissions",
+    response_model=dict[str, bool],
+    dependencies=[Depends(require_role("ADMIN"))],
+)
 async def update_permissions(
     payload: RolePermissionsUpdate,
     role: str = Path(..., pattern="^(ADMIN|MARKETER|ANALYST)$"),
@@ -83,13 +95,17 @@ async def update_permissions(
             detail=f"unknown permission keys: {sorted(unknown)}",
         )
 
-    stored: dict[str, bool] = (await session.execute(_MERGE_PERMISSIONS, {
-        "role": role,
-        "patch": {k: bool(v) for k, v in payload.permissions.items()},
-        "updated_at": datetime.now(UTC),
-        "updated_by": current.email,
-    })).scalar_one()
+    stored: dict[str, bool] = (
+        await session.execute(
+            _MERGE_PERMISSIONS,
+            {
+                "role": role,
+                "patch": {k: bool(v) for k, v in payload.permissions.items()},
+                "updated_at": datetime.now(UTC),
+                "updated_by": current.email,
+            },
+        )
+    ).scalar_one()
     await session.commit()
-    log.info("role_permissions_updated", role=role, by=current.email,
-             patch=payload.permissions)
+    log.info("role_permissions_updated", role=role, by=current.email, patch=payload.permissions)
     return effective_permissions(role, stored)

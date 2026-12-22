@@ -7,6 +7,7 @@
 * each loop runs under :func:`supervise`: a crash restarts it with backoff
   (1 s doubling to 30 s), the other loop keeps running.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -80,7 +81,7 @@ async def test_backoff_resets_after_a_healthy_run(pauses):
         nonlocal runs
         runs += 1
         if runs == 3:
-            await asyncio.sleep(0.05)       # ran longer than max_delay → healthy
+            await asyncio.sleep(0.05)  # ran longer than max_delay → healthy
         if runs == 5:
             stop.set()
             return
@@ -161,22 +162,36 @@ class FakeConsumer:
 
 
 def payload(**over: Any) -> bytes:
-    body = {"user_id": "u-1", "mcc_code": "5411", "score": 0.7, "campaign_id": "c-1",
-            "cashback_rate": 5.0, "preferences": {"allowed_channels": ["push", "in_app"],
-                                                  "push_token": "t"}}
+    body = {
+        "user_id": "u-1",
+        "mcc_code": "5411",
+        "score": 0.7,
+        "campaign_id": "c-1",
+        "cashback_rate": 5.0,
+        "preferences": {"allowed_channels": ["push", "in_app"], "push_token": "t"},
+    }
     body.update(over)
     return json.dumps(body).encode()
 
 
 def outcomes() -> dict[str, float]:
-    return {s.labels["outcome"]: s.value for metric in mod.NOTIF_EVENTS.collect()
-            for s in metric.samples if s.name.endswith("_total")}
+    return {
+        s.labels["outcome"]: s.value
+        for metric in mod.NOTIF_EVENTS.collect()
+        for s in metric.samples
+        if s.name.endswith("_total")
+    }
 
 
-def consumer_for(batches: list[list[Msg]], *, selector: Optional[FakeSelector] = None,
-                 scheduler: Optional[FakeScheduler] = None):
-    notif = NotificationConsumer(Settings(), selector or FakeSelector(),
-                                 scheduler or FakeScheduler())
+def consumer_for(
+    batches: list[list[Msg]],
+    *,
+    selector: Optional[FakeSelector] = None,
+    scheduler: Optional[FakeScheduler] = None,
+):
+    notif = NotificationConsumer(
+        Settings(), selector or FakeSelector(), scheduler or FakeScheduler()
+    )
     fake = FakeConsumer(batches, on_drained=notif._stop.set)
 
     async def start() -> None:
@@ -188,10 +203,16 @@ def consumer_for(batches: list[list[Msg]], *, selector: Optional[FakeSelector] =
 
 async def test_malformed_messages_are_skipped_and_the_loop_goes_on():
     selector = FakeSelector()
-    batch = [Msg(b"{not json"), Msg(b"[1, 2]"), Msg(None), Msg(b"\xff\xfe"),
-             Msg(json.dumps({"mcc_code": "5411"}).encode()),
-             Msg(payload(score="high")), Msg(payload(preferences="nope")),
-             Msg(payload(user_id="u-good"))]
+    batch = [
+        Msg(b"{not json"),
+        Msg(b"[1, 2]"),
+        Msg(None),
+        Msg(b"\xff\xfe"),
+        Msg(json.dumps({"mcc_code": "5411"}).encode()),
+        Msg(payload(score="high")),
+        Msg(payload(preferences="nope")),
+        Msg(payload(user_id="u-good")),
+    ]
     notif, fake = consumer_for([batch], selector=selector)
     before = outcomes()
 
@@ -209,12 +230,22 @@ async def test_offer_identity_and_term_reach_the_notification():
     """B52: recommendation_id и срок оффера из события — во входящие (по ним
     клиент отвечает на оффер); битый срок — без срока, оффер доставляется."""
     selector = FakeSelector()
-    notif, _ = consumer_for([[
-        Msg(payload(recommendation_id="r-1", expires_at="2026-12-29T10:00:00+00:00",
-                    campaign_name=None)),
-        Msg(payload(user_id="u-2", expires_at="not a date")),
-        Msg(payload(user_id="u-3", expires_at="2026-12-29T10:00:00")),
-    ]], selector=selector)
+    notif, _ = consumer_for(
+        [
+            [
+                Msg(
+                    payload(
+                        recommendation_id="r-1",
+                        expires_at="2026-12-29T10:00:00+00:00",
+                        campaign_name=None,
+                    )
+                ),
+                Msg(payload(user_id="u-2", expires_at="not a date")),
+                Msg(payload(user_id="u-3", expires_at="2026-12-29T10:00:00")),
+            ]
+        ],
+        selector=selector,
+    )
 
     await notif.run()
 
@@ -228,9 +259,11 @@ async def test_offer_identity_and_term_reach_the_notification():
 
 async def test_a_failing_delivery_does_not_stop_the_consumer():
     selector = FakeSelector()
-    notif, _ = consumer_for([[Msg(payload())], [Msg(payload(user_id="u-2"))]],
-                            selector=selector,
-                            scheduler=FakeScheduler(error=RuntimeError("redis down")))
+    notif, _ = consumer_for(
+        [[Msg(payload())], [Msg(payload(user_id="u-2"))]],
+        selector=selector,
+        scheduler=FakeScheduler(error=RuntimeError("redis down")),
+    )
     before = outcomes()
 
     await notif.run()
@@ -241,8 +274,9 @@ async def test_a_failing_delivery_does_not_stop_the_consumer():
 
 async def test_deferred_by_ost_goes_in_app_only_and_no_channel_is_counted():
     selector = FakeSelector(channel=None)
-    notif, _ = consumer_for([[Msg(payload())]], selector=selector,
-                            scheduler=FakeScheduler(now=False))
+    notif, _ = consumer_for(
+        [[Msg(payload())]], selector=selector, scheduler=FakeScheduler(now=False)
+    )
     before = outcomes()
 
     await notif.run()
@@ -290,8 +324,7 @@ class Closable:
             raise RuntimeError(f"{self.name} close failed")
 
 
-async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch,
-                                                                      tmp_path):
+async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch, tmp_path):
     closed: list[str] = []
     seen: dict[str, Any] = {}
 
@@ -329,12 +362,16 @@ async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch
             await self._close()
 
     import redis.asyncio
+
     monkeypatch.setattr(mod, "create_async_engine", engine)
     monkeypatch.setattr(mod, "AIOKafkaProducer", Producer)
     monkeypatch.setattr(mod.httpx, "AsyncClient", Http)
     monkeypatch.setattr(redis.asyncio, "Redis", Redis)
-    settings = Settings(postgres_command_timeout_s=12.0, redis_socket_timeout_s=3.0,
-                        sent_emails_dir=str(tmp_path / "sent"))
+    settings = Settings(
+        postgres_command_timeout_s=12.0,
+        redis_socket_timeout_s=3.0,
+        sent_emails_dir=str(tmp_path / "sent"),
+    )
 
     listener, notif, shutdown = await mod._build_components(settings)
 
@@ -343,9 +380,9 @@ async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch
     assert seen["redis"]["socket_timeout"] == 3.0
     assert seen["redis"]["socket_connect_timeout"] == 3.0
     assert seen["producer"]["compression_type"] == "zstd"
-    assert listener._owns_dlq_producer          # its own acks=all DLQ producer
+    assert listener._owns_dlq_producer  # its own acks=all DLQ producer
 
-    await shutdown()                            # a failing close does not stop the rest
+    await shutdown()  # a failing close does not stop the rest
 
     assert closed == ["producer", "http", "redis", "db"]
     assert listener._stop.is_set() and notif._stop.is_set()
@@ -374,10 +411,9 @@ async def test_a_crashing_loop_does_not_take_the_other_one_down(pauses):
     async def shutdown() -> None:
         shut.append(True)
 
-    await asyncio.wait_for(mod._serve(Settings(), Listener(), Notif(), shutdown, stop),
-                           timeout=5)
+    await asyncio.wait_for(mod._serve(Settings(), Listener(), Notif(), shutdown, stop), timeout=5)
 
-    assert Notif.runs == 3 and listener_runs == 1   # the listener ran throughout
+    assert Notif.runs == 3 and listener_runs == 1  # the listener ran throughout
     assert shut == [True]
 
 
@@ -400,8 +436,7 @@ async def test_amain_serves_until_a_signal(monkeypatch):
 
     await mod.amain()
 
-    assert calls == {"port": 0, "serve": ("listener", "notif", "shutdown"),
-                     "stopped": True}
+    assert calls == {"port": 0, "serve": ("listener", "notif", "shutdown"), "stopped": True}
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.remove_signal_handler(sig)

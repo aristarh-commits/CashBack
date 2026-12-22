@@ -7,6 +7,7 @@ which reason it skips with, that nothing is written or published on a skip,
 that the budget is untouched on a duplicate, and when the Redis key is
 compare-and-deleted.
 """
+
 from __future__ import annotations
 
 import json
@@ -37,16 +38,25 @@ class Row(tuple):
 
 
 def offer_row(**over: Any) -> Row:
-    fields = {"user_id": USER, "campaign_id": CAMPAIGN, "mcc_code": "5411",
-              "response_status": "ACCEPTED", "responded_at": AT - timedelta(hours=1),
-              "expires_at": AT + timedelta(days=1)}
+    fields = {
+        "user_id": USER,
+        "campaign_id": CAMPAIGN,
+        "mcc_code": "5411",
+        "response_status": "ACCEPTED",
+        "responded_at": AT - timedelta(hours=1),
+        "expires_at": AT + timedelta(days=1),
+    }
     fields.update(over)
     return Row(**fields)
 
 
 def eligible_row(**over: Any) -> Row:
-    fields = {"budget_total": Decimal("1000"), "budget_spent": Decimal("0"),
-              "daily_limit": None, "spent_today": Decimal("0")}
+    fields = {
+        "budget_total": Decimal("1000"),
+        "budget_spent": Decimal("0"),
+        "daily_limit": None,
+        "spent_today": Decimal("0"),
+    }
     fields.update(over)
     return Row(**fields)
 
@@ -56,10 +66,10 @@ class World:
     """What Postgres answers to each statement of the engine."""
 
     offer: Optional[Row] = None
-    paid: tuple[Row, ...] = ()             # accruals of this offer / this purchase
+    paid: tuple[Row, ...] = ()  # accruals of this offer / this purchase
     eligible: Optional[Row] = None
     cashback: Any = Decimal("75.00")
-    insert_conflict: bool = False          # INSERT … ON CONFLICT DO NOTHING → no row
+    insert_conflict: bool = False  # INSERT … ON CONFLICT DO NOTHING → no row
     paid_after_conflict: tuple[Row, ...] = ()
 
     def __post_init__(self) -> None:
@@ -82,8 +92,9 @@ class FakeResult:
 
 
 class FakeConn:
-    def __init__(self, world: World, *, missing_eligible: bool = False,
-                 fail_on: Any = None) -> None:
+    def __init__(
+        self, world: World, *, missing_eligible: bool = False, fail_on: Any = None
+    ) -> None:
         self.world = world
         self.missing_eligible = missing_eligible
         self.fail_on = fail_on
@@ -107,8 +118,9 @@ class FakeConn:
         if stmt is mod._CASHBACK_SQL:
             return FakeResult(w.cashback)
         if stmt is mod._INSERT_ACCRUAL_SQL:
-            return FakeResult(None if w.insert_conflict
-                              else Row(accrual_id=str(params["accrual_id"])))
+            return FakeResult(
+                None if w.insert_conflict else Row(accrual_id=str(params["accrual_id"]))
+            )
         if stmt is mod._UPDATE_BUDGET_SQL:
             return FakeResult(None)
         raise AssertionError(f"unexpected statement {stmt}")
@@ -161,12 +173,16 @@ class FakeProducer:
     async def send(self, topic: str, *, key: bytes, value: bytes) -> None:
         if self.fail:
             raise RuntimeError("kafka down")
-        self.sent.append({"topic": topic, "key": key.decode(),
-                          "value": json.loads(value.decode())})
+        self.sent.append({"topic": topic, "key": key.decode(), "value": json.loads(value.decode())})
 
 
-def make(world: Optional[World] = None, *, redis: Optional[FakeRedis] = None,
-         producer: Optional[FakeProducer] = None, **conn_kw: Any):
+def make(
+    world: Optional[World] = None,
+    *,
+    redis: Optional[FakeRedis] = None,
+    producer: Optional[FakeProducer] = None,
+    **conn_kw: Any,
+):
     conn = FakeConn(world or World(), **conn_kw)
     db = FakeDB(conn)
     redis = redis or FakeRedis()
@@ -175,9 +191,15 @@ def make(world: Optional[World] = None, *, redis: Optional[FakeRedis] = None,
 
 
 async def accrue(engine: AccrualEngine, **over: Any):
-    kwargs = {"user_id": USER, "campaign_id": CAMPAIGN, "recommendation_id": REC,
-              "transaction_id": "tx-1", "mcc": "5411", "amount": Decimal("1500.00"),
-              "transaction_at": AT}
+    kwargs = {
+        "user_id": USER,
+        "campaign_id": CAMPAIGN,
+        "recommendation_id": REC,
+        "transaction_id": "tx-1",
+        "mcc": "5411",
+        "amount": Decimal("1500.00"),
+        "transaction_at": AT,
+    }
     kwargs.update(over)
     return await engine.accrue(**kwargs)
 
@@ -190,8 +212,12 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
 
     assert result.accrued and result.cashback_amount == Decimal("75.00")
     assert conn.statements() == [
-        mod._LOCK_OFFER_SQL, mod._PAID_SQL, mod._LOCK_CAMPAIGN_SQL,
-        mod._ELIGIBLE_SQL, mod._CASHBACK_SQL, mod._INSERT_ACCRUAL_SQL,
+        mod._LOCK_OFFER_SQL,
+        mod._PAID_SQL,
+        mod._LOCK_CAMPAIGN_SQL,
+        mod._ELIGIBLE_SQL,
+        mod._CASHBACK_SQL,
+        mod._INSERT_ACCRUAL_SQL,
         mod._UPDATE_BUDGET_SQL,
     ]
     assert db.commits == 1
@@ -203,16 +229,22 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
     assert "recommendation_id = :rid OR transaction_id = :tid" in str(mod._PAID_SQL)
     # eligibility and cashback at the TRANSACTION time, with the MCC
     assert conn.params(mod._ELIGIBLE_SQL) == {
-        "uid": USER, "mcc": "5411", "amount": Decimal("1500.00"), "at": AT,
-        "cid": CAMPAIGN}
+        "uid": USER,
+        "mcc": "5411",
+        "amount": Decimal("1500.00"),
+        "at": AT,
+        "cid": CAMPAIGN,
+    }
     assert conn.params(mod._CASHBACK_SQL) == {
-        "cid": CAMPAIGN, "mcc": "5411", "amount": Decimal("1500.00")}
+        "cid": CAMPAIGN,
+        "mcc": "5411",
+        "amount": Decimal("1500.00"),
+    }
     assert "calculate_cashback(:cid, :mcc, :amount)" in str(mod._CASHBACK_SQL)
     insert = conn.params(mod._INSERT_ACCRUAL_SQL)
     assert insert["recommendation_id"] == REC
     assert insert["cashback_amount"] == Decimal("75.00")
-    assert conn.params(mod._UPDATE_BUDGET_SQL) == {"amount": Decimal("75.00"),
-                                                   "cid": CAMPAIGN}
+    assert conn.params(mod._UPDATE_BUDGET_SQL) == {"amount": Decimal("75.00"), "cid": CAMPAIGN}
     # compare-and-delete with this offer's id
     [(script, numkeys, key, rid)] = redis.evals
     assert (numkeys, key, rid) == (1, KEY, REC)
@@ -225,12 +257,16 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
     assert event["value"]["accrual_id"] == str(result.accrual_id)
 
 
-@pytest.mark.parametrize("offer", [
-    None,                                              # no such recommendation
-    offer_row(user_id=str(uuid.uuid4())),              # someone else's
-    offer_row(campaign_id=str(uuid.uuid4())),          # another campaign
-    offer_row(mcc_code="5812"),                        # another MCC
-], ids=["missing", "user", "campaign", "mcc"])
+@pytest.mark.parametrize(
+    "offer",
+    [
+        None,  # no such recommendation
+        offer_row(user_id=str(uuid.uuid4())),  # someone else's
+        offer_row(campaign_id=str(uuid.uuid4())),  # another campaign
+        offer_row(mcc_code="5812"),  # another MCC
+    ],
+    ids=["missing", "user", "campaign", "mcc"],
+)
 async def test_offer_that_does_not_match_the_purchase_is_not_paid(offer):
     world = World()
     world.offer = offer
@@ -260,10 +296,8 @@ async def test_offer_with_an_accrual_is_a_duplicate_and_its_key_is_released():
     assert producer.sent == []
 
 
-@pytest.mark.parametrize("paid_by", [str(uuid.uuid4()), None],
-                         ids=["another-offer", "legacy-row"])
-async def test_purchase_paid_under_another_offer_is_a_duplicate_that_keeps_this_offer(
-        paid_by):
+@pytest.mark.parametrize("paid_by", [str(uuid.uuid4()), None], ids=["another-offer", "legacy-row"])
+async def test_purchase_paid_under_another_offer_is_a_duplicate_that_keeps_this_offer(paid_by):
     """A replay of a paid purchase meets a newer offer of another campaign
     on the user×MCC key: nothing is paid twice, and the newer offer — still
     unpaid — keeps its key for a real purchase."""
@@ -278,8 +312,12 @@ async def test_purchase_paid_under_another_offer_is_a_duplicate_that_keeps_this_
 
 
 async def test_this_offer_among_the_accruals_of_the_purchase_is_consumed():
-    world = World(paid=(Row(accrual_id="a", recommendation_id=None),
-                        Row(accrual_id="b", recommendation_id=REC)))
+    world = World(
+        paid=(
+            Row(accrual_id="a", recommendation_id=None),
+            Row(accrual_id="b", recommendation_id=REC),
+        )
+    )
     engine, _, _, redis, _ = make(world)
 
     assert (await accrue(engine)).skipped_reason == "duplicate"
@@ -298,11 +336,15 @@ async def test_offer_that_is_not_accepted_is_not_paid(status):
     assert redis.evals == []
 
 
-@pytest.mark.parametrize("responded_at", [
-    AT + timedelta(seconds=1),                 # accepted a second after the purchase
-    AT + timedelta(days=2),                    # long after (a replay, consumer lag)
-    None,                                      # acceptance time unknown
-], ids=["second-after", "days-after", "unknown"])
+@pytest.mark.parametrize(
+    "responded_at",
+    [
+        AT + timedelta(seconds=1),  # accepted a second after the purchase
+        AT + timedelta(days=2),  # long after (a replay, consumer lag)
+        None,  # acceptance time unknown
+    ],
+    ids=["second-after", "days-after", "unknown"],
+)
 async def test_purchase_before_the_accept_is_not_paid_and_keeps_the_key(responded_at):
     world = World(offer=offer_row(responded_at=responded_at))
     engine, conn, _, redis, producer = make(world)
@@ -353,8 +395,7 @@ async def test_zero_cashback_is_not_paid(cashback):
 
 
 async def test_daily_limit_pays_nothing_partial():
-    world = World(eligible=eligible_row(daily_limit=Decimal("300"),
-                                        spent_today=Decimal("280")))
+    world = World(eligible=eligible_row(daily_limit=Decimal("300"), spent_today=Decimal("280")))
     engine, conn, _, redis, _ = make(world)
 
     result = await accrue(engine)
@@ -365,15 +406,13 @@ async def test_daily_limit_pays_nothing_partial():
 
 
 async def test_daily_limit_can_be_reached_exactly():
-    world = World(eligible=eligible_row(daily_limit=Decimal("300"),
-                                        spent_today=Decimal("225")))
+    world = World(eligible=eligible_row(daily_limit=Decimal("300"), spent_today=Decimal("225")))
     engine, *_ = make(world)
     assert (await accrue(engine)).accrued
 
 
 async def test_budget_is_not_overspent():
-    world = World(eligible=eligible_row(budget_total=Decimal("1000"),
-                                        budget_spent=Decimal("950")))
+    world = World(eligible=eligible_row(budget_total=Decimal("1000"), budget_spent=Decimal("950")))
     engine, conn, *_ = make(world)
 
     result = await accrue(engine)
@@ -384,8 +423,9 @@ async def test_budget_is_not_overspent():
 
 
 async def test_conflict_on_this_offer_is_a_duplicate_without_a_budget_change():
-    world = World(insert_conflict=True,
-                  paid_after_conflict=(Row(accrual_id="a", recommendation_id=REC),))
+    world = World(
+        insert_conflict=True, paid_after_conflict=(Row(accrual_id="a", recommendation_id=REC),)
+    )
     engine, conn, _, redis, producer = make(world)
 
     result = await accrue(engine)
@@ -399,8 +439,10 @@ async def test_conflict_on_this_offer_is_a_duplicate_without_a_budget_change():
 async def test_conflict_on_the_transaction_leaves_another_offer_unconsumed():
     """The purchase was paid meanwhile by another offer (a concurrent replay
     under another key): this offer is not consumed, so its key must survive."""
-    world = World(insert_conflict=True, paid_after_conflict=(
-        Row(accrual_id="a", recommendation_id=str(uuid.uuid4())),))
+    world = World(
+        insert_conflict=True,
+        paid_after_conflict=(Row(accrual_id="a", recommendation_id=str(uuid.uuid4())),),
+    )
     engine, conn, _, redis, _ = make(world)
 
     result = await accrue(engine)
@@ -411,8 +453,7 @@ async def test_conflict_on_the_transaction_leaves_another_offer_unconsumed():
 
 
 async def test_kafka_and_redis_failures_after_the_commit_do_not_undo_the_accrual():
-    engine, _, db, *_ = make(redis=FakeRedis(fail=True),
-                             producer=FakeProducer(fail=True))
+    engine, _, db, *_ = make(redis=FakeRedis(fail=True), producer=FakeProducer(fail=True))
 
     result = await accrue(engine)
 

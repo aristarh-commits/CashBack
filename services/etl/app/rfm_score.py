@@ -5,6 +5,7 @@
 писал только демо-сидер, и вне демо кампании с RFM-фильтром не платили никому.
 Правило то же, что в ``scripts/seed_demo_data.py`` (паритет держит тест).
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -36,8 +37,7 @@ def _quintiles(values: dict[str, Any]) -> dict[str, int]:
         first.setdefault(value, i)
         last[value] = i
     n = len(values)
-    return {key: (first[v] + last[v] + 1) * RFM_LEVELS // (2 * n) + 1
-            for key, v in values.items()}
+    return {key: (first[v] + last[v] + 1) * RFM_LEVELS // (2 * n) + 1 for key, v in values.items()}
 
 
 def rfm_scores(rows: list[tuple[str, int, int, Any]]) -> dict[str, int]:
@@ -48,8 +48,7 @@ def rfm_scores(rows: list[tuple[str, int, int, Any]]) -> dict[str, int]:
     recency = _quintiles({uid: -days for uid, days, _f, _m in rows})
     frequency = _quintiles({uid: freq for uid, _r, freq, _m in rows})
     monetary = _quintiles({uid: money for uid, _r, _f, money in rows})
-    return _quintiles({uid: recency[uid] + frequency[uid] + monetary[uid]
-                       for uid, *_ in rows})
+    return _quintiles({uid: recency[uid] + frequency[uid] + monetary[uid] for uid, *_ in rows})
 
 
 def libpq_dsn(dsn: str) -> str:
@@ -70,13 +69,18 @@ def update_users(ch: Any, postgres_dsn: str) -> int:
         log.info("rfm_scores_no_features")
         return 0
     changed = 0
-    pairs = sorted(scores.items())     # один порядок блокировок строк
+    pairs = sorted(scores.items())  # один порядок блокировок строк
     conn = psycopg2.connect(libpq_dsn(postgres_dsn))
     try:
         with conn, conn.cursor() as cur:
             for i in range(0, len(pairs), 1000):
-                execute_values(cur, UPDATE_SQL, pairs[i:i + 1000],
-                               template="(%s::uuid, %s::smallint)", page_size=1000)
+                execute_values(
+                    cur,
+                    UPDATE_SQL,
+                    pairs[i : i + 1000],
+                    template="(%s::uuid, %s::smallint)",
+                    page_size=1000,
+                )
                 changed += cur.rowcount
     finally:
         conn.close()

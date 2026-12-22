@@ -6,6 +6,7 @@ Settings требует сильные ``MOBILE_JWT_SECRET`` и ``SERVICE_JWT_SE
 нет); заданные снаружи (CI) значения не перетираются. Токены подписываются
 значением из окружения — тем же, что читает Settings.
 """
+
 from __future__ import annotations
 
 import os
@@ -16,10 +17,12 @@ from collections.abc import Callable
 import pytest
 
 os.environ.setdefault(
-    "MOBILE_JWT_SECRET", "mobile-api-tests-customer-secret-0123456789abcdef",
+    "MOBILE_JWT_SECRET",
+    "mobile-api-tests-customer-secret-0123456789abcdef",
 )
 os.environ.setdefault(
-    "SERVICE_JWT_SECRET", "mobile-api-tests-service-secret-0123456789abcdef",
+    "SERVICE_JWT_SECRET",
+    "mobile-api-tests-service-secret-0123456789abcdef",
 )
 
 # Секрет админских токенов campaign_manager. mobile_api его не читает
@@ -35,11 +38,18 @@ def service_secret() -> str:
     return os.environ["SERVICE_JWT_SECRET"]
 
 
-def make_token(*, sub: str | None, iss: str | None = None,
-               aud: str | None = "cashback-mobile",
-               token_type: str | None = "customer", ttl: int = 3600,
-               secret: str | None = None, algorithm: str = "HS256",
-               drop: tuple[str, ...] = (), **extra) -> str:
+def make_token(
+    *,
+    sub: str | None,
+    iss: str | None = None,
+    aud: str | None = "cashback-mobile",
+    token_type: str | None = "customer",
+    ttl: int = 3600,
+    secret: str | None = None,
+    algorithm: str = "HS256",
+    drop: tuple[str, ...] = (),
+    **extra,
+) -> str:
     """HS256-токен; по умолчанию — валидный customer-токен демо-IdP.
 
     ``drop`` — клеймы, которые нужно убрать; ``secret`` — ключ подписи
@@ -48,15 +58,19 @@ def make_token(*, sub: str | None, iss: str | None = None,
 
     now = int(time.time())
     claims = {
-        "iss": iss if iss is not None else os.environ.get(
-            "MOBILE_JWT_ISSUER", "cashback-demo-idp"),
-        "sub": sub, "aud": aud, "type": token_type,
-        "iat": now, "exp": now + ttl, **extra,
+        "iss": iss if iss is not None else os.environ.get("MOBILE_JWT_ISSUER", "cashback-demo-idp"),
+        "sub": sub,
+        "aud": aud,
+        "type": token_type,
+        "iat": now,
+        "exp": now + ttl,
+        **extra,
     }
     for name in drop:
         claims.pop(name, None)
-    return jwt.encode(claims, secret if secret is not None else customer_secret(),
-                      algorithm=algorithm)
+    return jwt.encode(
+        claims, secret if secret is not None else customer_secret(), algorithm=algorithm
+    )
 
 
 def bearer(token: str) -> dict[str, str]:

@@ -1,4 +1,5 @@
 """SQLAlchemy 2.0 ORM models — mirrors db_migrations/001_init_oltp.py."""
+
 from __future__ import annotations
 
 import uuid
@@ -32,43 +33,70 @@ from app.db import Base
 # attach to the existing types via ``create_type=False``.
 # ---------------------------------------------------------------------------
 campaign_status_enum = PGEnum(
-    "DRAFT", "ACTIVE", "PAUSED", "COMPLETED",
-    name="campaign_status", create_type=False,
+    "DRAFT",
+    "ACTIVE",
+    "PAUSED",
+    "COMPLETED",
+    name="campaign_status",
+    create_type=False,
 )
 
 recommendation_status_enum = PGEnum(
-    "PENDING", "ACCEPTED", "DECLINED", "EXPIRED", "SNOOZE",
-    name="recommendation_response_status", create_type=False,
+    "PENDING",
+    "ACCEPTED",
+    "DECLINED",
+    "EXPIRED",
+    "SNOOZE",
+    name="recommendation_response_status",
+    create_type=False,
 )
 
 consent_status_enum = PGEnum(
-    "GRANTED", "REVOKED", "PENDING",
-    name="consent_status", create_type=False,
+    "GRANTED",
+    "REVOKED",
+    "PENDING",
+    name="consent_status",
+    create_type=False,
 )
 
 accrual_status_enum = PGEnum(
-    "PENDING", "PAID",
-    name="accrual_status", create_type=False,
+    "PENDING",
+    "PAID",
+    name="accrual_status",
+    create_type=False,
 )
 
 ab_experiment_status_enum = PGEnum(
-    "DRAFT", "ACTIVE", "STOPPED",
-    name="ab_experiment_status", create_type=False,
+    "DRAFT",
+    "ACTIVE",
+    "STOPPED",
+    name="ab_experiment_status",
+    create_type=False,
 )
 
 ab_event_type_enum = PGEnum(
-    "IMPRESSION", "CLICK", "CONVERSION",
-    name="ab_event_type", create_type=False,
+    "IMPRESSION",
+    "CLICK",
+    "CONVERSION",
+    name="ab_event_type",
+    create_type=False,
 )
 
 admin_role_enum = PGEnum(
-    "ADMIN", "MARKETER", "ANALYST",
-    name="admin_role", create_type=False,
+    "ADMIN",
+    "MARKETER",
+    "ANALYST",
+    name="admin_role",
+    create_type=False,
 )
 
 delivery_channel_enum = PGEnum(
-    "PUSH", "SMS", "EMAIL", "IN_APP",
-    name="delivery_channel", create_type=False,
+    "PUSH",
+    "SMS",
+    "EMAIL",
+    "IN_APP",
+    name="delivery_channel",
+    create_type=False,
 )
 
 
@@ -80,8 +108,9 @@ class AdminUser(Base):
 
     __tablename__ = "admin_users"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True,
-                                               default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
     email: Mapped[str] = mapped_column(String(255), unique=True)
     password_hash: Mapped[str] = mapped_column(String(128))
     full_name: Mapped[str] = mapped_column(String(255))
@@ -93,8 +122,7 @@ class AdminUser(Base):
     # смена роли/статуса/пароля увеличивает её и гасит выданные токены.
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
-    password_changed_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True))
+    password_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class MlLimit(Base):
@@ -163,8 +191,7 @@ class CashbackCampaign(Base):
     # B22); статус кампании при этом не меняется. auto_pause — прежний флаг
     # визарда: хранится и отдаётся, но на поведение больше не влияет (оно
     # всегда такое, как при auto_pause=true).
-    daily_limit: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2),
-                                                           nullable=True)
+    daily_limit: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
     auto_pause: Mapped[bool] = mapped_column(Boolean, default=True)
     rfm_min: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
     rfm_max: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
@@ -175,16 +202,16 @@ class CashbackCampaign(Base):
     )
     # Миграция 009 (B24): кампанию с историей не удаляют, а архивируют —
     # архивные скрыты из списков и не участвуют в eligibility.
-    archived_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     categories: Mapped[list[CampaignCategory]] = relationship(
-        back_populates="campaign", cascade="all, delete-orphan",
+        back_populates="campaign",
+        cascade="all, delete-orphan",
     )
 
     __table_args__ = (
         CheckConstraint("budget_spent <= budget_total", name="ck_campaign_budget"),
-        CheckConstraint("end_date >= start_date",       name="ck_campaign_dates"),
+        CheckConstraint("end_date >= start_date", name="ck_campaign_dates"),
     )
 
 
@@ -219,7 +246,8 @@ class Recommendation(Base):
     model_score: Mapped[float] = mapped_column(REAL)
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     response_status: Mapped[str] = mapped_column(
-        recommendation_status_enum, default="PENDING",
+        recommendation_status_enum,
+        default="PENDING",
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Миграция 003 (фаза 16): когда и по какому каналу клиент отреагировал.
@@ -232,7 +260,8 @@ class UserConsent(Base):
 
     consent_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"),
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
     )
     consent_type: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(consent_status_enum, default="PENDING")
@@ -245,7 +274,8 @@ class CashbackAccrual(Base):
 
     accrual_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"),
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
     )
     # Миграция 009 (B24): журнал начислений переживает кампанию (RESTRICT).
     campaign_id: Mapped[uuid.UUID] = mapped_column(
@@ -267,8 +297,7 @@ class CashbackAccrual(Base):
     accrued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        UniqueConstraint("transaction_id", "campaign_id",
-                         name="uq_accrual_transaction_campaign"),
+        UniqueConstraint("transaction_id", "campaign_id", name="uq_accrual_transaction_campaign"),
         UniqueConstraint("recommendation_id", name="uq_accrual_recommendation"),
     )
 

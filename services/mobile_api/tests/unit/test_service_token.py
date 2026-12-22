@@ -4,6 +4,7 @@
 (app/security.py там): SERVICE_JWT_SECRET, aud ``recommendation-api``,
 обязательные exp/iat/iss/aud, ``type = service``, издатель ``mobile-api``.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -12,13 +13,18 @@ from jose import JWTError, jwt
 
 SECRET = "service-token-tests-secret-0123456789abcdef"
 
-_REC_API_OPTIONS = {"require_exp": True, "require_iat": True,
-                    "require_iss": True, "require_aud": True}
+_REC_API_OPTIONS = {
+    "require_exp": True,
+    "require_iat": True,
+    "require_iss": True,
+    "require_aud": True,
+}
 
 
 def _rec_api_decode(token: str, secret: str = SECRET) -> dict:
-    return jwt.decode(token, secret, algorithms=["HS256"],
-                      audience="recommendation-api", options=_REC_API_OPTIONS)
+    return jwt.decode(
+        token, secret, algorithms=["HS256"], audience="recommendation-api", options=_REC_API_OPTIONS
+    )
 
 
 def test_mints_service_token_accepted_by_rec_api():
@@ -32,11 +38,14 @@ def test_mints_service_token_accepted_by_rec_api():
     assert claims["exp"] - claims["iat"] == 300
 
 
-@pytest.mark.parametrize("other", [
-    "another-secret-0123456789abcdef-0123",  # MOBILE_JWT_SECRET / JWT_SECRET
-    "dev-secret-change-me",
-    "",
-])
+@pytest.mark.parametrize(
+    "other",
+    [
+        "another-secret-0123456789abcdef-0123",  # MOBILE_JWT_SECRET / JWT_SECRET
+        "dev-secret-change-me",
+        "",
+    ],
+)
 def test_token_does_not_verify_with_another_key(other):
     token = ServiceTokenProvider(SECRET).token()
     with pytest.raises(JWTError):

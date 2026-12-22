@@ -11,6 +11,7 @@ upstream. ``JWT_SECRET`` (админские токены) клиентском�
 Константы сознательно продублированы в app/security.py recommendation_api:
 общего пакета у сервисов нет (ADR-0002).
 """
+
 from __future__ import annotations
 
 import time

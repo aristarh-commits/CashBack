@@ -1,4 +1,5 @@
 """CLI: коды выхода и JSON промоушена/отката (B44)."""
+
 from __future__ import annotations
 
 import json
@@ -20,8 +21,12 @@ def test_promote_reports_reason_and_exits_2_when_refused(monkeypatch):
     monkeypatch.setenv("ML_MIN_CV_AUC", "0.7")
     res = CliRunner().invoke(cli.cli, ["promote", "--run-id", "r9"])
     assert res.exit_code == 2
-    assert json.loads(res.output) == {"run_id": "r9", "promoted": False,
-                                      "reason": "auc_delta_too_small", "version": None}
+    assert json.loads(res.output) == {
+        "run_id": "r9",
+        "promoted": False,
+        "reason": "auc_delta_too_small",
+        "version": None,
+    }
     assert seen["min_auc"] == 0.7
 
 
@@ -87,9 +92,11 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(svd_trainer, "SVDPPTrainer", Svd)
     monkeypatch.setattr(trainer, "LGBMTrainer", Lgbm)
     monkeypatch.setattr(
-        promote_model, "evaluate_and_promote",
+        promote_model,
+        "evaluate_and_promote",
         lambda run_id, **kw: calls.append(("promote", run_id))
-        or promote_model.PromotionDecision(True, "ok", version="5"))
+        or promote_model.PromotionDecision(True, "ok", version="5"),
+    )
     monkeypatch.setenv("RFM_WINDOW_DAYS", "30")
     monkeypatch.setenv("SVD_FACTORS", "8")
     monkeypatch.setenv("SVD_ITERATIONS", "3")
@@ -104,12 +111,19 @@ def test_train_all_promotes_the_run_it_trained(pipeline):
     res = CliRunner().invoke(cli.cli, ["train-all"])
     assert res.exit_code == 0, res.output
     assert pipeline["calls"] == [
-        ("loader", 30), ("svd_init", 8, 3), ("svd_train", 1, "cashback_retrieval"),
-        ("lgbm_train", "X", "y", "cashback_ranker"), ("promote", "lgbm-run"),
+        ("loader", 30),
+        ("svd_init", 8, 3),
+        ("svd_train", 1, "cashback_retrieval"),
+        ("lgbm_train", "X", "y", "cashback_ranker"),
+        ("promote", "lgbm-run"),
     ]
     out = _last_json(res.output)
-    assert (out["svd_run_id"], out["lgbm_run_id"], out["promoted"], out["version"]) == \
-        ("svd-run", "lgbm-run", True, "5")
+    assert (out["svd_run_id"], out["lgbm_run_id"], out["promoted"], out["version"]) == (
+        "svd-run",
+        "lgbm-run",
+        True,
+        "5",
+    )
 
 
 def test_train_all_without_rfm_skips_only_the_retrieval(pipeline):
@@ -128,5 +142,5 @@ def test_train_svdpp_and_lgbm_commands(pipeline):
     assert res.exit_code == 0
     assert _last_json(res.output) == {"run_id": "lgbm-run", "model": "ranker"}
 
-    pipeline["rfm"] = pd.DataFrame()        # ETL ещё не отработал — ошибка джоба
+    pipeline["rfm"] = pd.DataFrame()  # ETL ещё не отработал — ошибка джоба
     assert CliRunner().invoke(cli.cli, ["train-svdpp"]).exit_code == 1

@@ -1,5 +1,6 @@
 """Sweep истёкших офферов (B52): батчи до пустого хвоста, сбой не роняет
 планировщик. Сам SQL — на настоящем Postgres в интеграционных тестах."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace

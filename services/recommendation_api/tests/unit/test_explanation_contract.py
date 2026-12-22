@@ -1,4 +1,5 @@
 """Unit tests for the extended ML-explanation contract (phase 25)."""
+
 from __future__ import annotations
 
 import math
@@ -49,7 +50,7 @@ def _item(score):
 
 
 def test_confidence_grows_with_margin():
-    wide = _confidence([_item(0.9), _item(0.4)])   # margin 0.5
+    wide = _confidence([_item(0.9), _item(0.4)])  # margin 0.5
     narrow = _confidence([_item(0.9), _item(0.85)])  # margin 0.05
     assert wide > narrow
     assert 0.5 <= narrow <= 0.99 and 0.5 <= wide <= 0.99
@@ -62,7 +63,7 @@ def test_confidence_single_item_uses_default_margin():
 # ── _expected_roi ─────────────────────────────────────────────────────────────
 def test_expected_roi_bounded_and_rate_sensitive():
     hi = _expected_roi(0.9, {"cashback_rate": 5})
-    lo = _expected_roi(0.9, {"cashback_rate": 20})   # дороже ставка → ниже ROI
+    lo = _expected_roi(0.9, {"cashback_rate": 20})  # дороже ставка → ниже ROI
     assert hi > lo
     assert 1.0 <= lo <= 5.5
 
@@ -74,7 +75,6 @@ def test_interpretation_strength_and_direction():
 
 
 def test_rationale_mentions_probability_and_is_nonempty():
-    top = RecommendationItem(mcc_code="5912", score=0.73,
-                             top_factors={"a": 0.2, "b": -0.05})
+    top = RecommendationItem(mcc_code="5912", score=0.73, top_factors={"a": 0.2, "b": -0.05})
     r = _rationale(top)
     assert "73%" in r and len(r) > 10

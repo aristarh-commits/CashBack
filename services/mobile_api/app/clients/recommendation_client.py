@@ -1,4 +1,5 @@
 """HTTP client to the Recommendation API with retry + circuit breaker."""
+
 from __future__ import annotations
 
 import asyncio
@@ -147,8 +148,7 @@ class RecommendationClient:
                 with attempt:
                     response = await fn()
                     code = response.status_code
-                    where = (f"{response.request.method} {response.request.url} "
-                             f"-> {code}")
+                    where = f"{response.request.method} {response.request.url} " f"-> {code}"
                     if code in _NOT_PROCESSED:
                         raise _RetryableUpstream(where)
                     if code >= 500:
@@ -166,7 +166,7 @@ class RecommendationClient:
         except Exception:
             await self._breaker.record_failure()
             raise
-        except BaseException:      # отмена запроса: пробу не засчитываем
+        except BaseException:  # отмена запроса: пробу не засчитываем
             if probe:
                 self._breaker.abandon_probe()
             raise

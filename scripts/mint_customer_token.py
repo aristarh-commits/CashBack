@@ -20,6 +20,7 @@ HS256, подпись ``MOBILE_JWT_SECRET``, ``aud = cashback-mobile``,
 Только стандартная библиотека: скрипт запускается системным python3 без
 venv, а тесты/e2e/locust импортируют ``mint_customer_token()`` отсюда же.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -71,8 +72,9 @@ def mint_customer_token(
         _b64url(json.dumps(part, separators=(",", ":")).encode("utf-8"))
         for part in (header, claims)
     )
-    signature = hmac.new(secret.encode("utf-8"), signing_input.encode("ascii"),
-                         hashlib.sha256).digest()
+    signature = hmac.new(
+        secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256
+    ).digest()
     return f"{signing_input}.{_b64url(signature)}"
 
 
@@ -111,12 +113,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Mint a demo customer token for mobile_api (stage B, B12).",
     )
-    parser.add_argument("--user-id", required=True, type=uuid.UUID,
-                        help="customer user_id (UUID) — becomes the token sub")
-    parser.add_argument("--ttl", type=int, default=DEFAULT_TTL_SECONDS,
-                        help="token lifetime in seconds (default: 3600)")
-    parser.add_argument("--env-file", type=Path, default=None,
-                        help=f"read secrets from this file (default: {DEFAULT_ENV_FILE})")
+    parser.add_argument(
+        "--user-id",
+        required=True,
+        type=uuid.UUID,
+        help="customer user_id (UUID) — becomes the token sub",
+    )
+    parser.add_argument(
+        "--ttl",
+        type=int,
+        default=DEFAULT_TTL_SECONDS,
+        help="token lifetime in seconds (default: 3600)",
+    )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help=f"read secrets from this file (default: {DEFAULT_ENV_FILE})",
+    )
     args = parser.parse_args(argv)
     if args.ttl <= 0:
         parser.error("--ttl must be a positive number of seconds")
@@ -126,11 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError as exc:
         parser.error(str(exc))
     if not secret:
-        print("MOBILE_JWT_SECRET is not set: export it or run `make env` "
-              "to create .env", file=sys.stderr)
+        print(
+            "MOBILE_JWT_SECRET is not set: export it or run `make env` " "to create .env",
+            file=sys.stderr,
+        )
         return 2
-    print(mint_customer_token(args.user_id, secret=secret, issuer=issuer,
-                              ttl_seconds=args.ttl))
+    print(mint_customer_token(args.user_id, secret=secret, issuer=issuer, ttl_seconds=args.ttl))
     return 0
 
 

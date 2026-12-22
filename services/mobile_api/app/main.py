@@ -1,4 +1,5 @@
 """FastAPI entry-point for the Mobile BFF (port 8003)."""
+
 from __future__ import annotations
 
 import logging
@@ -48,16 +49,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     log.info("starting", port=settings.api_port)
 
     db_engine = create_async_engine(
-        settings.postgres_dsn, pool_pre_ping=True,
-        pool_size=10, max_overflow=20,
+        settings.postgres_dsn,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
     )
 
     from redis.asyncio import Redis
     from redis.asyncio.retry import Retry
     from redis.backoff import NoBackoff
     from redis.exceptions import ConnectionError as RedisConnectionError
+
     redis = Redis.from_url(
-        settings.redis_url, decode_responses=True,
+        settings.redis_url,
+        decode_responses=True,
         # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
         # и без него первый запрос каждого из них — ошибка (а паузы повторов по
         # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
@@ -70,6 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         reset_seconds=settings.circuit_breaker_reset_seconds,
     )
     from app.service_token import ServiceTokenProvider
+
     # B19: service-токен для rec_api подписывается SERVICE_JWT_SECRET;
     # JWT_SECRET (админские токены) у клиентского BFF отсутствует.
     service_tokens = ServiceTokenProvider(
@@ -84,8 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         auth_header_provider=service_tokens.auth_header,
     )
 
-    sweeper = OfferExpirySweeper(
-        db_engine, interval_seconds=settings.offer_expiry_sweep_seconds)
+    sweeper = OfferExpirySweeper(db_engine, interval_seconds=settings.offer_expiry_sweep_seconds)
     sweeper.start()
 
     app.state.settings = settings
@@ -99,6 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Нет Kafka при старте — подключаемся в фоне, пока не получится (B14).
     def _make_producer() -> Any:
         from aiokafka import AIOKafkaProducer
+
         return AIOKafkaProducer(
             bootstrap_servers=settings.kafka_bootstrap_servers,
             compression_type="zstd",
@@ -107,7 +113,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
     producer_connector = ProducerConnector(
-        _make_producer, lambda p: setattr(app.state, "kafka_producer", p))
+        _make_producer, lambda p: setattr(app.state, "kafka_producer", p)
+    )
     await producer_connector.start()
 
     log.info("startup_complete")
@@ -139,8 +146,10 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Cashback Mobile BFF",
         version="0.1.0",
-        description=("Backend-for-Frontend for the mobile client. "
-                     "Wraps Recommendation API + Postgres + Redis."),
+        description=(
+            "Backend-for-Frontend for the mobile client. "
+            "Wraps Recommendation API + Postgres + Redis."
+        ),
         openapi_version="3.1.0",
         lifespan=lifespan,
     )

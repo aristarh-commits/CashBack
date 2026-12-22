@@ -19,6 +19,7 @@
 * Ротация refresh-токенов (одноразовые ``jti`` в Redis) и троттлинг логина —
   в ``api/auth.py``.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -67,9 +68,14 @@ BCRYPT_ROUNDS = 12
 DUMMY_PASSWORD_HASH = "$2b$12$USjHm/0wd8jPzqu8OjInpu4Hge9HoWcHu5CXmD0fIleztcgnpS3Vm"
 
 MIN_PASSWORD_LENGTH = 12
-MAX_PASSWORD_BYTES = 72          # предел bcrypt: длиннее — ValueError
+MAX_PASSWORD_BYTES = 72  # предел bcrypt: длиннее — ValueError
 WEAK_PASSWORDS = KNOWN_DEFAULT_SECRETS | {
-    "admin", "password", "qwerty", "123456", "pass123", "admin123",
+    "admin",
+    "password",
+    "qwerty",
+    "123456",
+    "pass123",
+    "admin123",
 }
 
 
@@ -93,8 +99,7 @@ async def verify_password_async(plain: str, hashed: str) -> bool:
     return await run_in_threadpool(verify_password, plain, hashed)
 
 
-def password_policy_violation(new: str, *, email: str,
-                              current: str | None = None) -> str | None:
+def password_policy_violation(new: str, *, email: str, current: str | None = None) -> str | None:
     """Причина отказа для нового пароля или ``None``, если он годится.
 
     ``current`` — прежний пароль, если он известен (смена своего пароля)."""
@@ -131,17 +136,21 @@ def refresh_token_ttl() -> timedelta:
 def make_access_token(user: Any) -> str:
     """Access-токен для строки ``admin_users`` (или объекта с теми же полями)."""
     cfg = get_settings()
-    return _encode({
-        "iss": ISSUER,
-        "aud": ADMIN_AUDIENCE,
-        "type": "access",
-        "sub": str(user.user_id),
-        "email": user.email,
-        "role": str(user.role),
-        "ver": int(user.token_version),
-        "jti": uuid.uuid4().hex,
-        "pwd_change": bool(user.must_change_password),
-    }, secret=cfg.jwt_secret, ttl=timedelta(minutes=cfg.access_token_ttl_minutes))
+    return _encode(
+        {
+            "iss": ISSUER,
+            "aud": ADMIN_AUDIENCE,
+            "type": "access",
+            "sub": str(user.user_id),
+            "email": user.email,
+            "role": str(user.role),
+            "ver": int(user.token_version),
+            "jti": uuid.uuid4().hex,
+            "pwd_change": bool(user.must_change_password),
+        },
+        secret=cfg.jwt_secret,
+        ttl=timedelta(minutes=cfg.access_token_ttl_minutes),
+    )
 
 
 def make_refresh_token(user: Any, *, fam: str) -> tuple[str, str]:
@@ -152,15 +161,19 @@ def make_refresh_token(user: Any, *, fam: str) -> tuple[str, str]:
     """
     cfg = get_settings()
     jti = uuid.uuid4().hex
-    token = _encode({
-        "iss": ISSUER,
-        "aud": ADMIN_AUDIENCE,
-        "type": "refresh",
-        "sub": str(user.user_id),
-        "ver": int(user.token_version),
-        "jti": jti,
-        "fam": fam,
-    }, secret=cfg.jwt_secret, ttl=refresh_token_ttl())
+    token = _encode(
+        {
+            "iss": ISSUER,
+            "aud": ADMIN_AUDIENCE,
+            "type": "refresh",
+            "sub": str(user.user_id),
+            "ver": int(user.token_version),
+            "jti": jti,
+            "fam": fam,
+        },
+        secret=cfg.jwt_secret,
+        ttl=refresh_token_ttl(),
+    )
     return token, jti
 
 
@@ -172,17 +185,25 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-def decode_token(token: str, *, expected_type: str,
-                 audience: str = ADMIN_AUDIENCE) -> dict[str, Any]:
+def decode_token(
+    token: str, *, expected_type: str, audience: str = ADMIN_AUDIENCE
+) -> dict[str, Any]:
     """Подпись, exp, iss, aud и type — иначе 401."""
     cfg = get_settings()
     try:
         payload = jwt.decode(
-            token, cfg.jwt_secret.get_secret_value(), algorithms=[ALGORITHM],
-            audience=audience, issuer=ISSUER,
-            options={"require_exp": True, "require_iat": True,
-                     "require_aud": True, "require_iss": True,
-                     "require_sub": True},
+            token,
+            cfg.jwt_secret.get_secret_value(),
+            algorithms=[ALGORITHM],
+            audience=audience,
+            issuer=ISSUER,
+            options={
+                "require_exp": True,
+                "require_iat": True,
+                "require_aud": True,
+                "require_iss": True,
+                "require_sub": True,
+            },
         )
     except JWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
@@ -194,26 +215,32 @@ def decode_token(token: str, *, expected_type: str,
 def issue_sse_token(user: AuthUser) -> str:
     """Короткий (60 с) токен для ``GET /events/stream?token=…``: EventSource
     не умеет слать заголовок Authorization."""
-    return _encode({
-        "iss": ISSUER,
-        "aud": SSE_AUDIENCE,
-        "type": "sse",
-        "sub": user.user_id,
-        "ver": int(user.token_version),
-        "jti": uuid.uuid4().hex,
-    }, secret=get_settings().jwt_secret,
-        ttl=timedelta(seconds=SSE_TOKEN_TTL_SECONDS))
+    return _encode(
+        {
+            "iss": ISSUER,
+            "aud": SSE_AUDIENCE,
+            "type": "sse",
+            "sub": user.user_id,
+            "ver": int(user.token_version),
+            "jti": uuid.uuid4().hex,
+        },
+        secret=get_settings().jwt_secret,
+        ttl=timedelta(seconds=SSE_TOKEN_TTL_SECONDS),
+    )
 
 
 def issue_service_token(iss: str = SERVICE_ISSUER) -> str:
     """Сервисный токен для вызовов recommendation_api (``SERVICE_JWT_SECRET``)."""
-    return _encode({
-        "iss": iss,
-        "aud": SERVICE_AUDIENCE,
-        "sub": iss,
-        "type": "service",
-    }, secret=get_settings().service_jwt_secret,
-        ttl=timedelta(seconds=SERVICE_TOKEN_TTL_SECONDS))
+    return _encode(
+        {
+            "iss": iss,
+            "aud": SERVICE_AUDIENCE,
+            "sub": iss,
+            "type": "service",
+        },
+        secret=get_settings().service_jwt_secret,
+        ttl=timedelta(seconds=SERVICE_TOKEN_TTL_SECONDS),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -260,19 +287,17 @@ async def load_token_user(session: AsyncSession, claims: dict[str, Any]) -> Admi
 
 
 def _password_change_required() -> HTTPException:
-    return HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                         detail=PASSWORD_CHANGE_REQUIRED)
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED)
 
 
-async def _authenticate(creds: HTTPAuthorizationCredentials | None,
-                        session: AsyncSession, *,
-                        allow_pwd_change: bool) -> AuthUser:
+async def _authenticate(
+    creds: HTTPAuthorizationCredentials | None, session: AsyncSession, *, allow_pwd_change: bool
+) -> AuthUser:
     if creds is None:
         raise _unauthorized("authentication required")
     claims = decode_token(creds.credentials, expected_type="access")
     user = await load_token_user(session, claims)
-    if not allow_pwd_change and (user.must_change_password
-                                 or claims.get("pwd_change")):
+    if not allow_pwd_change and (user.must_change_password or claims.get("pwd_change")):
         raise _password_change_required()
     return _auth_user(user)
 
@@ -304,8 +329,7 @@ def decode_sse_token(token: str | None) -> dict[str, Any]:
     return decode_token(token, expected_type="sse", audience=SSE_AUDIENCE)
 
 
-async def authenticate_sse_claims(claims: dict[str, Any],
-                                  session: AsyncSession) -> AuthUser:
+async def authenticate_sse_claims(claims: dict[str, Any], session: AsyncSession) -> AuthUser:
     """Те же проверки по БД, что у ``get_current_user`` (``sub``/``ver``) —
     при подключении к потоку и при перепроверке уже открытого."""
     user = await load_token_user(session, claims)
@@ -314,8 +338,7 @@ async def authenticate_sse_claims(claims: dict[str, Any],
     return _auth_user(user)
 
 
-async def authenticate_sse_token(token: str | None,
-                                 session: AsyncSession) -> AuthUser:
+async def authenticate_sse_token(token: str | None, session: AsyncSession) -> AuthUser:
     """SSE-токен из ``?token=`` и проверки по БД."""
     return await authenticate_sse_claims(decode_sse_token(token), session)
 
@@ -329,8 +352,7 @@ def require_role(*roles: str):
         if user.role not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"role {user.role} is not allowed "
-                       f"(need one of: {sorted(allowed)})",
+                detail=f"role {user.role} is not allowed " f"(need one of: {sorted(allowed)})",
             )
         return user
 

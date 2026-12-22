@@ -1,4 +1,5 @@
 """Shared data classes for the Business Rules Engine."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -10,8 +11,8 @@ class RuleOutcome(str, Enum):
     """Possible verdicts for a single rule."""
 
     PASS = "PASS"
-    SKIP = "SKIP"        # rule does not apply / cannot decide
-    REJECT = "REJECT"    # candidate must be filtered out
+    SKIP = "SKIP"  # rule does not apply / cannot decide
+    REJECT = "REJECT"  # candidate must be filtered out
 
 
 @dataclass

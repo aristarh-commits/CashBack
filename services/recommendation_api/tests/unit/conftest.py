@@ -3,6 +3,7 @@
 ``create_app()`` без lifespan: app.state собирается из подделок
 (tests/unit/fakes.py), маршруты и правила BRE — настоящие.
 """
+
 from __future__ import annotations
 
 import json
@@ -50,18 +51,21 @@ async def rec_app(campaigns):
     await redis.set(f"features:{USER_ID}", json.dumps(FEATURES))
     db = FakeEngine(campaigns)
     producer = FakeProducer()
-    model = LoadedModel(model=FakeModel(), explainer=FakeExplainer(),
-                        version="7", feature_columns=FEATURE_COLUMNS)
+    model = LoadedModel(
+        model=FakeModel(), explainer=FakeExplainer(), version="7", feature_columns=FEATURE_COLUMNS
+    )
 
     st = app.state
     st.settings = get_settings()
     st.redis = redis
     st.db_engine = db
     st.feature_store = FeatureStoreClient(redis_client=redis, ch_client=None)
-    st.candidate_gen = SimpleNamespace(retrieve=lambda user_id, k: list(CANDIDATES),
-                                       popular=lambda k: list(POPULAR)[:k])
+    st.candidate_gen = SimpleNamespace(
+        retrieve=lambda user_id, k: list(CANDIDATES), popular=lambda k: list(POPULAR)[:k]
+    )
     st.model_watcher = SimpleNamespace(
-        version="7", get_for_user=AsyncMock(return_value=(model, "prod")),
+        version="7",
+        get_for_user=AsyncMock(return_value=(model, "prod")),
     )
     st.bre = BusinessRulesEngine()
     st.kafka_producer = producer

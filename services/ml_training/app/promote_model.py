@@ -18,6 +18,7 @@ B44 — fail-closed:
   here — after a promotion attempt — never because some earlier step
   (export, training) failed.
 """
+
 from __future__ import annotations
 
 import json
@@ -79,7 +80,9 @@ def _versions(client: MlflowClient, model_name: str) -> list[Any]:
 
 
 def _find_version_for_run(
-    client: MlflowClient, run_id: str, model_name: str = MODEL_NAME,
+    client: MlflowClient,
+    run_id: str,
+    model_name: str = MODEL_NAME,
 ) -> Optional[Any]:
     """The version of *this* model registered from ``run_id`` (a version of
     another model must never be transitioned under ``model_name``)."""
@@ -94,8 +97,11 @@ def _production_versions(client: MlflowClient, model_name: str) -> list[Any]:
 
     ``get_latest_versions`` returns one version per stage, so it cannot see
     a second Production version — hence the search."""
-    prod = [v for v in _versions(client, model_name)
-            if getattr(v, "current_stage", None) == PRODUCTION_STAGE]
+    prod = [
+        v
+        for v in _versions(client, model_name)
+        if getattr(v, "current_stage", None) == PRODUCTION_STAGE
+    ]
     return sorted(prod, key=lambda v: int(v.version), reverse=True)
 
 
@@ -140,8 +146,7 @@ def evaluate_and_promote(
     if new_auc is None:
         return _refuse("missing_metric", run_id=new_run_id)
     if new_auc < min_auc:
-        return _refuse("below_auc_floor", run_id=new_run_id,
-                       cv_roc_auc=new_auc, floor=min_auc)
+        return _refuse("below_auc_floor", run_id=new_run_id, cv_roc_auc=new_auc, floor=min_auc)
 
     candidate = _find_version_for_run(client, new_run_id, model_name)
     if candidate is None:
@@ -153,8 +158,7 @@ def evaluate_and_promote(
 
     prod_all = _production_versions(client, model_name)
     if len(prod_all) > 1:
-        log.error("several_production_versions",
-                  versions=[v.version for v in prod_all])
+        log.error("several_production_versions", versions=[v.version for v in prod_all])
     prod = prod_all[0] if prod_all else None
 
     max_psi: float | None = None
@@ -166,8 +170,7 @@ def evaluate_and_promote(
         if prod_auc is None or not prod_q:
             # Сравнить не с чем — не продвигаем (fail-closed); оператор
             # переводит версию вручную, если базовая модель устарела.
-            return _refuse("production_baseline_incomplete",
-                           production_version=prod.version)
+            return _refuse("production_baseline_incomplete", production_version=prod.version)
 
         # PSI считается до AUC-гейта: дрейф — сигнал и тогда, когда
         # кандидат не лучше (метрика ml_last_psi не устаревает).
@@ -175,65 +178,89 @@ def evaluate_and_promote(
         max_psi = max(psi.values()) if psi else 0.0
         worst = sorted(psi.items(), key=lambda kv: kv[1], reverse=True)[:5]
         delta = new_auc - prod_auc
-        log.info("promotion_gates", new=new_auc, prod=prod_auc, delta=delta,
-                 auc_delta_min=auc_delta_min, max_psi=max_psi,
-                 psi_threshold=psi_threshold, worst_features=worst)
+        log.info(
+            "promotion_gates",
+            new=new_auc,
+            prod=prod_auc,
+            delta=delta,
+            auc_delta_min=auc_delta_min,
+            max_psi=max_psi,
+            psi_threshold=psi_threshold,
+            worst_features=worst,
+        )
         if delta < auc_delta_min:
             return _refuse("auc_delta_too_small", max_psi=max_psi, delta=delta)
         if max_psi > psi_threshold:
             return _refuse("psi_above_threshold", max_psi=max_psi)
 
     _transition_verified(client, model_name, candidate, prod)
-    log.info("promoted", run_id=new_run_id, version=candidate.version,
-             previous_version=getattr(prod, "version", None), cv_roc_auc=new_auc)
-    push_ml_metrics(max_psi=max_psi, promoted=True,
-                    model_version=str(candidate.version))
+    log.info(
+        "promoted",
+        run_id=new_run_id,
+        version=candidate.version,
+        previous_version=getattr(prod, "version", None),
+        cv_roc_auc=new_auc,
+    )
+    push_ml_metrics(max_psi=max_psi, promoted=True, model_version=str(candidate.version))
     return PromotionDecision(
-        promoted=True, reason="promoted", version=str(candidate.version),
+        promoted=True,
+        reason="promoted",
+        version=str(candidate.version),
         previous_version=None if prod is None else str(prod.version),
         max_psi=max_psi,
     )
 
 
-def _transition_verified(client: MlflowClient, model_name: str,
-                         candidate: Any, prod: Any | None) -> None:
+def _transition_verified(
+    client: MlflowClient, model_name: str, candidate: Any, prod: Any | None
+) -> None:
     """Candidate → Production (others archived), then check exactly it is
     there; otherwise restore ``prod`` and raise :class:`PromotionError`."""
     try:
         if prod is not None:
-            client.set_model_version_tag(model_name, candidate.version,
-                                         PREVIOUS_TAG, str(prod.version))
+            client.set_model_version_tag(
+                model_name, candidate.version, PREVIOUS_TAG, str(prod.version)
+            )
         client.transition_model_version_stage(
-            name=model_name, version=candidate.version,
-            stage=PRODUCTION_STAGE, archive_existing_versions=True,
+            name=model_name,
+            version=candidate.version,
+            stage=PRODUCTION_STAGE,
+            archive_existing_versions=True,
         )
         now = [str(v.version) for v in _production_versions(client, model_name)]
         if now != [str(candidate.version)]:
             raise PromotionError(
-                f"after promotion Production is {now}, expected [{candidate.version}]")
+                f"after promotion Production is {now}, expected [{candidate.version}]"
+            )
     except Exception as exc:
-        log.error("promotion_failed_restoring", version=candidate.version,
-                  previous_version=getattr(prod, "version", None), error=str(exc))
+        log.error(
+            "promotion_failed_restoring",
+            version=candidate.version,
+            previous_version=getattr(prod, "version", None),
+            error=str(exc),
+        )
         _restore(client, model_name, candidate, prod)
         if isinstance(exc, PromotionError):
             raise
-        raise PromotionError(f"promotion of version {candidate.version} failed: {exc}") \
-            from exc
+        raise PromotionError(f"promotion of version {candidate.version} failed: {exc}") from exc
 
 
-def _restore(client: MlflowClient, model_name: str, candidate: Any,
-             prod: Any | None) -> None:
+def _restore(client: MlflowClient, model_name: str, candidate: Any, prod: Any | None) -> None:
     """Previous version back to Production; the candidate out of it —
     explicitly, not via ``archive_existing_versions`` (that may be what
     failed)."""
     if prod is not None:
         client.transition_model_version_stage(
-            name=model_name, version=prod.version,
-            stage=PRODUCTION_STAGE, archive_existing_versions=False,
+            name=model_name,
+            version=prod.version,
+            stage=PRODUCTION_STAGE,
+            archive_existing_versions=False,
         )
     client.transition_model_version_stage(
-        name=model_name, version=candidate.version,
-        stage=ARCHIVED_STAGE, archive_existing_versions=False,
+        name=model_name,
+        version=candidate.version,
+        stage=ARCHIVED_STAGE,
+        archive_existing_versions=False,
     )
 
 
@@ -258,18 +285,29 @@ def rollback_to_previous(
         target = (getattr(prod[0], "tags", None) or {}).get(PREVIOUS_TAG)
     if target is None:
         archived = sorted(
-            (v for v in _versions(client, model_name)
-             if getattr(v, "current_stage", None) == ARCHIVED_STAGE),
-            key=lambda v: int(v.version), reverse=True)
+            (
+                v
+                for v in _versions(client, model_name)
+                if getattr(v, "current_stage", None) == ARCHIVED_STAGE
+            ),
+            key=lambda v: int(v.version),
+            reverse=True,
+        )
         if not archived:
             log.warning("no_rollback_target", model=model_name)
             return None
         target = str(archived[0].version)
     client.transition_model_version_stage(
-        name=model_name, version=target,
-        stage=PRODUCTION_STAGE, archive_existing_versions=True,
+        name=model_name,
+        version=target,
+        stage=PRODUCTION_STAGE,
+        archive_existing_versions=True,
     )
-    log.info("rolled_back", model=model_name, version=target,
-             from_version=prod[0].version if prod else None)
+    log.info(
+        "rolled_back",
+        model=model_name,
+        version=target,
+        from_version=prod[0].version if prod else None,
+    )
     push_ml_metrics(max_psi=None, promoted=False, model_version=target)
     return target

@@ -26,6 +26,7 @@ TTL, Redis очищен или недоступен) → та же таблиц�
 ``daily_budget`` и ``auto_approve`` — управленческие атрибуты, в горячем
 пути не применяются (см. ROADMAP, фаза 18).
 """
+
 from __future__ import annotations
 
 import json
@@ -43,16 +44,19 @@ log = structlog.get_logger("bre.ml_rate_cap")
 RULE_NAME = "R7_ml_rate_cap"
 SNAPSHOT_KEY = "ml_limits:snapshot"
 GLOBAL_ROW = "__global__"
-_LIMITS_SQL = text(
-    "SELECT segment_bucket, min_rate, max_rate, enabled FROM ml_limits"
-)
+_LIMITS_SQL = text("SELECT segment_bucket, min_rate, max_rate, enabled FROM ml_limits")
 
 # Децили 1–10 → 5 корзин. ЗЕРКАЛО campaign_manager/app/segments.py и
 # frontend adapters.ts — менять синхронно во всех трёх местах.
 _DECILE_TO_BUCKET: dict[int, str] = {
-    9: "premium", 10: "premium",
-    5: "mass", 6: "mass", 7: "mass", 8: "mass",
-    3: "young", 4: "young",
+    9: "premium",
+    10: "premium",
+    5: "mass",
+    6: "mass",
+    7: "mass",
+    8: "mass",
+    3: "young",
+    4: "young",
     2: "senior",
     1: "business",
 }
@@ -156,12 +160,14 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
         return RuleResult.reject(
             RULE_NAME,
             reason=f"rate {rate} above segment cap {max_rate} ({bucket})",
-            bucket=bucket, max_rate=max_rate,
+            bucket=bucket,
+            max_rate=max_rate,
         )
     if rate < min_rate:
         return RuleResult.reject(
             RULE_NAME,
             reason=f"rate {rate} below segment minimum {min_rate} ({bucket})",
-            bucket=bucket, min_rate=min_rate,
+            bucket=bucket,
+            min_rate=min_rate,
         )
     return RuleResult.passed_(RULE_NAME, bucket=bucket)

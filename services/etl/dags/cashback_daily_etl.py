@@ -21,6 +21,7 @@ All of them sit next to the staged batch. ``check_quarantine`` runs after the
 commit and fails the run when messages or rows were dead-lettered /
 quarantined, so they show up as a red run with an alert, not a green one.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -72,7 +73,6 @@ def _alert_on_failure(context: dict[str, Any]) -> None:
     tags=["cashback", "etl"],
 )
 def cashback_daily_etl() -> None:
-
     # ---------- 1) check Kafka lag ----------------------------------
     @task(on_failure_callback=_alert_on_failure)
     def check_kafka_lag() -> dict:
@@ -81,15 +81,21 @@ def cashback_daily_etl() -> None:
         from app.settings import get_settings
 
         cfg = get_settings()
-        lag = asyncio.run(consumer_group_lag(
-            cfg.kafka_topic_transactions, cfg.kafka_consumer_group,
-            cfg.kafka_bootstrap_servers,
-        ))
+        lag = asyncio.run(
+            consumer_group_lag(
+                cfg.kafka_topic_transactions,
+                cfg.kafka_consumer_group,
+                cfg.kafka_bootstrap_servers,
+            )
+        )
         total = sum(lag.values())
         log.info("kafka lag of group %s: %d message(s)", cfg.kafka_consumer_group, total)
         # str keys: XCom is JSON.
-        return {"topic": cfg.kafka_topic_transactions, "lag": total,
-                "lag_per_partition": {str(p): n for p, n in lag.items()}}
+        return {
+            "topic": cfg.kafka_topic_transactions,
+            "lag": total,
+            "lag_per_partition": {str(p): n for p, n in lag.items()},
+        }
 
     # ---------- 2) extract from Kafka into Parquet -------------------
     @task(on_failure_callback=_alert_on_failure)
@@ -119,7 +125,10 @@ def cashback_daily_etl() -> None:
         path = staging.write_manifest(manifest)
         log.info(
             "extracted %d records in %d parquet batches, %d dead letters; manifest=%s",
-            manifest.records, len(manifest.files), manifest.dead_letter_count, path,
+            manifest.records,
+            len(manifest.files),
+            manifest.dead_letter_count,
+            path,
         )
         if manifest.dead_letter_count:
             log.warning("dead letters staged: %s", manifest.dead_letter_files)
@@ -162,20 +171,26 @@ def cashback_daily_etl() -> None:
                 report = await validator.validate_batch(records)
                 log.info(
                     "validated path=%s ok=%d err=%d (rate=%.4f)",
-                    p, len(report.valid), len(report.errors),
+                    p,
+                    len(report.valid),
+                    len(report.errors),
                     report.error_rate(),
                 )
                 if report.errors:
                     stamp = Path(p).name.split(".", 1)[0].removeprefix("batch_")
                     rejected = write_jsonl(
                         Path(p).with_name(f"rejected_{stamp}.jsonl"),
-                        [{"rule": e.rule, "reason": e.reason, "record": e.record}
-                         for e in report.errors],
+                        [
+                            {"rule": e.rule, "reason": e.reason, "record": e.record}
+                            for e in report.errors
+                        ],
                     )
                     log.warning(
                         "rejected %d records of %s by rule %s -> %s",
-                        len(report.errors), p,
-                        dict(Counter(e.rule for e in report.errors)), rejected,
+                        len(report.errors),
+                        p,
+                        dict(Counter(e.rule for e in report.errors)),
+                        rejected,
                     )
                 if report.valid:
                     # Re-write cleansed Parquet next to the source file; R4
@@ -210,10 +225,12 @@ def cashback_daily_etl() -> None:
         )
         loader = ClickHouseLoader(ch)
         rows = loader.load_paths(clean_paths)
-        log.info("loaded total_rows=%d quarantined_rows=%d",
-                 rows, loader.quarantined_rows)
-        return {"rows": rows, "quarantined_rows": loader.quarantined_rows,
-                "quarantine_files": loader.quarantine_files}
+        log.info("loaded total_rows=%d quarantined_rows=%d", rows, loader.quarantined_rows)
+        return {
+            "rows": rows,
+            "quarantined_rows": loader.quarantined_rows,
+            "quarantine_files": loader.quarantine_files,
+        }
 
     # ---------- 5) compute RFM features ------------------------------
     @task(on_failure_callback=_alert_on_failure)
@@ -292,8 +309,7 @@ def cashback_daily_etl() -> None:
         }
         if summary["dead_letters"] or summary["quarantined_rows"]:
             raise AirflowFailException(
-                "data set aside, offsets committed past it; inspect / replay: "
-                f"{summary}"
+                "data set aside, offsets committed past it; inspect / replay: " f"{summary}"
             )
         return summary
 

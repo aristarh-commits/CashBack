@@ -6,6 +6,7 @@
 (services/ml_training/tests/unit/test_data_loader.py сверяет её с той же
 DDL). Расхождение раньше молча превращалось в нули при выдаче.
 """
+
 from __future__ import annotations
 
 import re
@@ -13,15 +14,18 @@ from pathlib import Path
 
 from app.feature_eng import RFM_QUERY, TOP50_MCC
 
-RFM_DDL = (Path(__file__).resolve().parents[4]
-           / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql")
+RFM_DDL = (
+    Path(__file__).resolve().parents[4]
+    / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql"
+)
 
 
 def _ddl_columns() -> list[str]:
     body = RFM_DDL.read_text().split("(", 1)[1].split("ENGINE")[0].rsplit(")", 1)[0]
     body = re.sub(r"--[^\n]*", "", body)
-    return re.findall(r"(?:^|,)\s*([a-z_][a-z0-9_]*)\s+(?:UInt|Int|Float|Decimal|DateTime|UUID)",
-                      body, flags=re.M)
+    return re.findall(
+        r"(?:^|,)\s*([a-z_][a-z0-9_]*)\s+(?:UInt|Int|Float|Decimal|DateTime|UUID)", body, flags=re.M
+    )
 
 
 def _query_columns() -> list[str]:
@@ -31,7 +35,7 @@ def _query_columns() -> list[str]:
 
 def test_rfm_query_produces_exactly_the_feature_table_columns():
     ddl = _ddl_columns()
-    assert ddl[:2] == ["user_id", "computed_at"]        # computed_at — DEFAULT now()
+    assert ddl[:2] == ["user_id", "computed_at"]  # computed_at — DEFAULT now()
     assert sorted(_query_columns()) == sorted(c for c in ddl if c != "computed_at")
 
 

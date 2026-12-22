@@ -1,4 +1,5 @@
 """Analytics endpoints — funnel, segment×MCC matrix, cohorts, top campaigns."""
+
 from __future__ import annotations
 
 import uuid
@@ -35,7 +36,8 @@ from app.segments import SEGMENT_BUCKETS, bucket_of
 # Право analytics (B35): раньше хватало логина — MARKETER без analytics
 # получал все отчёты и UUID клиентов.
 router = APIRouter(
-    prefix="/analytics", tags=["analytics"],
+    prefix="/analytics",
+    tags=["analytics"],
     dependencies=[Depends(require_permission("analytics"))],
 )
 
@@ -114,8 +116,7 @@ _FUNNEL_SQL = text(
     """
 )
 
-FUNNEL_STAGES = ("target_audience", "received", "opened", "accepted",
-                 "transacted", "cashback_paid")
+FUNNEL_STAGES = ("target_audience", "received", "opened", "accepted", "transacted", "cashback_paid")
 
 
 def _funnel_steps(counts: dict[str, int]) -> list[FunnelStep]:
@@ -133,12 +134,15 @@ def _funnel_steps(counts: dict[str, int]) -> list[FunnelStep]:
     prev = counts[FUNNEL_STAGES[0]]
     for idx, name in enumerate(FUNNEL_STAGES):
         value = int(counts[name])
-        pending = (idx >= 2 and delivered_no_response) or (
-            name == "cashback_paid" and not_settled)
-        steps.append(FunnelStep(
-            name=name, count=value, pending=pending,
-            drop_off_pct=_safe_pct(value, prev) if idx > 0 else 0.0,
-        ))
+        pending = (idx >= 2 and delivered_no_response) or (name == "cashback_paid" and not_settled)
+        steps.append(
+            FunnelStep(
+                name=name,
+                count=value,
+                pending=pending,
+                drop_off_pct=_safe_pct(value, prev) if idx > 0 else 0.0,
+            )
+        )
         prev = value
     return steps
 
@@ -167,49 +171,60 @@ async def funnel(
         target_q = target_q.where(User.segment_id.in_(deciles))
     target = (await session.execute(target_q)).scalar_one() or 0
 
-    row = (await session.execute(_FUNNEL_SQL, {
-        "cutoff": cutoff,
-        "campaign_id": str(campaign_id) if campaign_id else None,
-        "deciles": deciles,
-    })).mappings().one()
+    row = (
+        (
+            await session.execute(
+                _FUNNEL_SQL,
+                {
+                    "cutoff": cutoff,
+                    "campaign_id": str(campaign_id) if campaign_id else None,
+                    "deciles": deciles,
+                },
+            )
+        )
+        .mappings()
+        .one()
+    )
     counts = {"target_audience": int(target)}
     counts.update({name: int(row[name] or 0) for name in FUNNEL_STAGES[1:]})
-    return FunnelResponse(campaign_id=campaign_id, period_days=period,
-                          steps=_funnel_steps(counts))
+    return FunnelResponse(campaign_id=campaign_id, period_days=period, steps=_funnel_steps(counts))
 
 
 # ---------------------------------------------------------------------------
 # Aggregated KPIs (фаза 24) — единый источник для дашборда и аналитики.
 # ---------------------------------------------------------------------------
-async def _rec_count(session, *, since, until, campaign_ids, deciles,
-                     accepted=False) -> int:
-    q = select(func.count()).select_from(Recommendation).where(
-        Recommendation.generated_at >= since,
-        Recommendation.generated_at < until,
+async def _rec_count(session, *, since, until, campaign_ids, deciles, accepted=False) -> int:
+    q = (
+        select(func.count())
+        .select_from(Recommendation)
+        .where(
+            Recommendation.generated_at >= since,
+            Recommendation.generated_at < until,
+        )
     )
     if campaign_ids is not None:
         q = q.where(Recommendation.campaign_id.in_(campaign_ids))
     if accepted:
         q = q.where(Recommendation.response_status == "ACCEPTED")
     if deciles is not None:
-        q = q.where(Recommendation.user_id.in_(
-            select(User.user_id).where(User.segment_id.in_(deciles))))
+        q = q.where(
+            Recommendation.user_id.in_(select(User.user_id).where(User.segment_id.in_(deciles)))
+        )
     return int((await session.execute(q)).scalar_one() or 0)
 
 
-async def _accrual_sum(session, *, since, until, campaign_ids,
-                       deciles) -> tuple[float, int]:
+async def _accrual_sum(session, *, since, until, campaign_ids, deciles) -> tuple[float, int]:
     """Сумма начислений за период и их число (база тренда)."""
-    q = select(func.coalesce(func.sum(CashbackAccrual.cashback_amount), 0),
-               func.count()).where(
+    q = select(func.coalesce(func.sum(CashbackAccrual.cashback_amount), 0), func.count()).where(
         CashbackAccrual.accrued_at >= since,
         CashbackAccrual.accrued_at < until,
     )
     if campaign_ids is not None:
         q = q.where(CashbackAccrual.campaign_id.in_(campaign_ids))
     if deciles is not None:
-        q = q.where(CashbackAccrual.user_id.in_(
-            select(User.user_id).where(User.segment_id.in_(deciles))))
+        q = q.where(
+            CashbackAccrual.user_id.in_(select(User.user_id).where(User.segment_id.in_(deciles)))
+        )
     total, n = (await session.execute(q)).one()
     return float(total or 0), int(n or 0)
 
@@ -232,8 +247,10 @@ async def kpis(
     if campaign_id is not None:
         camp_q = camp_q.where(CashbackCampaign.campaign_id == campaign_id)
     else:
-        camp_q = camp_q.where(CashbackCampaign.status.in_(["ACTIVE", "PAUSED"]),
-                              CashbackCampaign.archived_at.is_(None))
+        camp_q = camp_q.where(
+            CashbackCampaign.status.in_(["ACTIVE", "PAUSED"]),
+            CashbackCampaign.archived_at.is_(None),
+        )
     campaigns = (await session.execute(camp_q)).scalars().all()
     campaign_ids = [c.campaign_id for c in campaigns]
 
@@ -257,21 +274,29 @@ async def kpis(
     # Только выбранные кампании: без активных счётчики — нули, а не история
     # всех кампаний (B33; пустой IN — ложь).
     ids_filter = [campaign_id] if campaign_id is not None else campaign_ids
-    recv_now = await _rec_count(session, since=cur_since, until=now,
-                                campaign_ids=ids_filter, deciles=deciles)
-    acc_now = await _rec_count(session, since=cur_since, until=now,
-                               campaign_ids=ids_filter, deciles=deciles,
-                               accepted=True)
-    recv_prev = await _rec_count(session, since=prev_since, until=cur_since,
-                                 campaign_ids=ids_filter, deciles=deciles)
-    acc_prev = await _rec_count(session, since=prev_since, until=cur_since,
-                                campaign_ids=ids_filter, deciles=deciles,
-                                accepted=True)
+    recv_now = await _rec_count(
+        session, since=cur_since, until=now, campaign_ids=ids_filter, deciles=deciles
+    )
+    acc_now = await _rec_count(
+        session, since=cur_since, until=now, campaign_ids=ids_filter, deciles=deciles, accepted=True
+    )
+    recv_prev = await _rec_count(
+        session, since=prev_since, until=cur_since, campaign_ids=ids_filter, deciles=deciles
+    )
+    acc_prev = await _rec_count(
+        session,
+        since=prev_since,
+        until=cur_since,
+        campaign_ids=ids_filter,
+        deciles=deciles,
+        accepted=True,
+    )
     spent_now, n_acc_now = await _accrual_sum(
-        session, since=cur_since, until=now, campaign_ids=ids_filter, deciles=deciles)
+        session, since=cur_since, until=now, campaign_ids=ids_filter, deciles=deciles
+    )
     spent_prev, n_acc_prev = await _accrual_sum(
-        session, since=prev_since, until=cur_since, campaign_ids=ids_filter,
-        deciles=deciles)
+        session, since=prev_since, until=cur_since, campaign_ids=ids_filter, deciles=deciles
+    )
 
     avg_ctr = round(acc_now / recv_now, 6) if recv_now else 0.0
     ctr_prev = acc_prev / recv_prev if recv_prev else 0.0
@@ -282,7 +307,10 @@ async def kpis(
     )
     return KpiResponse(
         campaigns_count=len(campaigns),
-        reach=reach, spent=spent, budget=budget, avg_ctr=avg_ctr,
+        reach=reach,
+        spent=spent,
+        budget=budget,
+        avg_ctr=avg_ctr,
         trends=trends,
         accrued=Decimal(str(spent_now)),
         # Контракт фазы 24: есть расход ИЛИ отклики (B33: было «и» — кампания
@@ -332,12 +360,16 @@ async def segment_matrix(
         impressions = int(r["impressions"])
         accepted = int(r["accepted"] or 0)
         ctr = float(accepted) / impressions if impressions else 0.0
-        out.append(SegmentMatrixCell(
-            segment_id=int(r["segment_id"]),
-            mcc_code=str(r["mcc_code"]).strip(),
-            impressions=impressions, accepted=accepted, ctr=round(ctr, 6),
-            converted=int(r["converted"] or 0),
-        ))
+        out.append(
+            SegmentMatrixCell(
+                segment_id=int(r["segment_id"]),
+                mcc_code=str(r["mcc_code"]).strip(),
+                impressions=impressions,
+                accepted=accepted,
+                ctr=round(ctr, 6),
+                converted=int(r["converted"] or 0),
+            )
+        )
     return out
 
 
@@ -381,18 +413,29 @@ async def cohort_retention(
          ORDER BY period
         """
     )
-    rows = (await session.execute(
-        sql, {"cohort_month": cohort_month, "periods": periods},
-    )).mappings().all()
+    rows = (
+        (
+            await session.execute(
+                sql,
+                {"cohort_month": cohort_month, "periods": periods},
+            )
+        )
+        .mappings()
+        .all()
+    )
     out: list[CohortRetentionCell] = []
     for r in rows:
         n = int(r["cohort_n"] or 0)
         active = int(r["active_users"] or 0)
         retention = float(active) / n if n else 0.0
-        out.append(CohortRetentionCell(
-            cohort_month=cohort_month, period=int(r["period"]),
-            active_users=active, retention=round(retention, 6),
-        ))
+        out.append(
+            CohortRetentionCell(
+                cohort_month=cohort_month,
+                period=int(r["period"]),
+                active_users=active,
+                retention=round(retention, 6),
+            )
+        )
     return out
 
 
@@ -401,8 +444,7 @@ async def cohort_retention(
 # ---------------------------------------------------------------------------
 @router.get("/top-campaigns", response_model=list[TopCampaignItem])
 async def top_campaigns(
-    metric: str = Query(default="roi",
-                        pattern="^(roi|ctr|conversion_rate|cashback_paid)$"),
+    metric: str = Query(default="roi", pattern="^(roi|ctr|conversion_rate|cashback_paid)$"),
     limit: int = Query(default=5, ge=1, le=50),
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[TopCampaignItem]:
@@ -457,8 +499,7 @@ async def top_campaigns(
         elif metric == "cashback_paid":
             value = float(cashback_paid)
         else:  # roi
-            value = float((revenue - cashback_paid) / cashback_paid) \
-                if cashback_paid > 0 else 0.0
+            value = float((revenue - cashback_paid) / cashback_paid) if cashback_paid > 0 else 0.0
         items.append((r["campaign_id"], r["name"], value))
     items.sort(key=lambda kv: kv[2], reverse=True)
     return [
@@ -503,9 +544,11 @@ async def daily_trend(
     rows = (
         await session.execute(
             _DAILY_TREND_SQL,
-            {"cutoff": cutoff,
-             "campaign_id": str(campaign_id) if campaign_id else None,
-             "deciles": _deciles_for(segment_id)},
+            {
+                "cutoff": cutoff,
+                "campaign_id": str(campaign_id) if campaign_id else None,
+                "deciles": _deciles_for(segment_id),
+            },
         )
     ).all()
 
@@ -520,11 +563,12 @@ async def daily_trend(
         agg[key] = agg.get(key, 0) + int(r.accepted)
 
     points = [
-        DailyTrendPoint(date=d, segment_bucket=b, accepted=n)
-        for (d, b), n in sorted(agg.items())
+        DailyTrendPoint(date=d, segment_bucket=b, accepted=n) for (d, b), n in sorted(agg.items())
     ]
     return DailyTrendResponse(
-        campaign_id=campaign_id, period_days=period, points=points,
+        campaign_id=campaign_id,
+        period_days=period,
+        points=points,
     )
 
 
@@ -566,14 +610,21 @@ async def channels(
     rows = (
         await session.execute(
             _CHANNELS_SQL,
-            {"cutoff": cutoff,
-             "campaign_id": str(campaign_id) if campaign_id else None,
-             "deciles": _deciles_for(segment_id)},
+            {
+                "cutoff": cutoff,
+                "campaign_id": str(campaign_id) if campaign_id else None,
+                "deciles": _deciles_for(segment_id),
+            },
         )
     ).all()
     # pending (фаза 24): канал доставил, но откликов ещё нет.
     return [
-        ChannelStats(channel=r.channel, sent=r.sent, opened=r.opened,
-                     converted=r.converted, pending=r.sent > 0 and r.opened == 0)
+        ChannelStats(
+            channel=r.channel,
+            sent=r.sent,
+            opened=r.opened,
+            converted=r.converted,
+            pending=r.sent > 0 and r.opened == 0,
+        )
         for r in rows
     ]

@@ -1,4 +1,5 @@
 """Продюсер Kafka подключается сам, даже если Kafka поднялась позже (B14)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +38,7 @@ async def test_producer_connects_after_kafka_comes_up():
         return made[-1]
 
     c = ProducerConnector(factory, ready.append, min_delay=0.01, max_delay=0.02)
-    await c.start(wait=0)                 # старт сервиса не ждёт Kafka
+    await c.start(wait=0)  # старт сервиса не ждёт Kafka
     assert ready == []
     for _ in range(200):
         if ready:

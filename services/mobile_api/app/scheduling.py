@@ -15,6 +15,7 @@ SNOOZE) с истёкшим ``expires_at`` → EXPIRED. Отклик на так
 думает». Батчи с ``SKIP LOCKED``: реплики не ждут друг друга, повторный
 прогон идемпотентен.
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -94,9 +95,15 @@ class OfferExpirySweeper:
     def start(self) -> None:
         sched = AsyncIOScheduler(timezone="UTC")
         sched.add_job(
-            run_expiry_sweep, "interval", args=(self._db,), id="expire-offers",
-            seconds=self._interval, next_run_time=datetime.now(UTC),
-            max_instances=1, coalesce=True, replace_existing=True,
+            run_expiry_sweep,
+            "interval",
+            args=(self._db,),
+            id="expire-offers",
+            seconds=self._interval,
+            next_run_time=datetime.now(UTC),
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
         )
         sched.start()
         self._scheduler = sched

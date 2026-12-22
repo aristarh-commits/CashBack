@@ -5,6 +5,7 @@ started before Kafka kept ``None`` until someone restarted it, and
 ``offer.accepted`` was never published. Same class as in recommendation_api
 (the services share no package).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,9 +28,14 @@ class ProducerConnector:
     survives broker restarts by itself. ``on_ready`` receives the producer.
     """
 
-    def __init__(self, factory: Callable[[], Any], on_ready: Callable[[Any], None],
-                 *, min_delay: float = PRODUCER_MIN_DELAY,
-                 max_delay: float = PRODUCER_MAX_DELAY) -> None:
+    def __init__(
+        self,
+        factory: Callable[[], Any],
+        on_ready: Callable[[Any], None],
+        *,
+        min_delay: float = PRODUCER_MIN_DELAY,
+        max_delay: float = PRODUCER_MAX_DELAY,
+    ) -> None:
         self._factory = factory
         self._on_ready = on_ready
         self._min_delay = min_delay

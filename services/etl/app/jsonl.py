@@ -1,4 +1,5 @@
 """JSON-lines files for records the ETL sets aside (dead letters, rejects)."""
+
 from __future__ import annotations
 
 import json

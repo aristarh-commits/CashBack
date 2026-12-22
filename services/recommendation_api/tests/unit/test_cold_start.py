@@ -7,6 +7,7 @@
 вероятность модели, без SHAP), через тот же BRE и с той же записью показа.
 Explain по-прежнему 404: объяснять нечего.
 """
+
 from __future__ import annotations
 
 import math
@@ -22,8 +23,8 @@ def _auth(token: str) -> dict[str, str]:
 
 async def _serve(rec_app, mint, uid: str = NEW_USER, **params):
     return await rec_app.client.get(
-        f"/recommendations/{uid}", params=params,
-        headers=_auth(mint(iss="mobile-api")))
+        f"/recommendations/{uid}", params=params, headers=_auth(mint(iss="mobile-api"))
+    )
 
 
 async def test_new_user_gets_popular_offers_instead_of_404(rec_app, mint):
@@ -32,11 +33,11 @@ async def test_new_user_gets_popular_offers_instead_of_404(rec_app, mint):
     body = resp.json()
     assert body["cold_start"] is True
     assert [it["mcc_code"] for it in body["recommendations"]] == POPULAR
-    base = 1.0 / (1.0 + math.exp(1.5))           # sigmoid(FakeExplainer.expected_value)
+    base = 1.0 / (1.0 + math.exp(1.5))  # sigmoid(FakeExplainer.expected_value)
     for it in body["recommendations"]:
         assert math.isclose(it["score"], base)
         assert it["top_factors"] == {} and it["feature_values"] == {}
-        assert it["recommendation_id"]          # показ записан, /respond найдёт строку
+        assert it["recommendation_id"]  # показ записан, /respond найдёт строку
     assert math.isclose(body["base_value"], base)
     assert body["feature_interpretations"] == {}
     assert "Новый клиент" in body["rationale"]
@@ -63,8 +64,8 @@ async def test_known_user_is_not_cold_start(rec_app, mint):
 
 async def test_explain_stays_404_for_user_without_features(rec_app, mint):
     resp = await rec_app.client.get(
-        f"/recommendations/{NEW_USER}/explain",
-        headers=_auth(mint(iss="campaign-manager")))
+        f"/recommendations/{NEW_USER}/explain", headers=_auth(mint(iss="campaign-manager"))
+    )
     assert resp.status_code == 404
 
 
@@ -75,12 +76,12 @@ async def test_feature_gap_is_reported_once_per_model_version(rec_app, mint, mon
     from tests.unit.fakes import USER_ID
 
     events: list[dict] = []
-    monkeypatch.setattr(rec.log, "warning",
-                        lambda event, **kw: events.append({"event": event, **kw}))
+    monkeypatch.setattr(
+        rec.log, "warning", lambda event, **kw: events.append({"event": event, **kw})
+    )
     monkeypatch.setattr(rec, "_feature_gap_reported", set())
     loaded, _ = await rec_app.app.state.model_watcher.get_for_user(USER_ID)
-    monkeypatch.setattr(loaded, "feature_columns",
-                        [*loaded.feature_columns, "model_score"])
+    monkeypatch.setattr(loaded, "feature_columns", [*loaded.feature_columns, "model_score"])
 
     for _ in range(2):
         await _serve(rec_app, mint, uid=USER_ID)

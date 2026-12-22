@@ -1,4 +1,5 @@
 """Readiness BFF: без recommendation_api и Redis — degraded, а не 503 (B40, B47)."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -18,22 +19,31 @@ async def probe(monkeypatch):
 
     async def _probe(*down: str) -> httpx.Response:
         for name in ("postgres", "redis", "recommendation_api"):
+
             async def check(*_a, _name=name):
                 if _name in down:
                     raise ConnectionError(_name)
+
             monkeypatch.setattr(health, f"_ping_{name}", check)
         built.app.state.kafka_producer = None if "kafka" in down else object()
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=built.app),
-                                     base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=built.app), base_url="http://test"
+        ) as client:
             return await client.get("/health/ready")
+
     return _probe
 
 
 async def test_ready_when_everything_is_up(probe):
     body = (await probe()).json()
     assert body["status"] == "ready"
-    assert body["checks"] == {"postgres": True, "redis": True, "kafka": True,
-                              "recommendation_api": True, "circuit_breaker": "closed"}
+    assert body["checks"] == {
+        "postgres": True,
+        "redis": True,
+        "kafka": True,
+        "recommendation_api": True,
+        "circuit_breaker": "closed",
+    }
 
 
 async def test_recommendation_api_outage_does_not_cascade(probe):

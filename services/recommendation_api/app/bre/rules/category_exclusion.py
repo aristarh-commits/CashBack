@@ -3,6 +3,7 @@
 Rejects candidates whose MCC is in the user-specific exclusion list
 (e.g. customer opted out of gambling/alcohol categories).
 """
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult

@@ -1,4 +1,5 @@
 """Alembic environment for the CashBack OLTP database."""
+
 from __future__ import annotations
 
 import os
@@ -15,7 +16,7 @@ if config.config_file_name is not None:
 dsn = os.getenv("POSTGRES_DSN")
 if dsn:
     if dsn.startswith("postgresql://"):
-        dsn = "postgresql+psycopg2://" + dsn[len("postgresql://"):]
+        dsn = "postgresql+psycopg2://" + dsn[len("postgresql://") :]
     config.set_main_option("sqlalchemy.url", dsn)
 
 target_metadata = None

@@ -1,4 +1,5 @@
 """Readiness: жёсткая зависимость — только Postgres (B40)."""
+
 from __future__ import annotations
 
 import pytest
@@ -11,11 +12,14 @@ def probe(app, client, monkeypatch):
 
     def _probe(*down: str):
         for name in ("postgres", "redis"):
+
             async def check(*_a, _name=name):
                 if _name in down:
                     raise ConnectionError(_name)
+
             monkeypatch.setattr(health, f"_ping_{name}", check)
         return client.get("/health/ready")
+
     return _probe
 
 
@@ -24,8 +28,11 @@ def test_ready_does_not_ask_clickhouse(probe):
     старте, /health/ready навсегда отвечал 503."""
     r = probe()
     assert r.status_code == 200
-    assert r.json() == {"status": "ready", "degraded": [],
-                        "checks": {"postgres": True, "redis": True}}
+    assert r.json() == {
+        "status": "ready",
+        "degraded": [],
+        "checks": {"postgres": True, "redis": True},
+    }
 
 
 def test_redis_outage_is_degraded(probe):

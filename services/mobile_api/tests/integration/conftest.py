@@ -5,6 +5,7 @@
 CREATEDB (иначе testcontainers); миграциям нужны alembic и psycopg2
 (db_migrations/env.py).
 """
+
 from __future__ import annotations
 
 import os
@@ -50,12 +51,18 @@ def pg_dsn(pg_server):
         with admin.cursor() as cur:
             cur.execute(f'CREATE DATABASE "{name}"')
         dsn = urlunsplit(urlsplit(pg_server)._replace(path=f"/{name}"))
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")
+        }
         proc = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=MIGRATIONS, env={**env, "POSTGRES_DSN": dsn},
-            capture_output=True, text=True, timeout=300,
+            cwd=MIGRATIONS,
+            env={**env, "POSTGRES_DSN": dsn},
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         yield dsn
@@ -71,5 +78,4 @@ def redis_url():
     from testcontainers.redis import RedisContainer
 
     with RedisContainer("redis:7.2-alpine") as r:
-        yield (f"redis://{r.get_container_host_ip()}"
-               f":{r.get_exposed_port(6379)}/0")
+        yield (f"redis://{r.get_container_host_ip()}" f":{r.get_exposed_port(6379)}/0")

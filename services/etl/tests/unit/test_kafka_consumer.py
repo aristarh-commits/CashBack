@@ -7,6 +7,7 @@
 * anything else (Schema Registry down, 5xx, a deserializer bug) fails the
   batch instead: dead-lettering it would commit past valid transactions.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -142,9 +143,13 @@ async def test_drain_stops_at_max_batches(make_consumer):
 
 async def test_manifest_round_trips_through_staging(tmp_path):
     manifest = ExtractManifest(
-        topic=TOPIC, group_id=GROUP, offsets={0: 7, 3: 12},
-        files=["/data/a.parquet"], records=9,
-        dead_letter_files=["/data/dl.jsonl"], dead_letter_count=1,
+        topic=TOPIC,
+        group_id=GROUP,
+        offsets={0: 7, 3: 12},
+        files=["/data/a.parquet"],
+        records=9,
+        dead_letter_files=["/data/dl.jsonl"],
+        dead_letter_count=1,
     )
     path = StagingWriter(tmp_path).write_manifest(manifest)
     assert ExtractManifest.read(path) == manifest
@@ -161,16 +166,20 @@ def _manifest(offsets: dict[int, int]) -> ExtractManifest:
 
 async def test_commit_offsets_commits_exactly_the_manifest():
     kafka = FakeKafka()
-    committed = await commit_offsets(_manifest({0: 105, 1: 106}), "kafka:9092",
-                                     consumer_factory=kafka.factory)
+    committed = await commit_offsets(
+        _manifest({0: 105, 1: 106}), "kafka:9092", consumer_factory=kafka.factory
+    )
 
     expected = {TopicPartition(TOPIC, 0): 105, TopicPartition(TOPIC, 1): 106}
     assert kafka.commits == [expected]
     assert kafka.group_committed == expected
     assert committed == {0: 105, 1: 106}
     [consumer] = kafka.consumers
-    assert consumer.kwargs == {"bootstrap_servers": "kafka:9092", "group_id": GROUP,
-                               "enable_auto_commit": False}
+    assert consumer.kwargs == {
+        "bootstrap_servers": "kafka:9092",
+        "group_id": GROUP,
+        "enable_auto_commit": False,
+    }
     assert consumer.started and consumer.stopped
 
 
@@ -192,8 +201,9 @@ async def test_commit_offsets_is_idempotent():
 
 async def test_commit_offsets_never_rewinds_the_group():
     kafka = FakeKafka(committed={TopicPartition(TOPIC, 0): 500, TopicPartition(TOPIC, 1): 90})
-    committed = await commit_offsets(_manifest({0: 105, 1: 106}), "kafka:9092",
-                                     consumer_factory=kafka.factory)
+    committed = await commit_offsets(
+        _manifest({0: 105, 1: 106}), "kafka:9092", consumer_factory=kafka.factory
+    )
     assert committed == {1: 106}
     assert kafka.group_committed[TopicPartition(TOPIC, 0)] == 500
 
@@ -221,13 +231,13 @@ async def test_undecodable_messages_are_dead_lettered(make_consumer):
     bad_utf8 = good.replace(b"tx-0", b"tx-\xff")
     batch = [
         msg(_record(0), offset=10),
-        Msg(TOPIC, 0, 11, b"junk, not avro", key=b"k1"),          # bad magic byte
-        Msg(TOPIC, 0, 12, b"\x00\x00\x01"),                       # truncated framing
-        Msg(TOPIC, 0, 13, b"\x00\x00\x00\x00\x07not-avro"),        # schema id 7: 404 / 40403
-        Msg(TOPIC, 0, 14, good[:20]),                              # Avro payload cut short
-        Msg(TOPIC, 0, 15, bad_utf8),                               # invalid UTF-8 in a string
-        Msg(TOPIC, 0, 16, avro_value("x", STRING_SCHEMA_ID)),      # decodes, but not a record
-        Msg(TOPIC, 0, 17, None),                                   # tombstone
+        Msg(TOPIC, 0, 11, b"junk, not avro", key=b"k1"),  # bad magic byte
+        Msg(TOPIC, 0, 12, b"\x00\x00\x01"),  # truncated framing
+        Msg(TOPIC, 0, 13, b"\x00\x00\x00\x00\x07not-avro"),  # schema id 7: 404 / 40403
+        Msg(TOPIC, 0, 14, good[:20]),  # Avro payload cut short
+        Msg(TOPIC, 0, 15, bad_utf8),  # invalid UTF-8 in a string
+        Msg(TOPIC, 0, 16, avro_value("x", STRING_SCHEMA_ID)),  # decodes, but not a record
+        Msg(TOPIC, 0, 17, None),  # tombstone
         msg(_record(3), offset=18),
     ]
     consumer, kafka = await make_consumer([batch])
@@ -273,9 +283,12 @@ def _transient_errors() -> list:
     ]
     # The real client's own network errors: requests (confluent-kafka 2.3,
     # the Airflow image) or httpx / httpx2 (newer releases).
-    for module, name in (("requests.exceptions", "ConnectionError"),
-                         ("requests.exceptions", "ReadTimeout"),
-                         ("httpx", "ConnectError"), ("httpx2", "ConnectError")):
+    for module, name in (
+        ("requests.exceptions", "ConnectionError"),
+        ("requests.exceptions", "ReadTimeout"),
+        ("httpx", "ConnectError"),
+        ("httpx2", "ConnectError"),
+    ):
         try:
             errors.append(getattr(importlib.import_module(module), name)("Connection refused"))
         except ImportError:
@@ -290,7 +303,8 @@ def _error_id(error: BaseException) -> str:
 
 @pytest.mark.parametrize("error", _transient_errors(), ids=_error_id)
 async def test_registry_unavailable_fails_the_batch_instead_of_dead_lettering(
-        make_consumer, registry, tmp_path, error):
+    make_consumer, registry, tmp_path, error
+):
     consumer, kafka = await make_consumer([[msg(_record(i), offset=i) for i in range(3)]])
     registry.error = error
 
@@ -303,13 +317,13 @@ async def test_registry_unavailable_fails_the_batch_instead_of_dead_lettering(
     assert kafka.commits == []
 
 
-async def test_corrupt_message_is_not_dead_lettered_while_registry_is_down(
-        make_consumer, registry):
+async def test_corrupt_message_is_not_dead_lettered_while_registry_is_down(make_consumer, registry):
     """Cached schema decodes the first message; the corrupt one cannot be
     confirmed undecodable while the registry is down, so the batch fails."""
     good = avro_value(_record(1))
-    consumer, _kafka = await make_consumer([[msg(_record(0), offset=0),
-                                             Msg(TOPIC, 0, 1, good[:20])]])
+    consumer, _kafka = await make_consumer(
+        [[msg(_record(0), offset=0), Msg(TOPIC, 0, 1, good[:20])]]
+    )
     original = consumer._deserializer.__call__
 
     def go_down_after_first(data, ctx):
@@ -359,8 +373,9 @@ async def test_unexplained_error_without_a_registry_propagates(make_consumer):
 
 async def test_schema_with_references_is_not_judged_undecodable(make_consumer, registry):
     consumer, _kafka = await make_consumer([[Msg(TOPIC, 0, 0, avro_value(_record(0))[:20])]])
-    registry.schemas[1] = types.SimpleNamespace(schema_str=registry.schemas[1].schema_str,
-                                                references=[{"name": "Other"}])
+    registry.schemas[1] = types.SimpleNamespace(
+        schema_str=registry.schemas[1].schema_str, references=[{"name": "Other"}]
+    )
     with pytest.raises(EOFError):
         await consumer.consume_batch()
 
@@ -416,8 +431,13 @@ async def test_batch_of_only_dead_letters_is_not_an_empty_poll(make_consumer):
 async def test_mixed_iso8601_shapes_are_staged_as_sent(make_consumer):
     """Parsing dates at extract failed the whole batch on mixed shapes (pandas
     infers one format per column); staging keeps the producer's strings."""
-    shapes = ["2026-10-09T07:00:00+00:00", "2026-10-09T07:00:00.123456+00:00",
-              "2026-10-09T07:00:00Z", "2026-10-09T10:00:00+03:00", "not a date"]
+    shapes = [
+        "2026-10-09T07:00:00+00:00",
+        "2026-10-09T07:00:00.123456+00:00",
+        "2026-10-09T07:00:00Z",
+        "2026-10-09T10:00:00+03:00",
+        "not a date",
+    ]
     batch = [msg({**_record(i), "transaction_date": d}, offset=i) for i, d in enumerate(shapes)]
     consumer, _kafka = await make_consumer([batch])
 
@@ -438,8 +458,10 @@ def test_staging_writer_rejects_empty_input(tmp_path):
 async def test_stream_batches_yields_staged_paths(make_consumer):
     consumer, _kafka = await make_consumer([[msg(_record(0))]])
     seen = []
-    paths = [p async for p in consumer.stream_batches(
-        on_batch=lambda c, p: seen.append(c), max_batches=1)]
+    paths = [
+        p
+        async for p in consumer.stream_batches(on_batch=lambda c, p: seen.append(c), max_batches=1)
+    ]
     assert len(paths) == 1 and seen == [1]
     await consumer.stop()
     assert consumer._consumer is None

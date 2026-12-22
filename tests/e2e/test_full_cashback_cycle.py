@@ -47,6 +47,7 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
        nothing — exactly one accrual for the recommendation_id, the budget is
        debited once, and the listener removes the leftover key
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -77,20 +78,21 @@ pytestmark = [pytest.mark.e2e, *_TIMEOUT]
 # URLs (override via environment when running against a non-local stack).
 # Defaults are the host ports published by docker-compose.yml.
 # ---------------------------------------------------------------------------
-CAMPAIGN_API    = os.getenv("E2E_CAMPAIGN_API",    "http://localhost:8002")
-RECO_API        = os.getenv("E2E_RECO_API",        "http://localhost:8001")
-MOBILE_API      = os.getenv("E2E_MOBILE_API",      "http://localhost:8003")
-POSTGRES_DSN    = os.getenv("E2E_POSTGRES_DSN",
-                            "postgresql://cashback:cashback@localhost:5432/cashback")
-REDIS_URL       = os.getenv("E2E_REDIS_URL",       "redis://localhost:6379/0")
-CLICKHOUSE_URL  = os.getenv("E2E_CLICKHOUSE_URL",  "http://localhost:8123")
+CAMPAIGN_API = os.getenv("E2E_CAMPAIGN_API", "http://localhost:8002")
+RECO_API = os.getenv("E2E_RECO_API", "http://localhost:8001")
+MOBILE_API = os.getenv("E2E_MOBILE_API", "http://localhost:8003")
+POSTGRES_DSN = os.getenv(
+    "E2E_POSTGRES_DSN", "postgresql://cashback:cashback@localhost:5432/cashback"
+)
+REDIS_URL = os.getenv("E2E_REDIS_URL", "redis://localhost:6379/0")
+CLICKHOUSE_URL = os.getenv("E2E_CLICKHOUSE_URL", "http://localhost:8123")
 CLICKHOUSE_USER = os.getenv("E2E_CLICKHOUSE_USER", "cashback")
 CLICKHOUSE_PASSWORD = os.getenv("E2E_CLICKHOUSE_PASSWORD", "cashback")
-CLICKHOUSE_DB   = os.getenv("E2E_CLICKHOUSE_DB",   "cashback")
+CLICKHOUSE_DB = os.getenv("E2E_CLICKHOUSE_DB", "cashback")
 # EXTERNAL listener of the compose broker (INTERNAL kafka:9092 is in-network only).
-KAFKA_BS        = os.getenv("E2E_KAFKA_BS",        "localhost:9094")
+KAFKA_BS = os.getenv("E2E_KAFKA_BS", "localhost:9094")
 SCHEMA_REGISTRY_URL = os.getenv("E2E_SCHEMA_REGISTRY_URL", "http://localhost:8081")
-TX_TOPIC        = os.getenv("E2E_TX_TOPIC",        "transactions.raw")
+TX_TOPIC = os.getenv("E2E_TX_TOPIC", "transactions.raw")
 ACCRUAL_TIMEOUT_S = float(os.getenv("E2E_ACCRUAL_TIMEOUT_S", "30"))
 # recommendation-api polls MLflow for the Production model every
 # MODEL_POLL_INTERVAL_SECONDS (60 in compose): a model promoted right
@@ -105,9 +107,26 @@ READY_TIMEOUT_S = float(os.getenv("E2E_READY_TIMEOUT_S", "120"))
 # than 5 % (5812, 5912, 7011 — when it targets the user's segment). The other
 # 17 MCCs belong to the test campaign: its offer is among the top 5.
 CAMPAIGN_MCCS = [
-    "5411", "5812", "5541", "5912", "5732", "5311", "5814", "5651",
-    "5921", "5942", "4111", "4121", "5462", "5499", "7011", "7832",
-    "5611", "5641", "5722", "5712",
+    "5411",
+    "5812",
+    "5541",
+    "5912",
+    "5732",
+    "5311",
+    "5814",
+    "5651",
+    "5921",
+    "5942",
+    "4111",
+    "4121",
+    "5462",
+    "5499",
+    "7011",
+    "7832",
+    "5611",
+    "5641",
+    "5722",
+    "5712",
 ]
 CASHBACK_RATE = Decimal("5.0")
 PURCHASE_AMOUNT = Decimal("1500.00")
@@ -164,8 +183,7 @@ def _require_stack() -> None:
         pytest.skip("E2E stack not running — `make up` first")
     down = sorted(name for name, ok in state.items() if not ok)
     if down:
-        pytest.fail(f"E2E stack is only partially up, not reachable: {down}",
-                    pytrace=False)
+        pytest.fail(f"E2E stack is only partially up, not reachable: {down}", pytrace=False)
 
 
 # ---------------------------------------------------------------------------
@@ -207,12 +225,13 @@ async def test_full_cashback_cycle():
 
         # The bootstrap admin of migration 002: its password is the one
         # `make env` wrote to .env. Without it the test cannot log in.
-        admin_password = (os.getenv("E2E_ADMIN_PASSWORD")
-                          or env_value("ADMIN_BOOTSTRAP_PASSWORD"))
+        admin_password = os.getenv("E2E_ADMIN_PASSWORD") or env_value("ADMIN_BOOTSTRAP_PASSWORD")
         if not admin_password:
-            pytest.fail("no admin password: set ADMIN_BOOTSTRAP_PASSWORD (`make env` "
-                        "writes it to .env before `make migrate`) or E2E_ADMIN_PASSWORD",
-                        pytrace=False)
+            pytest.fail(
+                "no admin password: set ADMIN_BOOTSTRAP_PASSWORD (`make env` "
+                "writes it to .env before `make migrate`) or E2E_ADMIN_PASSWORD",
+                pytrace=False,
+            )
         # The customer's token from the demo IdP; a second customer's token
         # for the B12 checks.
         customer = bearer(customer_token(user_id))
@@ -229,8 +248,7 @@ async def test_full_cashback_cycle():
             # Step 1 — create user (raw SQL for determinism) + campaign
             # ----------------------------------------------------------
             cur.execute(
-                "INSERT INTO users (user_id, external_id, segment_id) "
-                "VALUES (%s, %s, 5)",
+                "INSERT INTO users (user_id, external_id, segment_id) " "VALUES (%s, %s, 5)",
                 (user_id, f"e2e-{user_id}"),
             )
             # Stage C: offers and accruals need the customer's latest
@@ -246,10 +264,13 @@ async def test_full_cashback_cycle():
             # ADMIN_BOOTSTRAP_PASSWORD; пароль, сгенерированный миграцией,
             # требует смены при первом входе — тогда токен годится только
             # для /auth/change-password, и тест останавливается здесь.
-            login = await http.post(f"{CAMPAIGN_API}/auth/login", json={
-                "email": os.getenv("E2E_ADMIN_EMAIL", "admin@bank.ru"),
-                "password": admin_password,
-            })
+            login = await http.post(
+                f"{CAMPAIGN_API}/auth/login",
+                json={
+                    "email": os.getenv("E2E_ADMIN_EMAIL", "admin@bank.ru"),
+                    "password": admin_password,
+                },
+            )
             assert login.status_code == 200, login.text
             assert not login.json()["must_change_password"], (
                 "the admin must change the bootstrap password first: the database "
@@ -258,24 +279,29 @@ async def test_full_cashback_cycle():
             auth = bearer(login.json()["access_token"])
 
             now = datetime.now(UTC)
-            resp = await http.post(f"{CAMPAIGN_API}/campaigns", headers=auth, json={
-                "name": f"E2E Test {uuid.uuid4().hex[:6]}",
-                "target_segment_ids": [5],
-                "cashback_rate": str(CASHBACK_RATE),
-                "min_transaction_amount": "100.0",
-                "budget_total": "100000",
-                "start_date": (now - timedelta(hours=1)).isoformat(),
-                "end_date": (now + timedelta(days=30)).isoformat(),
-                "allowed_channels": ["POS", "ONLINE", "MOBILE"],
-                "mcc_codes": CAMPAIGN_MCCS,
-                "min_tx_amounts": {mcc: str(CATEGORY_MIN_AMOUNT) for mcc in CAMPAIGN_MCCS},
-            })
+            resp = await http.post(
+                f"{CAMPAIGN_API}/campaigns",
+                headers=auth,
+                json={
+                    "name": f"E2E Test {uuid.uuid4().hex[:6]}",
+                    "target_segment_ids": [5],
+                    "cashback_rate": str(CASHBACK_RATE),
+                    "min_transaction_amount": "100.0",
+                    "budget_total": "100000",
+                    "start_date": (now - timedelta(hours=1)).isoformat(),
+                    "end_date": (now + timedelta(days=30)).isoformat(),
+                    "allowed_channels": ["POS", "ONLINE", "MOBILE"],
+                    "mcc_codes": CAMPAIGN_MCCS,
+                    "min_tx_amounts": {mcc: str(CATEGORY_MIN_AMOUNT) for mcc in CAMPAIGN_MCCS},
+                },
+            )
             assert resp.status_code == 201, resp.text
             campaign_id = resp.json()["campaign_id"]
 
             act = await http.patch(
                 f"{CAMPAIGN_API}/campaigns/{campaign_id}/status",
-                params={"action": "activate"}, headers=auth,
+                params={"action": "activate"},
+                headers=auth,
             )
             assert act.status_code == 200, act.text
             assert act.json()["current"] == "ACTIVE"
@@ -294,19 +320,25 @@ async def test_full_cashback_cycle():
                     f"{amt:.2f},'RUB','{history_mccs[i % 4]}','m-{i % 7}','M{i}',"
                     f"'POS','RU','RU')"
                 )
-            ch_headers = {"X-ClickHouse-User": CLICKHOUSE_USER,
-                          "X-ClickHouse-Key": CLICKHOUSE_PASSWORD}
+            ch_headers = {
+                "X-ClickHouse-User": CLICKHOUSE_USER,
+                "X-ClickHouse-Key": CLICKHOUSE_PASSWORD,
+            }
             ch = await http.post(
-                f"{CLICKHOUSE_URL}/", params={"database": CLICKHOUSE_DB},
+                f"{CLICKHOUSE_URL}/",
+                params={"database": CLICKHOUSE_DB},
                 headers=ch_headers,
-                content=("INSERT INTO transactions_raw "
-                         "(transaction_id,user_id,transaction_date,amount,currency,"
-                         "mcc_code,merchant_id,merchant_name,channel,city,country) "
-                         "VALUES " + ",".join(rows)),
+                content=(
+                    "INSERT INTO transactions_raw "
+                    "(transaction_id,user_id,transaction_date,amount,currency,"
+                    "mcc_code,merchant_id,merchant_name,channel,city,country) "
+                    "VALUES " + ",".join(rows)
+                ),
             )
             assert ch.status_code == 200, ch.text
             ch = await http.post(
-                f"{CLICKHOUSE_URL}/", params={"database": CLICKHOUSE_DB},
+                f"{CLICKHOUSE_URL}/",
+                params={"database": CLICKHOUSE_DB},
                 headers=ch_headers,
                 content=f"SELECT count() FROM transactions_raw WHERE user_id = '{user_id}'",
             )
@@ -319,16 +351,18 @@ async def test_full_cashback_cycle():
             # ----------------------------------------------------------
             r.set(
                 f"features:{user_id}",
-                json.dumps({
-                    "user_id": user_id,
-                    "segment_id": 5,
-                    "recency_days": 1,
-                    "frequency_total": 150,
-                    "monetary_total": 75000.0,
-                    "avg_ticket": 500.0,
-                    "weekend_ratio": 0.4,
-                    "evening_ratio": 0.6,
-                }),
+                json.dumps(
+                    {
+                        "user_id": user_id,
+                        "segment_id": 5,
+                        "recency_days": 1,
+                        "frequency_total": 150,
+                        "monetary_total": 75000.0,
+                        "avg_ticket": 500.0,
+                        "weekend_ratio": 0.4,
+                        "evening_ratio": 0.6,
+                    }
+                ),
             )
 
             # ----------------------------------------------------------
@@ -336,16 +370,15 @@ async def test_full_cashback_cycle():
             # campaign_manager → rec_api /explain with a service token;
             # nothing is served, so nothing is recorded.
             # ----------------------------------------------------------
-            explain = await http.get(f"{CAMPAIGN_API}/ml/explain/{user_id}",
-                                     params={"top_k": 5}, headers=auth)
+            explain = await http.get(
+                f"{CAMPAIGN_API}/ml/explain/{user_id}", params={"top_k": 5}, headers=auth
+            )
             assert explain.status_code == 200, explain.text
             assert explain.json()["user_id"] == user_id
             assert explain.json()["recommendations"], explain.text
-            cur.execute("SELECT count(*) FROM recommendations WHERE user_id = %s",
-                        (user_id,))
+            cur.execute("SELECT count(*) FROM recommendations WHERE user_id = %s", (user_id,))
             assert cur.fetchone()[0] == 0, "explain recorded a recommendation"
-            bre_keys = [f"rec_count:{user_id}",
-                        *r.scan_iter(match=f"recent_offer:{user_id}:*")]
+            bre_keys = [f"rec_count:{user_id}", *r.scan_iter(match=f"recent_offer:{user_id}:*")]
             assert not any(r.exists(key) for key in bre_keys), bre_keys
 
             # ----------------------------------------------------------
@@ -376,8 +409,7 @@ async def test_full_cashback_cycle():
 
             offers = [i for i in items if i.get("campaign_id") == campaign_id]
             assert offers, (
-                f"no offer of the e2e campaign {campaign_id} among the "
-                f"recommendations: {items}"
+                f"no offer of the e2e campaign {campaign_id} among the " f"recommendations: {items}"
             )
             offer = offers[0]
             rec_id, mcc = offer["recommendation_id"], offer["mcc_code"]
@@ -391,15 +423,15 @@ async def test_full_cashback_cycle():
             respond_url = f"{MOBILE_API}/v1/mobile/recommendations/{rec_id}/respond"
             # Another customer's accept looks like an unknown offer (no
             # existence leak) and does not touch it.
-            hijack = await http.post(respond_url, json={"action": "ACCEPTED"},
-                                     headers=stranger)
+            hijack = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=stranger)
             assert hijack.status_code == 404, hijack.text
-            cur.execute("SELECT response_status::text FROM recommendations "
-                        "WHERE recommendation_id = %s", (rec_id,))
+            cur.execute(
+                "SELECT response_status::text FROM recommendations " "WHERE recommendation_id = %s",
+                (rec_id,),
+            )
             assert cur.fetchone()[0] == "PENDING"
 
-            accept = await http.post(respond_url, json={"action": "ACCEPTED"},
-                                     headers=customer)
+            accept = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=customer)
             assert accept.status_code == 200, accept.text
             hot_key = accept.json()["accepted_offer_key"]
             assert hot_key == f"accepted_offers:{user_id}:{mcc}"
@@ -412,8 +444,7 @@ async def test_full_cashback_cycle():
             assert r.ttl(hot_key) >= 60
 
             # The offer is answered once: a repeat cannot re-arm it (B13).
-            again = await http.post(respond_url, json={"action": "ACCEPTED"},
-                                    headers=customer)
+            again = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=customer)
             assert again.status_code == 409, again.text
 
             # ----------------------------------------------------------
@@ -425,13 +456,19 @@ async def test_full_cashback_cycle():
             def _purchase(amount: Decimal) -> dict[str, Any]:
                 return transaction_event(
                     transaction_id=f"tx-e2e-{uuid.uuid4().hex}",
-                    user_id=user_id, mcc_code=mcc,
-                    amount=str(amount), channel="POS", merchant_id="M-E2E",
+                    user_id=user_id,
+                    mcc_code=mcc,
+                    amount=str(amount),
+                    channel="POS",
+                    merchant_id="M-E2E",
                 )
 
             async def _publish(event: dict[str, Any]) -> None:
                 await asyncio.to_thread(
-                    publish_transactions, KAFKA_BS, SCHEMA_REGISTRY_URL, TX_TOPIC,
+                    publish_transactions,
+                    KAFKA_BS,
+                    SCHEMA_REGISTRY_URL,
+                    TX_TOPIC,
                     [event],
                 )
 
@@ -493,8 +530,9 @@ async def test_full_cashback_cycle():
 
             assert _budget_spent() == expected
             # The listener deletes the key right after its PG commit.
-            assert await _wait_for(lambda: r.exists(hot_key) == 0, 5.0), \
-                f"{hot_key} still present after the accrual"
+            assert await _wait_for(
+                lambda: r.exists(hot_key) == 0, 5.0
+            ), f"{hot_key} still present after the accrual"
 
             # ----------------------------------------------------------
             # Step 10 — the offer pays once (B45). The listener's DEL is
@@ -515,8 +553,9 @@ async def test_full_cashback_cycle():
                     pytrace=False,
                 )
             assert _accrual_of(second) is None, "the same offer was paid twice (B45)"
-            cur.execute("SELECT count(*) FROM cashback_accruals WHERE recommendation_id = %s",
-                        (rec_id,))
+            cur.execute(
+                "SELECT count(*) FROM cashback_accruals WHERE recommendation_id = %s", (rec_id,)
+            )
             assert cur.fetchone()[0] == 1
             assert _budget_spent() == expected
         finally:
@@ -525,7 +564,8 @@ async def test_full_cashback_cycle():
             if campaign_id is not None and auth:
                 await http.patch(
                     f"{CAMPAIGN_API}/campaigns/{campaign_id}/status",
-                    params={"action": "complete"}, headers=auth,
+                    params={"action": "complete"},
+                    headers=auth,
                 )
             r.close()
             pg.close()

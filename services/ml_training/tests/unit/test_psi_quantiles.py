@@ -1,4 +1,5 @@
 """Unit tests for quantile-sketch PSI (phase 18)."""
+
 from __future__ import annotations
 
 import numpy as np

@@ -5,6 +5,7 @@ Staged files are produced exactly like the DAG does (StagingWriter, then
 the validate step's pandas rewrite), so they carry the Avro ``metadata``
 field and the type drift of a real run (``large_string``, all-null columns).
 """
+
 from __future__ import annotations
 
 import json
@@ -95,12 +96,19 @@ def test_types_are_normalised_for_clickhouse(tmp_path):
 def test_string_and_naive_timestamps_are_read_as_utc(tmp_path):
     base = [_record(transaction_id=f"tx-{i}") for i in range(3)]
     columns = {k: [r[k] for r in base] for k in base[0] if k != "transaction_date"}
-    as_strings = {**columns, "transaction_date": [
-        "2026-10-09T10:00:00+03:00", "2026-10-09T07:00:00Z", "2026-10-09T07:00:00+00:00",
-    ]}
+    as_strings = {
+        **columns,
+        "transaction_date": [
+            "2026-10-09T10:00:00+03:00",
+            "2026-10-09T07:00:00Z",
+            "2026-10-09T07:00:00+00:00",
+        ],
+    }
     naive_strings = {**columns, "transaction_date": ["2026-10-09T07:00:00"] * 3}
-    naive_ts = {**columns, "transaction_date": pa.array(
-        [datetime(2026, 10, 9, 7, 0)] * 3, type=pa.timestamp("us"))}
+    naive_ts = {
+        **columns,
+        "transaction_date": pa.array([datetime(2026, 10, 9, 7, 0)] * 3, type=pa.timestamp("us")),
+    }
     expected = [datetime(2026, 10, 9, 7, 0, tzinfo=UTC)] * 3
 
     for i, cols in enumerate((as_strings, naive_strings, naive_ts)):
@@ -133,7 +141,8 @@ def test_null_and_date_columns_cast_to_timestamp(tmp_path):
     cols["transaction_date"] = pa.array([datetime(2026, 10, 9).date()], type=pa.date32())
     loader.load_parquet(_write(tmp_path, pa.table(cols), "d.parquet"))
     assert ch.inserts[0].column("transaction_date").to_pylist() == [
-        datetime(2026, 10, 9, tzinfo=UTC)]
+        datetime(2026, 10, 9, tzinfo=UTC)
+    ]
     # all-null dates cannot be de-duplicated by date window -> explicit error
     cols["transaction_date"] = pa.array([None], type=pa.null())
     with pytest.raises(SchemaMismatchError, match="transaction_date is empty"):
@@ -152,12 +161,15 @@ def test_table_without_required_column_is_a_clear_error(tmp_path):
     columns = [c for c in BUFFER_COLUMNS if c[0] != "channel"]
     with pytest.raises(SchemaMismatchError, match=r"lacks required columns \['channel'\]"):
         ClickHouseLoader(FakeClickHouse(columns)).load_parquet(
-            _stage_like_dag(tmp_path, [_record()]))
+            _stage_like_dag(tmp_path, [_record()])
+        )
 
 
 def test_materialized_and_alias_columns_are_not_inserted(tmp_path):
-    columns = BUFFER_COLUMNS + [("is_weekend", "UInt8", "MATERIALIZED"),
-                                ("hour_alias", "UInt8", "ALIAS")]
+    columns = BUFFER_COLUMNS + [
+        ("is_weekend", "UInt8", "MATERIALIZED"),
+        ("hour_alias", "UInt8", "ALIAS"),
+    ]
     rec = _record()
     table = pa.table({**{k: [v] for k, v in rec.items()}, "is_weekend": [1], "hour_alias": [3]})
     ch = FakeClickHouse(columns)
@@ -168,10 +180,12 @@ def test_materialized_and_alias_columns_are_not_inserted(tmp_path):
 def test_schema_is_queried_once_per_loader(tmp_path):
     ch = FakeClickHouse()
     loader = ClickHouseLoader(ch)
-    loader.load_paths([
-        _stage_like_dag(tmp_path / "a", [_record()]),
-        _stage_like_dag(tmp_path / "b", [_record()]),
-    ])
+    loader.load_paths(
+        [
+            _stage_like_dag(tmp_path / "a", [_record()]),
+            _stage_like_dag(tmp_path / "b", [_record()]),
+        ]
+    )
     assert ch.calls.count("columns") == 1
 
 
@@ -226,7 +240,8 @@ def test_partially_loaded_file_inserts_only_the_new_rows(tmp_path):
     assert rows == 3
     assert sorted(ch.raw_ids()) == sorted(r["transaction_id"] for r in old + new)
     assert {"event": "skip_already_loaded", "rows": 2} in [
-        {k: e[k] for k in ("event", "rows")} for e in logs if e["event"] == "skip_already_loaded"]
+        {k: e[k] for k in ("event", "rows")} for e in logs if e["event"] == "skip_already_loaded"
+    ]
 
 
 def test_flush_brackets_the_insert(tmp_path):
@@ -269,11 +284,19 @@ def test_rows_clickhouse_rejects_are_quarantined_and_the_rest_loads(tmp_path):
     assert loader.quarantined_rows == 3
     [qfile] = loader.quarantine_files
     assert Path(qfile).parent == path.parent
-    assert Path(qfile).name == "ch_rejected_" + path.name.split(".")[0].removeprefix("batch_") + ".jsonl"
+    assert (
+        Path(qfile).name
+        == "ch_rejected_" + path.name.split(".")[0].removeprefix("batch_") + ".jsonl"
+    )
     entries = [json.loads(line) for line in Path(qfile).read_text().splitlines()]
     assert {e["record"]["transaction_id"]: e["code"] for e in entries} == {
-        bad[0]["transaction_id"]: 376, bad[1]["transaction_id"]: 6, bad[2]["transaction_id"]: 131}
-    assert entries[0]["record"]["user_id"] == "user-42" and "Cannot parse uuid" in entries[0]["error"]
+        bad[0]["transaction_id"]: 376,
+        bad[1]["transaction_id"]: 6,
+        bad[2]["transaction_id"]: 131,
+    }
+    assert (
+        entries[0]["record"]["user_id"] == "user-42" and "Cannot parse uuid" in entries[0]["error"]
+    )
     assert ch.calls[-1] == "flush" and ch.buffer == []
     [event] = [e for e in logs if e["event"] == "quarantined_rows"]
     assert event["rows"] == 3 and event["codes"] == [6, 131, 376]
@@ -304,13 +327,17 @@ def test_a_file_of_only_bad_rows_is_quarantined_whole(tmp_path):
     assert loader.quarantined_rows == 1
 
 
-@pytest.mark.parametrize("error", [
-    OperationalError("Error HTTPConnectionPool(host='clickhouse'): Max retries exceeded"),
-    _ch_error(81, "Database cashback does not exist. (UNKNOWN_DATABASE)"),
-    _ch_error(241, "Memory limit (total) exceeded. (MEMORY_LIMIT_EXCEEDED)"),
-    DatabaseError("HTTP driver received HTTP status 502"),
-    RuntimeError("Code: 6. DB::Exception: not raised by clickhouse-connect"),
-], ids=["connection", "unknown-database", "memory", "no-code", "foreign-exception"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationalError("Error HTTPConnectionPool(host='clickhouse'): Max retries exceeded"),
+        _ch_error(81, "Database cashback does not exist. (UNKNOWN_DATABASE)"),
+        _ch_error(241, "Memory limit (total) exceeded. (MEMORY_LIMIT_EXCEEDED)"),
+        DatabaseError("HTTP driver received HTTP status 502"),
+        RuntimeError("Code: 6. DB::Exception: not raised by clickhouse-connect"),
+    ],
+    ids=["connection", "unknown-database", "memory", "no-code", "foreign-exception"],
+)
 def test_server_and_connection_errors_are_raised_not_quarantined(tmp_path, error):
     path = _stage_like_dag(tmp_path, [_record() for _ in range(4)])
     ch = FakeClickHouse()
@@ -328,8 +355,10 @@ def test_server_and_connection_errors_are_raised_not_quarantined(tmp_path, error
 
 def test_row_data_error_code_reads_both_client_message_formats():
     current = _ch_error(376, "Cannot parse uuid user-42")
-    legacy = DatabaseError("HTTPDriver for http://clickhouse:8123 received ClickHouse error "
-                           "code 376\n Code: 376. DB::Exception: Cannot parse uuid user-42")
+    legacy = DatabaseError(
+        "HTTPDriver for http://clickhouse:8123 received ClickHouse error "
+        "code 376\n Code: 376. DB::Exception: Cannot parse uuid user-42"
+    )
     assert row_data_error_code(current) == row_data_error_code(legacy) == 376
     assert row_data_error_code(_ch_error(16, "No such column metadata")) is None
 

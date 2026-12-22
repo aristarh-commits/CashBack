@@ -3,6 +3,7 @@
 Поведение на настоящем Postgres (свежая установка, старая БД с admin/admin,
 downgrade) — в tests/integration/test_auth_migrations.py.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -47,10 +48,16 @@ def test_operator_password_from_env(monkeypatch, migration):
     assert migration.bootstrap_password() == ("Operator-chosen-42", False)
 
 
-@pytest.mark.parametrize("weak", [
-    "admin", "short-11chr", "please-change-me", "Dev-Secret-Change-Me",
-    "ж" * 37,                                      # 74 байта > предела bcrypt
-])
+@pytest.mark.parametrize(
+    "weak",
+    [
+        "admin",
+        "short-11chr",
+        "please-change-me",
+        "Dev-Secret-Change-Me",
+        "ж" * 37,  # 74 байта > предела bcrypt
+    ],
+)
 def test_weak_operator_password_fails_the_migration(monkeypatch, migration, weak):
     monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", weak)
     with pytest.raises(RuntimeError) as exc:

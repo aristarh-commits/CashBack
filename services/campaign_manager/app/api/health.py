@@ -5,6 +5,7 @@ session refresh, SSE tickets and publishing ML limits answer 503. A Redis
 failure is ``status: degraded`` with HTTP 200 and ``dependency_up`` = 0.
 ClickHouse is not checked: this service does not use it (B40).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -22,8 +23,8 @@ router = APIRouter(prefix="/health", tags=["health"])
 HARD = frozenset({"postgres"})
 
 DEPENDENCY_UP = Gauge(
-    "dependency_up", "Dependency state at the last readiness probe (1 — up)",
-    ["component"])
+    "dependency_up", "Dependency state at the last readiness probe (1 — up)", ["component"]
+)
 
 
 @router.get("/live")
@@ -54,7 +55,7 @@ async def ready(request: Request) -> dict[str, Any]:
     state = request.app.state
     pairs = await asyncio.gather(
         _check("postgres", _ping_postgres(state.db_engine)),
-        _check("redis",    _ping_redis(state.redis)),
+        _check("redis", _ping_redis(state.redis)),
     )
     checks = dict(pairs)
     for name, ok in checks.items():
@@ -62,8 +63,11 @@ async def ready(request: Request) -> dict[str, Any]:
 
     degraded = sorted(k for k, ok in checks.items() if not ok and k not in HARD)
     if all(checks[k] for k in HARD):
-        return {"status": "degraded" if degraded else "ready",
-                "checks": checks, "degraded": degraded}
+        return {
+            "status": "degraded" if degraded else "ready",
+            "checks": checks,
+            "degraded": degraded,
+        }
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail={"status": "not_ready", "checks": checks},

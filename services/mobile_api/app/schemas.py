@@ -1,4 +1,5 @@
 """Pydantic v2 schemas for the Mobile BFF (chapter 3.2, table 22)."""
+
 from __future__ import annotations
 
 import uuid

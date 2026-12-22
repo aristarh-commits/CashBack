@@ -1,6 +1,7 @@
 """ModelWatcher — polls the MLflow registry for the @Production version
 and atomically swaps the in-memory model + SHAP explainer.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -20,8 +21,8 @@ PREVIOUS_TAG = "previous_production_version"
 
 @dataclass
 class LoadedModel:
-    model: Any                # lightgbm.LGBMClassifier
-    explainer: Any            # shap.TreeExplainer
+    model: Any  # lightgbm.LGBMClassifier
+    explainer: Any  # shap.TreeExplainer
     version: str
     feature_columns: list[str]
 
@@ -110,9 +111,11 @@ class ModelWatcher:
         async with self._lock:
             prod = self._loaded
             holdout = self._holdout_model
-        if (self._holdout_enabled and holdout is not None
-                and in_holdout(user_id, ratio=self._holdout_ratio,
-                               salt=self._holdout_salt)):
+        if (
+            self._holdout_enabled
+            and holdout is not None
+            and in_holdout(user_id, ratio=self._holdout_ratio, salt=self._holdout_salt)
+        ):
             return holdout, "holdout"
         return prod, "prod"
 
@@ -151,13 +154,11 @@ class ModelWatcher:
             # выключается, а не остаётся на прежней модели: после отката
             # там была бы только что откаченная версия.
             if self._holdout_model is not None:
-                log.info("holdout_model cleared (no predecessor of version %s)",
-                         production.version)
+                log.info("holdout_model cleared (no predecessor of version %s)", production.version)
             async with self._lock:
                 self._holdout_model = None
             return
-        if (self._holdout_model is not None
-                and str(prev.version) == self._holdout_model.version):
+        if self._holdout_model is not None and str(prev.version) == self._holdout_model.version:
             return
         try:
             loaded = await asyncio.to_thread(self._load_version, prev)
@@ -201,9 +202,11 @@ class ModelWatcher:
                     return v
             except Exception as exc:  # noqa: BLE001
                 log.warning("holdout_tagged_version_unavailable %s: %s", tagged, exc)
-        older = [v for v in client.search_model_versions(f"name='{self._name}'")
-                 if getattr(v, "current_stage", None) == self.ARCHIVED_STAGE
-                 and int(v.version) < prod_no]
+        older = [
+            v
+            for v in client.search_model_versions(f"name='{self._name}'")
+            if getattr(v, "current_stage", None) == self.ARCHIVED_STAGE and int(v.version) < prod_no
+        ]
         return max(older, key=lambda v: int(v.version)) if older else None
 
     def _load_version(self, version) -> LoadedModel:
@@ -225,10 +228,9 @@ class ModelWatcher:
         try:
             client = self._client()
             with tempfile.TemporaryDirectory() as tmp:
-                local = client.download_artifacts(
-                    version.run_id, "training_fingerprint.json", tmp
-                )
+                local = client.download_artifacts(version.run_id, "training_fingerprint.json", tmp)
                 import json
+
                 payload = json.loads(Path(local).read_text(encoding="utf-8"))
                 return list(payload.get("feature_columns", []))
         except Exception as exc:  # noqa: BLE001
@@ -247,14 +249,17 @@ class ModelWatcher:
         fingerprint = self._fingerprint_columns(version)
         if names and not all(n == f"Column_{i}" for i, n in enumerate(names)):
             if fingerprint and fingerprint != names:
-                log.warning("fingerprint_differs_from_model version=%s; "
-                            "using the model's feature order", version.version)
+                log.warning(
+                    "fingerprint_differs_from_model version=%s; " "using the model's feature order",
+                    version.version,
+                )
             return names
         if fingerprint and (not names or len(fingerprint) == len(names)):
             return fingerprint
         raise RuntimeError(
             f"model version {version.version}: feature columns unknown "
-            "(no names in the model, no usable training_fingerprint.json)")
+            "(no names in the model, no usable training_fingerprint.json)"
+        )
 
 
 def model_feature_names(model) -> list[str]:

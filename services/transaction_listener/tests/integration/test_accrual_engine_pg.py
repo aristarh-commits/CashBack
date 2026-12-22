@@ -17,6 +17,7 @@ fail exactly like the deployed listener:
   today's spending; the lock does not block offers written for the campaign;
 * the Redis key is compare-and-deleted: a newer offer on the same key survives.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -41,8 +42,9 @@ class RecordingProducer:
         self.sent: list[dict] = []
 
     async def send(self, topic: str, *, key=None, value=None) -> None:
-        self.sent.append({"topic": topic, "key": key.decode("utf-8"),
-                          "value": json.loads(value.decode("utf-8"))})
+        self.sent.append(
+            {"topic": topic, "key": key.decode("utf-8"), "value": json.loads(value.decode("utf-8"))}
+        )
 
 
 @pytest.fixture()
@@ -55,9 +57,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-async def _accrue(engine, offer, *, amount: str = "1500.00", tx: str | None = None,
-                  at: datetime | None = None, mcc: str | None = None,
-                  user_id: str | None = None, campaign_id: str | None = None):
+async def _accrue(
+    engine,
+    offer,
+    *,
+    amount: str = "1500.00",
+    tx: str | None = None,
+    at: datetime | None = None,
+    mcc: str | None = None,
+    user_id: str | None = None,
+    campaign_id: str | None = None,
+):
     return await engine.accrue(
         user_id=user_id or offer.user_id,
         campaign_id=campaign_id or offer.campaign_id,
@@ -195,14 +205,17 @@ async def test_replay_under_another_campaigns_offer_is_a_duplicate(env):
 
     assert replay.skipped_reason == "duplicate"
     async with seed.db.connect() as conn:
-        assert (await conn.execute(text(
-            "SELECT count(*) FROM cashback_accruals WHERE transaction_id = 'tx-once'"),
-        )).scalar_one() == 1
+        assert (
+            await conn.execute(
+                text("SELECT count(*) FROM cashback_accruals WHERE transaction_id = 'tx-once'"),
+            )
+        ).scalar_one() == 1
     assert await seed.budget_spent(second_cid) == Decimal("0")
     assert len(producer.sent) == 1
     # the newer offer is unpaid: it keeps its key and pays a real purchase
     assert json.loads(await seed.redis.get(second.key))["recommendation_id"] == (
-        second.recommendation_id)
+        second.recommendation_id
+    )
     assert (await _accrue(engine, second)).accrued
 
 
@@ -211,12 +224,10 @@ async def test_concurrent_replays_under_different_offers_pay_once(env):
     offer for the same purchase: the UNIQUE on transaction_id decides."""
     seed, engine, _ = env
     user_id = await seed.user()
-    offers = [await seed.accepted_offer(await seed.campaign(), user_id=user_id)
-              for _ in range(5)]
+    offers = [await seed.accepted_offer(await seed.campaign(), user_id=user_id) for _ in range(5)]
     at = _now()
 
-    results = await asyncio.gather(*(_accrue(engine, o, tx="tx-race", at=at)
-                                     for o in offers))
+    results = await asyncio.gather(*(_accrue(engine, o, tx="tx-race", at=at) for o in offers))
 
     assert sorted(r.accrued for r in results) == [False] * 4 + [True]
     assert {r.skipped_reason for r in results if not r.accrued} == {"duplicate"}
@@ -242,7 +253,7 @@ async def test_release_is_a_compare_and_delete_on_real_redis(env):
     await engine._release_offer(user, "5411", rid)
     assert await seed.redis.get(key) is None
 
-    await engine._release_offer(user, "5411", rid)          # no key: a no-op
+    await engine._release_offer(user, "5411", rid)  # no key: a no-op
     await seed.redis.delete(key)
 
 
@@ -288,9 +299,10 @@ async def test_accepted_offer_without_an_acceptance_time_is_not_paid(env):
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
     async with seed.db.begin() as conn:
-        await conn.execute(text("UPDATE recommendations SET responded_at = NULL "
-                                "WHERE recommendation_id = :r"),
-                           {"r": offer.recommendation_id})
+        await conn.execute(
+            text("UPDATE recommendations SET responded_at = NULL " "WHERE recommendation_id = :r"),
+            {"r": offer.recommendation_id},
+        )
 
     assert (await _accrue(engine, offer)).skipped_reason == "accepted_after_purchase"
 
@@ -309,7 +321,8 @@ async def test_expiry_is_judged_at_the_transaction_time(env):
     assert expired.skipped_reason == "offer_expired"
     assert paid.accrued
     assert [r.recommendation_id for r in await seed.accruals(campaign_id=cid)] == [
-        on_time.recommendation_id]
+        on_time.recommendation_id
+    ]
 
 
 async def test_offer_must_belong_to_the_purchase(env):
@@ -320,13 +333,17 @@ async def test_offer_must_belong_to_the_purchase(env):
     stranger = await seed.user()
 
     results = [
-        await _accrue(engine, offer, user_id=stranger),       # someone else's offer
+        await _accrue(engine, offer, user_id=stranger),  # someone else's offer
         await _accrue(engine, offer, campaign_id=other_cid),  # other campaign
-        await _accrue(engine, offer, mcc="5812"),             # other MCC
+        await _accrue(engine, offer, mcc="5812"),  # other MCC
     ]
     ghost = await engine.accrue(
-        user_id=offer.user_id, campaign_id=cid, recommendation_id=str(uuid.uuid4()),
-        transaction_id="tx-ghost", mcc="5411", amount=Decimal("1500"),
+        user_id=offer.user_id,
+        campaign_id=cid,
+        recommendation_id=str(uuid.uuid4()),
+        transaction_id="tx-ghost",
+        mcc="5411",
+        amount=Decimal("1500"),
         transaction_at=_now(),
     )
 
@@ -354,8 +371,9 @@ async def test_date_window_uses_the_transaction_time(env):
     assert len(await seed.accruals(campaign_id=cid)) == 1
 
 
-@pytest.mark.parametrize("status,archived", [("PAUSED", False), ("COMPLETED", False),
-                                             ("DRAFT", False), ("ACTIVE", True)])
+@pytest.mark.parametrize(
+    "status,archived", [("PAUSED", False), ("COMPLETED", False), ("DRAFT", False), ("ACTIVE", True)]
+)
 async def test_campaign_that_is_not_running_does_not_pay(env, status, archived):
     seed, engine, _ = env
     cid = await seed.campaign(status=status, archived=archived)
@@ -379,7 +397,7 @@ async def test_revoked_or_missing_consent_is_not_paid(env):
 
     assert (await _accrue(engine, revoked)).skipped_reason == "not_eligible"
     assert (await _accrue(engine, no_consent)).skipped_reason == "not_eligible"
-    assert (await _accrue(engine, regranted)).accrued   # the LATEST consent counts
+    assert (await _accrue(engine, regranted)).accrued  # the LATEST consent counts
 
 
 async def test_segment_targeting(env):
@@ -419,7 +437,7 @@ async def test_per_category_minimum(env):
     assert not r_below.accrued
     assert r_below.skipped_reason in {"not_eligible", "zero_cashback"}
     assert r_above.cashback_amount == Decimal("30.00")
-    assert r_other.cashback_amount == Decimal("15.00")   # campaign minimum 100
+    assert r_other.cashback_amount == Decimal("15.00")  # campaign minimum 100
     assert await seed.budget_spent(cid) == Decimal("45.00")
 
 
@@ -442,7 +460,7 @@ async def test_daily_limit_pays_nothing_partial(env):
     first, second = [await seed.accepted_offer(cid) for _ in range(2)]
 
     assert (await _accrue(engine, first)).cashback_amount == Decimal("75.00")
-    over = await _accrue(engine, second)          # 75 + 75 > 100
+    over = await _accrue(engine, second)  # 75 + 75 > 100
 
     assert over.skipped_reason == "daily_limit_reached"
     assert await seed.budget_spent(cid) == Decimal("75.00")
@@ -457,9 +475,13 @@ async def test_daily_limit_counts_only_the_transaction_day(env):
     yesterday, today = [await seed.accepted_offer(cid) for _ in range(2)]
     assert (await _accrue(engine, yesterday)).accrued
     async with seed.db.begin() as conn:
-        await conn.execute(text(
-            "UPDATE cashback_accruals SET accrued_at = accrued_at - interval '1 day' "
-            "WHERE recommendation_id = :r"), {"r": yesterday.recommendation_id})
+        await conn.execute(
+            text(
+                "UPDATE cashback_accruals SET accrued_at = accrued_at - interval '1 day' "
+                "WHERE recommendation_id = :r"
+            ),
+            {"r": yesterday.recommendation_id},
+        )
 
     assert (await _accrue(engine, today)).accrued
 
@@ -490,18 +512,25 @@ async def test_campaign_lock_does_not_block_offers_for_the_campaign(env, db):
 
         await other.begin()
         await other.execute(text("SET LOCAL lock_timeout = '2s'"))
-        await other.execute(text(
-            "INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score, "
-            "expires_at) VALUES (:u, :c, '5411', 0.5, now() + interval '1 day')"),
-            {"u": user_id, "c": cid})
+        await other.execute(
+            text(
+                "INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score, "
+                "expires_at) VALUES (:u, :c, '5411', 0.5, now() + interval '1 day')"
+            ),
+            {"u": user_id, "c": cid},
+        )
         await other.commit()
 
         await other.begin()
         await other.execute(text("SET LOCAL lock_timeout = '1s'"))
         with pytest.raises(DBAPIError, match="lock timeout"):
-            await other.execute(text(
-                "UPDATE cashback_campaigns SET budget_spent = budget_spent + 1 "
-                "WHERE campaign_id = :c"), {"c": cid})
+            await other.execute(
+                text(
+                    "UPDATE cashback_campaigns SET budget_spent = budget_spent + 1 "
+                    "WHERE campaign_id = :c"
+                ),
+                {"c": cid},
+            )
         await other.rollback()
         await accrual_tx.rollback()
 
@@ -516,9 +545,8 @@ async def test_twenty_concurrent_purchases_never_exceed_the_daily_limit(env):
     results = await asyncio.gather(*(_accrue(engine, o) for o in offers))
 
     paid = [r for r in results if r.accrued]
-    assert len(paid) == 3                         # 3 × 75 = 225 ≤ 290 < 300
-    assert {r.skipped_reason for r in results if not r.accrued} == {
-        "daily_limit_reached"}
+    assert len(paid) == 3  # 3 × 75 = 225 ≤ 290 < 300
+    assert {r.skipped_reason for r in results if not r.accrued} == {"daily_limit_reached"}
     rows = await seed.accruals(campaign_id=cid)
     assert sum(r.cashback_amount for r in rows) == Decimal("225.00")
     assert await seed.budget_spent(cid) == Decimal("225.00")

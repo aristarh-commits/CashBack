@@ -1,4 +1,5 @@
 """FeatureStoreClient: Redis, запасной ClickHouse и их отказы."""
+
 from __future__ import annotations
 
 import json
@@ -37,7 +38,7 @@ async def test_miss_reads_clickhouse_and_warms_redis(redis):
     assert await store.get("u1") == ROW
     assert json.loads(await redis.get("features:u1")) == ROW
     assert 0 < await redis.ttl("features:u1") <= 60
-    assert await store.get("u1") == ROW and ch.calls == 1      # второй раз — из кэша
+    assert await store.get("u1") == ROW and ch.calls == 1  # второй раз — из кэша
 
 
 async def test_readonly_lookup_does_not_write(redis):
@@ -51,13 +52,20 @@ async def test_corrupt_cache_falls_back_to_clickhouse(redis):
     assert json.loads(await redis.get("features:u1")) == ROW
 
 
-@pytest.mark.parametrize("ch", [
-    None, _ClickHouse(row=None), _ClickHouse(error=True), _ClickHouse(delay=0.3),
-], ids=["no-client", "no-row", "error", "timeout"])
+@pytest.mark.parametrize(
+    "ch",
+    [
+        None,
+        _ClickHouse(row=None),
+        _ClickHouse(error=True),
+        _ClickHouse(delay=0.3),
+    ],
+    ids=["no-client", "no-row", "error", "timeout"],
+)
 async def test_no_features_is_none_not_an_error(redis, ch):
     store = FeatureStoreClient(redis, ch, timeout_ms=50)
     assert await store.get("u1") is None
-    assert await redis.keys("*") == []                         # отсутствие не кэшируется
+    assert await redis.keys("*") == []  # отсутствие не кэшируется
 
 
 async def test_redis_down_still_serves_from_clickhouse():

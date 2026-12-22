@@ -4,6 +4,7 @@
 которой в этом режиме нет, а строка со сгенерированным паролем печаталась
 посреди SQL.
 """
+
 from __future__ import annotations
 
 import re
@@ -52,7 +53,7 @@ def test_offline_script_builds_the_same_database(fresh_dsn, head_dsn):
     assert password, "сгенерированный пароль — комментарием в скрипте"
 
     conn = psycopg2.connect(fresh_dsn)
-    conn.autocommit = True                     # BEGIN / COMMIT — в самом скрипте
+    conn.autocommit = True  # BEGIN / COMMIT — в самом скрипте
     try:
         with conn.cursor() as cur:
             cur.execute(script)
@@ -65,5 +66,6 @@ def test_offline_script_builds_the_same_database(fresh_dsn, head_dsn):
     [[(valid, must_change)]] = _fetch(
         fresh_dsn,
         f"SELECT password_hash = crypt('{password.group(1)}', password_hash), "
-        "must_change_password FROM admin_users")
+        "must_change_password FROM admin_users",
+    )
     assert (valid, must_change) == (True, True)

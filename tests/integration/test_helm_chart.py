@@ -6,6 +6,7 @@
   30 попыток — вход вообще). С ingress значение обязательно, «*» — отказ.
 * Секрет из одних пробелов не проходит проверку длины (``trim`` до ``len``).
 """
+
 from __future__ import annotations
 
 import re
@@ -49,8 +50,7 @@ def helm_template(require_tool, tmp_path_factory):
     meta.pop("dependencies", None)
     (chart / "Chart.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
 
-    def _run(*, show_only: str | None = None,
-             **values: str) -> subprocess.CompletedProcess:
+    def _run(*, show_only: str | None = None, **values: str) -> subprocess.CompletedProcess:
         cmd = [helm, "template", "cashback", str(chart)]
         for key, value in {**SECRETS, **values}.items():
             # --set-string: секреты всегда строки; булевы (ingress.enabled) — --set.
@@ -69,14 +69,15 @@ def _env_value(rendered: str, name: str) -> str | None:
 
 
 def test_ingress_requires_the_trusted_proxy_cidr(helm_template):
-    proc = helm_template()          # values.yaml: ingress.enabled=true
+    proc = helm_template()  # values.yaml: ingress.enabled=true
     assert proc.returncode != 0
     assert "campaignManager.forwardedAllowIps is required" in proc.stderr
 
 
 def test_trusted_proxy_cidr_reaches_campaign_manager(helm_template):
-    proc = helm_template(show_only=CM_TEMPLATE,
-                         **{"campaignManager.forwardedAllowIps": f" {INGRESS_CIDR} "})
+    proc = helm_template(
+        show_only=CM_TEMPLATE, **{"campaignManager.forwardedAllowIps": f" {INGRESS_CIDR} "}
+    )
     assert proc.returncode == 0, proc.stderr
     assert _env_value(proc.stdout, "FORWARDED_ALLOW_IPS") == INGRESS_CIDR
 
@@ -84,19 +85,19 @@ def test_trusted_proxy_cidr_reaches_campaign_manager(helm_template):
 def test_trusting_every_peer_is_refused(helm_template):
     proc = helm_template(**{"campaignManager.forwardedAllowIps": "*"})
     assert proc.returncode != 0
-    assert "must not be \"*\"" in proc.stderr
+    assert 'must not be "*"' in proc.stderr
 
 
 def test_without_ingress_the_value_is_optional(helm_template):
     proc = helm_template(show_only=CM_TEMPLATE, **{"ingress.enabled": "false"})
     assert proc.returncode == 0, proc.stderr
-    assert _env_value(proc.stdout, "FORWARDED_ALLOW_IPS") is None   # uvicorn: 127.0.0.1
+    assert _env_value(proc.stdout, "FORWARDED_ALLOW_IPS") is None  # uvicorn: 127.0.0.1
 
 
-@pytest.mark.parametrize("key", ["secrets.jwtSecret", "secrets.serviceJwtSecret",
-                                 "secrets.mobileJwtSecret"])
+@pytest.mark.parametrize(
+    "key", ["secrets.jwtSecret", "secrets.serviceJwtSecret", "secrets.mobileJwtSecret"]
+)
 def test_whitespace_only_secret_is_refused(helm_template, key):
-    proc = helm_template(**{key: " " * 40,
-                            "campaignManager.forwardedAllowIps": INGRESS_CIDR})
+    proc = helm_template(**{key: " " * 40, "campaignManager.forwardedAllowIps": INGRESS_CIDR})
     assert proc.returncode != 0
     assert f"{key} must be at least 32 bytes" in proc.stderr

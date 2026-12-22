@@ -8,6 +8,7 @@ with ``INCR`` once the whole chain has passed (B28) — a candidate that R5/R6
 reject does not use up the cap, and concurrent requests cannot both take
 the last slot (the old GET → SETEX lost increments).
 """
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult
@@ -48,7 +49,7 @@ async def claim(ctx: RuleContext, result: RuleResult) -> bool:
     An over-limit ``INCR`` is not undone: the counter is at or above the cap
     either way, and a DECR racing the window's expiry could leave a key with
     no TTL."""
-    assert ctx.redis is not None        # PASS в evaluate бывает только с Redis
+    assert ctx.redis is not None  # PASS в evaluate бывает только с Redis
     key = _key(ctx.user_id)
     await ctx.redis.set(key, "0", ex=COUNTER_TTL, nx=True)
     return int(await ctx.redis.incr(key)) <= int(result.metadata["limit"])

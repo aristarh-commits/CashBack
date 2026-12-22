@@ -6,6 +6,7 @@ testcontainers-Postgres; каждый тест получает свою све�
 ``stack`` — эта БД на схеме alembic head и настоящее приложение
 (``create_app``) через ASGI под bootstrap-админом.
 """
+
 from __future__ import annotations
 
 import os
@@ -17,8 +18,7 @@ import pytest
 # Settings без секретов не создаются (B19), а app.main строит приложение при
 # импорте; CI экспортирует свои случайные ключи на прогон.
 os.environ.setdefault("JWT_SECRET", "integration-test-jwt-secret-0123456789abcdef")
-os.environ.setdefault("SERVICE_JWT_SECRET",
-                      "integration-test-service-secret-0123456789abcdef")
+os.environ.setdefault("SERVICE_JWT_SECRET", "integration-test-service-secret-0123456789abcdef")
 
 BOOTSTRAP_PASSWORD = "Bootstrap-chosen-42"
 
@@ -73,10 +73,12 @@ async def stack(db_dsn):
     app.state.redis = FakeRedis()
     app.state.event_broker = EventBroker()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://cm") as client:
-            r = await client.post("/auth/login", json={
-                "email": "admin@bank.ru", "password": BOOTSTRAP_PASSWORD})
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://cm"
+        ) as client:
+            r = await client.post(
+                "/auth/login", json={"email": "admin@bank.ru", "password": BOOTSTRAP_PASSWORD}
+            )
             assert r.status_code == 200, r.text
             client.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
             yield SimpleNamespace(client=client, engine=engine, app=app)

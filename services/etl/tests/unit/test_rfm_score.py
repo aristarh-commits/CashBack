@@ -1,4 +1,5 @@
 """users.rfm_score: правило оценки и его паритет с демо-сидером."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -15,8 +16,10 @@ SEEDER = Path(__file__).resolve().parents[4] / "scripts" / "seed_demo_data.py"
 
 def _rows(n: int, seed: int = 1) -> list[tuple[str, int, int, Decimal]]:
     rng = random.Random(seed)
-    return [(f"u{i}", rng.randint(0, 120), rng.randint(0, 60),
-             Decimal(rng.randint(0, 9_000_000)) / 100) for i in range(n)]
+    return [
+        (f"u{i}", rng.randint(0, 120), rng.randint(0, 60), Decimal(rng.randint(0, 9_000_000)) / 100)
+        for i in range(n)
+    ]
 
 
 def test_best_client_is_5_and_worst_is_1():
@@ -35,7 +38,7 @@ def test_equal_clients_and_a_single_one_get_the_middle_score():
 def test_same_rule_as_the_demo_seeder():
     spec = importlib.util.spec_from_file_location("seed_demo_data_for_etl", SEEDER)
     seeder = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = seeder          # dataclass / NamedTuple ищут модуль
+    sys.modules[spec.name] = seeder  # dataclass / NamedTuple ищут модуль
     try:
         spec.loader.exec_module(seeder)
     except ImportError as exc:
@@ -46,7 +49,9 @@ def test_same_rule_as_the_demo_seeder():
     assert rfm_scores(rows) == seeder.rfm_scores(rows)
 
 
-@pytest.mark.parametrize("dsn", ["postgresql+asyncpg://u:p@h:5432/db", "postgresql://u:p@h:5432/db"])
+@pytest.mark.parametrize(
+    "dsn", ["postgresql+asyncpg://u:p@h:5432/db", "postgresql://u:p@h:5432/db"]
+)
 def test_service_dsn_is_accepted(dsn):
     assert libpq_dsn(dsn) == "postgresql://u:p@h:5432/db"
 

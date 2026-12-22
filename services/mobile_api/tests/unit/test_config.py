@@ -1,4 +1,5 @@
 """Settings: сервис не стартует со слабыми секретами и CORS "*" (B19, B36)."""
+
 from __future__ import annotations
 
 import pytest
@@ -13,8 +14,13 @@ STRONG_SERVICE = "s" * 32
 
 def _settings(monkeypatch, **env: str | None) -> Settings:
     """Settings только из переданного окружения (без .env и чужих переменных)."""
-    for name in ("MOBILE_JWT_SECRET", "SERVICE_JWT_SECRET", "MOBILE_JWT_ISSUER",
-                 "JWT_SECRET", "CORS_ORIGINS"):
+    for name in (
+        "MOBILE_JWT_SECRET",
+        "SERVICE_JWT_SECRET",
+        "MOBILE_JWT_ISSUER",
+        "JWT_SECRET",
+        "CORS_ORIGINS",
+    ):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         if value is not None:
@@ -23,8 +29,7 @@ def _settings(monkeypatch, **env: str | None) -> Settings:
 
 
 def _strong(**override: str | None) -> dict[str, str | None]:
-    return {"MOBILE_JWT_SECRET": STRONG_MOBILE,
-            "SERVICE_JWT_SECRET": STRONG_SERVICE, **override}
+    return {"MOBILE_JWT_SECRET": STRONG_MOBILE, "SERVICE_JWT_SECRET": STRONG_SERVICE, **override}
 
 
 def test_strong_secrets_are_accepted(monkeypatch):
@@ -54,19 +59,26 @@ def test_jwt_secret_is_not_read_and_cannot_stand_in(monkeypatch):
 
 
 @pytest.mark.parametrize("field", ["MOBILE_JWT_SECRET", "SERVICE_JWT_SECRET"])
-@pytest.mark.parametrize("bad", [
-    "",
-    " " * 40,
-    "dev-secret-change-me",
-    "  DEV-SECRET-CHANGE-ME  ",
-    "please-change-me", "change-me", "changeme", "secret", "test-secret",
-    # Заглушка, добитая пробелами до 32+ байт, проходит проверку длины —
-    # её отсекает только сверка с известными значениями.
-    "dev-secret-change-me" + " " * 20,
-    "\tCHANGEME" + " " * 30,
-    "x" * 31,
-    "й" * 15,  # 30 байт utf-8
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        " " * 40,
+        "dev-secret-change-me",
+        "  DEV-SECRET-CHANGE-ME  ",
+        "please-change-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "test-secret",
+        # Заглушка, добитая пробелами до 32+ байт, проходит проверку длины —
+        # её отсекает только сверка с известными значениями.
+        "dev-secret-change-me" + " " * 20,
+        "\tCHANGEME" + " " * 30,
+        "x" * 31,
+        "й" * 15,  # 30 байт utf-8
+    ],
+)
 def test_weak_secret_is_rejected_without_echoing_it(monkeypatch, field, bad):
     with pytest.raises(ValidationError) as err:
         _settings(monkeypatch, **_strong(**{field: bad}))
@@ -96,13 +108,18 @@ def test_issuer_comes_from_env(monkeypatch):
         _settings(monkeypatch, **_strong(MOBILE_JWT_ISSUER=""))
 
 
-@pytest.mark.parametrize(("raw", "expected"), [
-    ("http://localhost:3000,http://localhost:5173",
-     ["http://localhost:3000", "http://localhost:5173"]),
-    (" http://a.example , ,http://b.example ", ["http://a.example", "http://b.example"]),
-    ('["http://a.example", "http://b.example"]', ["http://a.example", "http://b.example"]),
-    ("", []),
-])
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "http://localhost:3000,http://localhost:5173",
+            ["http://localhost:3000", "http://localhost:5173"],
+        ),
+        (" http://a.example , ,http://b.example ", ["http://a.example", "http://b.example"]),
+        ('["http://a.example", "http://b.example"]', ["http://a.example", "http://b.example"]),
+        ("", []),
+    ],
+)
 def test_cors_origins_parsing(monkeypatch, raw, expected):
     assert _settings(monkeypatch, **_strong(CORS_ORIGINS=raw)).cors_origins == expected
 

@@ -1,4 +1,5 @@
 """PSI по выборкам (compute_psi / по признакам): сдвиг виден, шум — нет."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -25,4 +26,4 @@ def test_per_feature_covers_common_numeric_columns():
     cur = pd.DataFrame({"x": RNG.normal(2, 1, 2000), "text": ["b"] * 2000})
     psi = compute_psi_per_feature(ref, cur)
     assert set(psi) == {"x", "text"}
-    assert psi["x"] > 0.25 and psi["text"] == 0.0           # нечисловая колонка — не дрейф
+    assert psi["x"] > 0.25 and psi["text"] == 0.0  # нечисловая колонка — не дрейф

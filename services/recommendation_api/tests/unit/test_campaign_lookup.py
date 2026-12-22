@@ -16,6 +16,7 @@
 * событие Kafka несёт имя и ставку выбранной кампании (NUMERIC из asyncpg
   приходит Decimal).
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,8 @@ def _auth(token: str) -> dict[str, str]:
 
 async def _serve(rec_app, mint, **params):
     resp = await rec_app.client.get(
-        f"/recommendations/{USER_ID}", params=params,
+        f"/recommendations/{USER_ID}",
+        params=params,
         headers=_auth(mint(iss="mobile-api")),
     )
     assert resp.status_code == 200, resp.text
@@ -39,7 +41,8 @@ async def _serve(rec_app, mint, **params):
 
 async def _explain(rec_app, mint, **params):
     resp = await rec_app.client.get(
-        f"/recommendations/{USER_ID}/explain", params=params,
+        f"/recommendations/{USER_ID}/explain",
+        params=params,
         headers=_auth(mint(iss="campaign-manager")),
     )
     assert resp.status_code == 200, resp.text
@@ -52,8 +55,9 @@ def _offers(body: dict) -> dict[str, str]:
 
 async def _bre_marks(rec_app) -> list[str]:
     """Ключи, которые пишут R3/R4 боевой выдачи."""
-    return sorted([*await rec_app.redis.keys("recent_offer:*"),
-                   *await rec_app.redis.keys("rec_count:*")])
+    return sorted(
+        [*await rec_app.redis.keys("recent_offer:*"), *await rec_app.redis.keys("rec_count:*")]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +96,8 @@ async def test_candidate_without_eligible_campaign_is_dropped_before_bre(rec_app
     assert served["candidates_considered"] == len(CANDIDATES)
     assert await rec_app.redis.get(f"rec_count:{USER_ID}") == "1"
     assert await _bre_marks(rec_app) == [
-        f"rec_count:{USER_ID}", f"recent_offer:{USER_ID}:{only['campaign_id']}",
+        f"rec_count:{USER_ID}",
+        f"recent_offer:{USER_ID}:{only['campaign_id']}",
     ]
     assert [row["mcc"] for row in rec_app.db.inserted] == ["5541"]
     assert [event["mcc_code"] for _, _, event in rec_app.producer.sent] == ["5541"]
@@ -124,9 +129,11 @@ async def test_daily_limit_used_up_drops_the_campaign_on_both_routes(rec_app, mi
     daily_limit, не предлагается (R6, без блокировок); остаток лимита —
     предлагается (сумму выплаты решит начисление)."""
     rec_app.db.campaigns["5411"] = campaign_row(
-        "5411", 2, daily_limit=Decimal("300.00"), spent_today=Decimal("300.00"))
+        "5411", 2, daily_limit=Decimal("300.00"), spent_today=Decimal("300.00")
+    )
     rec_app.db.campaigns["5541"] = campaign_row(
-        "5541", 3, daily_limit=Decimal("300.00"), spent_today=Decimal("299.50"))
+        "5541", 3, daily_limit=Decimal("300.00"), spent_today=Decimal("299.50")
+    )
 
     assert sorted(_offers(await _explain(rec_app, mint))) == ["5541", "5812"]
     assert sorted(_offers(await _serve(rec_app, mint))) == ["5541", "5812"]
@@ -136,10 +143,16 @@ async def test_kafka_event_carries_the_chosen_campaign(rec_app, mint):
     """Имя и ставка в событии — выбранной eligible_campaigns кампании
     (раньше имя всегда было «Cashback offer»); NUMERIC — Decimal."""
     chosen = campaign_row(
-        "5411", 2, name="Продукты: лучшая ставка", cashback_rate=Decimal("7.50"),
-        min_transaction_amount=Decimal("1000.00"), budget_total=Decimal("5000.00"),
-        budget_spent=Decimal("10.00"), daily_limit=Decimal("300.00"),
-        spent_today=Decimal("0"))
+        "5411",
+        2,
+        name="Продукты: лучшая ставка",
+        cashback_rate=Decimal("7.50"),
+        min_transaction_amount=Decimal("1000.00"),
+        budget_total=Decimal("5000.00"),
+        budget_spent=Decimal("10.00"),
+        daily_limit=Decimal("300.00"),
+        spent_today=Decimal("0"),
+    )
     rec_app.db.campaigns["5411"] = chosen
 
     served = await _serve(rec_app, mint, transaction_amount=1500)
@@ -155,6 +168,7 @@ async def test_r2_uses_the_minimum_from_the_campaign_row(rec_app, mint):
     eligible_campaigns — это уже минимум категории (COALESCE(cc.min,
     c.min)). Ниже минимума — нет оффера; explain суммы не знает."""
     rec_app.db.campaigns["5411"] = campaign_row(
-        "5411", 2, min_transaction_amount=Decimal("1000.00"))
+        "5411", 2, min_transaction_amount=Decimal("1000.00")
+    )
     assert "5411" not in _offers(await _serve(rec_app, mint, transaction_amount=999.99))
     assert "5411" in _offers(await _explain(rec_app, mint))

@@ -3,6 +3,7 @@
 MLflow is fully mocked so the tests don't need a tracking server.
 LightGBM is exercised on a tiny synthetic dataset to keep the suite fast.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -20,8 +21,7 @@ import pytest
 def tiny_dataset() -> tuple[pd.DataFrame, pd.Series]:
     rng = np.random.default_rng(42)
     n = 240
-    X = pd.DataFrame(rng.random((n, 6)),
-                     columns=[f"f{i}" for i in range(6)])
+    X = pd.DataFrame(rng.random((n, 6)), columns=[f"f{i}" for i in range(6)])
     # Slight signal so LightGBM converges and AUC > 0.5.
     y = pd.Series(((X["f0"] + X["f1"] - rng.random(n)) > 0.6).astype(int))
     return X, y
@@ -93,9 +93,7 @@ def test_train_invokes_full_mlflow_pipeline(mock_mlflow, mock_shap, tiny_dataset
     mock_mlflow.start_run.assert_called_once()
     mock_mlflow.log_params.assert_called()
     # cv_roc_auc / cv_roc_auc_std / per-fold metrics + train_roc_auc.
-    metric_names = {
-        c.args[0] for c in mock_mlflow.log_metric.call_args_list
-    }
+    metric_names = {c.args[0] for c in mock_mlflow.log_metric.call_args_list}
     assert "cv_roc_auc" in metric_names
     assert "cv_roc_auc_std" in metric_names
     assert "train_roc_auc" in metric_names
@@ -130,7 +128,7 @@ def test_psi_positive_when_distribution_shifts():
 
     rng = np.random.default_rng(0)
     ref = rng.normal(loc=0.0, size=2000)
-    cur = rng.normal(loc=2.0, size=2000)   # shifted right
+    cur = rng.normal(loc=2.0, size=2000)  # shifted right
     assert compute_psi(ref, cur) > 0.2
 
 

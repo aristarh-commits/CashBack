@@ -5,6 +5,7 @@
 подделками. По записям видно, дошёл ли запрос до данных: отвергнутый
 запрос (401/403) не должен ни читать БД, ни звать upstream.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -117,6 +118,7 @@ class _RecordingRedis:
         async def _record(*args: Any, **kwargs: Any) -> Any:
             self._calls.append((name, args))
             return 1
+
         return _record
 
 

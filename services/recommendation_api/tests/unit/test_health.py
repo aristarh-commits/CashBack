@@ -1,4 +1,5 @@
 """Readiness: 503 только без жёсткой зависимости (B40)."""
+
 from __future__ import annotations
 
 import pytest
@@ -8,17 +9,21 @@ from app.api import health
 @pytest.fixture()
 def probe(rec_app, monkeypatch):
     """GET /health/ready при заданном наборе упавших компонентов."""
+
     async def _probe(*down: str):
         for name in ("postgres", "redis", "clickhouse", "mlflow"):
+
             async def check(*_a, _name=name):
                 if _name in down:
                     raise ConnectionError(_name)
+
             monkeypatch.setattr(health, f"_check_{name}", check)
         rec_app.app.state.ch_client = object()
         rec_app.app.state.model_watcher.loaded = "model" not in down
         if "kafka" in down:
             rec_app.app.state.kafka_producer = None
         return await rec_app.client.get("/health/ready")
+
     return _probe
 
 

@@ -1,4 +1,5 @@
 """Unit tests for JWT auth primitives (phase 15, stage B: B19 / B35)."""
+
 from __future__ import annotations
 
 import uuid
@@ -34,13 +35,18 @@ from tests.unit.fakes import FakeSession
 UID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 
 
-def _row(*, role="ADMIN", is_active=True, token_version=0,
-         must_change_password=False) -> AdminUser:
-    return AdminUser(user_id=UID, email="a@b.ru", password_hash="x",
-                     full_name="A", role=role, is_active=is_active,
-                     created_at=datetime(2026, 1, 1, tzinfo=UTC),
-                     token_version=token_version,
-                     must_change_password=must_change_password)
+def _row(*, role="ADMIN", is_active=True, token_version=0, must_change_password=False) -> AdminUser:
+    return AdminUser(
+        user_id=UID,
+        email="a@b.ru",
+        password_hash="x",
+        full_name="A",
+        role=role,
+        is_active=is_active,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        token_version=token_version,
+        must_change_password=must_change_password,
+    )
 
 
 def _session(*rows: AdminUser) -> FakeSession:
@@ -57,9 +63,15 @@ def _forge(key: str, **overrides) -> str:
     """Admin-токен «как настоящий», подписанный произвольным ключом."""
     now = datetime.now(UTC)
     claims = {
-        "iss": "cashback-campaign-manager", "aud": "cashback-admin",
-        "type": "access", "sub": str(UID), "email": "a@b.ru", "role": "ADMIN",
-        "ver": 0, "jti": "j", "pwd_change": False,
+        "iss": "cashback-campaign-manager",
+        "aud": "cashback-admin",
+        "type": "access",
+        "sub": str(UID),
+        "email": "a@b.ru",
+        "role": "ADMIN",
+        "ver": 0,
+        "jti": "j",
+        "pwd_change": False,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=5)).timestamp()),
         **overrides,
@@ -89,21 +101,25 @@ def test_dummy_hash_costs_the_same_as_real_hashes():
     """Иначе время ответа для неизвестного email отличается (перечисление)."""
     assert DUMMY_PASSWORD_HASH.startswith(f"$2b${BCRYPT_ROUNDS:02d}$")
     assert hash_password("x").startswith(f"$2b${BCRYPT_ROUNDS:02d}$")
-    bcrypt.checkpw(b"probe", DUMMY_PASSWORD_HASH.encode())   # валидный хэш
+    bcrypt.checkpw(b"probe", DUMMY_PASSWORD_HASH.encode())  # валидный хэш
 
 
-@pytest.mark.parametrize("new,problem", [
-    ("short", "password must be at least 12 characters"),
-    ("ж" * 40, "password must be at most 72 bytes"),
-    ("Dev-Secret-Change-Me", "password is a known default"),
-    ("user@bank.ru-2026", None),                 # содержит email — допустимо
-    ("USER@bank.ru", "password must differ from email"),
-    ("current-password", "new password must differ from the current one"),
-    ("a-fine-new-passphrase", None),
-])
+@pytest.mark.parametrize(
+    "new,problem",
+    [
+        ("short", "password must be at least 12 characters"),
+        ("ж" * 40, "password must be at most 72 bytes"),
+        ("Dev-Secret-Change-Me", "password is a known default"),
+        ("user@bank.ru-2026", None),  # содержит email — допустимо
+        ("USER@bank.ru", "password must differ from email"),
+        ("current-password", "new password must differ from the current one"),
+        ("a-fine-new-passphrase", None),
+    ],
+)
 def test_password_policy(new, problem):
-    assert password_policy_violation(new, email="user@bank.ru",
-                                     current="current-password") == problem
+    assert (
+        password_policy_violation(new, email="user@bank.ru", current="current-password") == problem
+    )
 
 
 # ── Токены: выпуск и проверка ────────────────────────────────────────────────
@@ -146,28 +162,31 @@ def test_token_signed_with_service_secret_is_rejected():
     assert _status(exc) == 401
 
 
-@pytest.mark.parametrize("override", [
-    {"aud": "cashback-sse"},
-    {"aud": "recommendation-api"},
-    {"aud": None},
-    {"iss": "mobile-api"},
-    {"iss": None},
-    {"exp": None},
-    {"iat": None},
-    {"sub": None},
-    {"type": "refresh"},
-    {"exp": int(datetime.now(UTC).timestamp()) - 60},
-])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"aud": "cashback-sse"},
+        {"aud": "recommendation-api"},
+        {"aud": None},
+        {"iss": "mobile-api"},
+        {"iss": None},
+        {"exp": None},
+        {"iat": None},
+        {"sub": None},
+        {"type": "refresh"},
+        {"exp": int(datetime.now(UTC).timestamp()) - 60},
+    ],
+)
 def test_token_with_wrong_or_missing_claims_is_rejected(override):
     key = get_settings().jwt_secret.get_secret_value()
-    decode_token(_forge(key), expected_type="access")            # контроль
+    decode_token(_forge(key), expected_type="access")  # контроль
     with pytest.raises(HTTPException) as exc:
         decode_token(_forge(key, **override), expected_type="access")
     assert _status(exc) == 401
 
 
 def test_unsigned_alg_none_token_is_rejected():
-    header = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0"           # {"alg":"none"}
+    header = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0"  # {"alg":"none"}
     body = _forge("x").split(".")[1]
     with pytest.raises(HTTPException) as exc:
         decode_token(f"{header}.{body}.", expected_type="access")
@@ -185,15 +204,23 @@ def test_tampered_token_rejected():
 def test_service_token_for_recommendation_api():
     token = issue_service_token()
     key = get_settings().service_jwt_secret.get_secret_value()
-    claims = jwt.decode(token, key, algorithms=["HS256"],
-                        audience="recommendation-api", issuer="campaign-manager")
+    claims = jwt.decode(
+        token, key, algorithms=["HS256"], audience="recommendation-api", issuer="campaign-manager"
+    )
     assert claims["type"] == "service" and claims["sub"] == "campaign-manager"
     assert claims["exp"] - claims["iat"] == 300
     # не admin-токен: другой ключ, аудитория и издатель
     with pytest.raises(HTTPException):
         decode_token(token, expected_type="service")
-    assert jwt.decode(issue_service_token("mobile-api"), key, algorithms=["HS256"],
-                      audience="recommendation-api")["iss"] == "mobile-api"
+    assert (
+        jwt.decode(
+            issue_service_token("mobile-api"),
+            key,
+            algorithms=["HS256"],
+            audience="recommendation-api",
+        )["iss"]
+        == "mobile-api"
+    )
 
 
 # ── get_current_user: проверка по БД на каждом запросе ───────────────────────
@@ -205,17 +232,20 @@ async def test_get_current_user_requires_credentials():
 
 async def test_get_current_user_uses_current_db_role_with_one_pk_lookup():
     token = make_access_token(_row(role="ADMIN"))
-    session = _session(_row(role="ANALYST"))        # разжалован после выдачи
+    session = _session(_row(role="ANALYST"))  # разжалован после выдачи
     user = await get_current_user(creds=_creds(token), session=session)
     assert user == AuthUser(user_id=str(UID), email="a@b.ru", role="ANALYST")
     assert session.gets == [(AdminUser, UID)]
 
 
-@pytest.mark.parametrize("row", [
-    None,                                           # удалён
-    _row(is_active=False),                          # деактивирован
-    _row(token_version=1),                          # роль/пароль менялись
-])
+@pytest.mark.parametrize(
+    "row",
+    [
+        None,  # удалён
+        _row(is_active=False),  # деактивирован
+        _row(token_version=1),  # роль/пароль менялись
+    ],
+)
 async def test_get_current_user_rejects_revoked(row):
     token = make_access_token(_row())
     session = _session(row) if row is not None else _session()
@@ -224,8 +254,9 @@ async def test_get_current_user_rejects_revoked(row):
     assert _status(exc) == 401 and exc.value.detail == "token revoked"
 
 
-@pytest.mark.parametrize("claims", [{"ver": None}, {"ver": "0"}, {"ver": True},
-                                    {"sub": "not-a-uuid"}])
+@pytest.mark.parametrize(
+    "claims", [{"ver": None}, {"ver": "0"}, {"ver": True}, {"sub": "not-a-uuid"}]
+)
 async def test_get_current_user_rejects_malformed_identity(claims):
     token = _forge(get_settings().jwt_secret.get_secret_value(), **claims)
     with pytest.raises(HTTPException) as exc:
@@ -239,16 +270,14 @@ async def test_pwd_change_token_is_403_except_for_allow_variant():
     with pytest.raises(HTTPException) as exc:
         await get_current_user(creds=_creds(token), session=_session(row))
     assert _status(exc) == 403 and exc.value.detail == "password change required"
-    user = await get_current_user_allow_pwd_change(creds=_creds(token),
-                                                   session=_session(row))
+    user = await get_current_user_allow_pwd_change(creds=_creds(token), session=_session(row))
     assert user.must_change_password is True
 
 
 async def test_pwd_change_claim_alone_is_enough_to_gate():
     key = get_settings().jwt_secret.get_secret_value()
     with pytest.raises(HTTPException) as exc:
-        await get_current_user(creds=_creds(_forge(key, pwd_change=True)),
-                               session=_session(_row()))
+        await get_current_user(creds=_creds(_forge(key, pwd_change=True)), session=_session(_row()))
     assert _status(exc) == 403
 
 

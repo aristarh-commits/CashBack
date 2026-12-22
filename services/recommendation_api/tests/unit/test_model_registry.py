@@ -6,6 +6,7 @@
   (после отката это откаченная версия);
 * генератор кандидатов — только FINISHED-раны, с обновлением.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,11 +31,12 @@ def _lgbm(columns, width: int = 2):
     rng = np.random.default_rng(0)
     X = rng.random((60, len(columns) if columns else width))
     y = (X[:, 0] > 0.5).astype(int)
-    if not columns:   # массив без имён → Booster с Column_0… (как модель из numpy)
+    if not columns:  # массив без имён → Booster с Column_0… (как модель из numpy)
         import lightgbm as lgb
 
-        return lgb.train({"objective": "binary", "verbose": -1},
-                         lgb.Dataset(X, y), num_boost_round=3)
+        return lgb.train(
+            {"objective": "binary", "verbose": -1}, lgb.Dataset(X, y), num_boost_round=3
+        )
     model = LGBMClassifier(n_estimators=3, verbose=-1)
     model.fit(pd.DataFrame(X, columns=columns), y)
     return model
@@ -50,26 +52,34 @@ VERSION = SimpleNamespace(version="3", run_id="r3")
 
 
 def test_model_feature_names_from_lightgbm():
-    assert model_feature_names(_lgbm(["recency_days", "mcc_code_int"])) == \
-        ["recency_days", "mcc_code_int"]
+    assert model_feature_names(_lgbm(["recency_days", "mcc_code_int"])) == [
+        "recency_days",
+        "mcc_code_int",
+    ]
 
 
 def test_columns_come_from_the_model_even_without_fingerprint():
     """Раньше без training_fingerprint.json брались ключи признаков клиента
     в случайном порядке — shape error на каждом запросе."""
     model = _lgbm(["recency_days", "frequency_total", "mcc_code_int"])
-    assert _watcher(None)._feature_columns(model, VERSION) == \
-        ["recency_days", "frequency_total", "mcc_code_int"]
+    assert _watcher(None)._feature_columns(model, VERSION) == [
+        "recency_days",
+        "frequency_total",
+        "mcc_code_int",
+    ]
 
 
 def test_model_order_wins_over_a_differing_fingerprint():
     model = _lgbm(["b", "a", "mcc_code_int"])
-    assert _watcher(["a", "b", "mcc_code_int"])._feature_columns(model, VERSION) == \
-        ["b", "a", "mcc_code_int"]
+    assert _watcher(["a", "b", "mcc_code_int"])._feature_columns(model, VERSION) == [
+        "b",
+        "a",
+        "mcc_code_int",
+    ]
 
 
 def test_unnamed_model_uses_fingerprint_of_the_same_width():
-    model = _lgbm(None)                         # Column_0, Column_1
+    model = _lgbm(None)  # Column_0, Column_1
     assert model_feature_names(model) == ["Column_0", "Column_1"]
     assert _watcher(["x", "y"])._feature_columns(model, VERSION) == ["x", "y"]
     assert _watcher(["x", "y"])._feature_columns(_lgbm_like(2), VERSION) == ["x", "y"]
@@ -114,9 +124,12 @@ def _holdout_of(versions: list[V], prod_version: str):
 
 
 def test_holdout_is_the_version_production_replaced():
-    versions = [V("1", "Archived"), V("2", "Archived"),
-                V("3", "Production", {"previous_production_version": "1"})]
-    assert _holdout_of(versions, "3") == "1"          # по тегу, не «новейшая» v2
+    versions = [
+        V("1", "Archived"),
+        V("2", "Archived"),
+        V("3", "Production", {"previous_production_version": "1"}),
+    ]
+    assert _holdout_of(versions, "3") == "1"  # по тегу, не «новейшая» v2
 
 
 def test_without_tag_the_newest_older_archived_version():
@@ -126,19 +139,20 @@ def test_without_tag_the_newest_older_archived_version():
 
 def test_after_rollback_the_rolled_back_version_is_never_holdout():
     """v3 откатили к v2: «новейшая Archived» — v3 (плохая). Холдаут — v1."""
-    versions = [V("1", "Archived"),
-                V("2", "Production", {"previous_production_version": "1"}),
-                V("3", "Archived", {"previous_production_version": "2"})]
+    versions = [
+        V("1", "Archived"),
+        V("2", "Production", {"previous_production_version": "1"}),
+        V("3", "Archived", {"previous_production_version": "2"}),
+    ]
     assert _holdout_of(versions, "2") == "1"
-    versions[0].current_stage = "None"               # предшественника нет
+    versions[0].current_stage = "None"  # предшественника нет
     versions[1].tags = {}
     assert _holdout_of(versions, "2") is None
 
 
 def test_holdout_model_is_cleared_when_there_is_no_predecessor():
     w = ModelWatcher("uri", "m", holdout_enabled=True)
-    w._holdout_model = LoadedModel(model=None, explainer=None, version="3",
-                                   feature_columns=["a"])
+    w._holdout_model = LoadedModel(model=None, explainer=None, version="3", feature_columns=["a"])
     w._fetch_holdout_version = lambda prod: None  # type: ignore[method-assign]
     asyncio.run(w._refresh_holdout(SimpleNamespace(version="2")))
     assert w._holdout_model is None
@@ -173,14 +187,15 @@ class FakeMlflow:
 
     def search_runs(self, ids, filter_string="", order_by=None, max_results=1):
         self.searches.append({"filter": filter_string, "order_by": order_by})
-        return [SimpleNamespace(info=SimpleNamespace(run_id=r))
-                for r in reversed(self.finished)][:max_results]
+        return [SimpleNamespace(info=SimpleNamespace(run_id=r)) for r in reversed(self.finished)][
+            :max_results
+        ]
 
     def download_artifacts(self, run_id, path, dst):
         root = Path(dst) / run_id
         if run_id in self.broken:
             root.mkdir()
-            return str(root)                         # артефактов нет
+            return str(root)  # артефактов нет
         users = ["u1", "u2"] if run_id == "run-1" else ["u1", "u2", "u3"]
         _write_artifacts(root, users, ["5411", "5812", "5541"])
         return str(root)
@@ -199,7 +214,7 @@ def test_refresh_picks_up_a_new_run_and_keeps_the_old_one_on_failure(tmp_path):
     mc.finished = ["run-1"]
     assert asyncio.run(gen.refresh(mc, "exp")) is True
     assert (gen.run_id, gen.n_users) == ("run-1", 2)
-    assert asyncio.run(gen.refresh(mc, "exp")) is False       # тот же ран
+    assert asyncio.run(gen.refresh(mc, "exp")) is False  # тот же ран
 
     mc.finished.append("run-2")
     assert asyncio.run(gen.refresh(mc, "exp")) is True
@@ -208,5 +223,5 @@ def test_refresh_picks_up_a_new_run_and_keeps_the_old_one_on_failure(tmp_path):
     mc.finished.append("run-3")
     mc.broken.add("run-3")
     assert asyncio.run(gen.refresh(mc, "exp")) is False
-    assert (gen.run_id, gen.n_users) == ("run-2", 3)          # прежний индекс
+    assert (gen.run_id, gen.n_users) == ("run-2", 3)  # прежний индекс
     assert gen.retrieve("u3", k=2)

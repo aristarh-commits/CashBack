@@ -1,4 +1,5 @@
 """Unit tests for dynamic RBAC (phase 26, stage B — B35)."""
+
 from __future__ import annotations
 
 import pytest
@@ -31,13 +32,13 @@ def _session(**rows: dict) -> FakeSession:
 
 # ── effective_permissions ─────────────────────────────────────────────────────
 def test_effective_permissions_overlays_row_on_role_defaults():
-    perms = effective_permissions("MARKETER", {"analytics": True,
-                                               "campaigns_edit": False,
-                                               "legacy": True})
-    assert set(perms) == set(PERMISSION_KEYS)          # только известные ключи
-    assert perms["analytics"] is True                  # из строки
-    assert perms["campaigns_edit"] is False            # из строки
-    assert perms["dashboard"] is True                  # ключа нет → дефолт роли
+    perms = effective_permissions(
+        "MARKETER", {"analytics": True, "campaigns_edit": False, "legacy": True}
+    )
+    assert set(perms) == set(PERMISSION_KEYS)  # только известные ключи
+    assert perms["analytics"] is True  # из строки
+    assert perms["campaigns_edit"] is False  # из строки
+    assert perms["dashboard"] is True  # ключа нет → дефолт роли
     assert perms["users"] is False
 
 
@@ -56,7 +57,7 @@ async def test_admin_always_full_access_without_db():
     s = _session(ADMIN={k: False for k in PERMISSION_KEYS})
     perms = await permissions_for("ADMIN", s)
     assert perms == {k: True for k in PERMISSION_KEYS}
-    assert s.gets == []                                # БД не трогается
+    assert s.gets == []  # БД не трогается
 
 
 @pytest.mark.asyncio
@@ -65,7 +66,7 @@ async def test_permissions_for_reads_role_row():
     perms = await permissions_for("MARKETER", s)
     assert perms["campaigns_create"] is True
     assert perms["campaigns_delete"] is False
-    assert s.gets == [(RolePermission, "MARKETER")]    # один запрос по PK
+    assert s.gets == [(RolePermission, "MARKETER")]  # один запрос по PK
 
 
 @pytest.mark.asyncio
@@ -83,7 +84,7 @@ async def test_permissions_for_has_no_process_cache():
     s.tables[RolePermission]["ANALYST"].permissions = {"analytics": False}
     assert (await permissions_for("ANALYST", s))["analytics"] is False
     assert len(s.gets) == 2
-    assert not hasattr(rbac, "invalidate_cache")       # нечего инвалидировать
+    assert not hasattr(rbac, "invalidate_cache")  # нечего инвалидировать
 
 
 # ── require_permission ────────────────────────────────────────────────────────
@@ -98,8 +99,7 @@ async def test_require_permission_admin_bypasses():
 @pytest.mark.asyncio
 async def test_require_permission_allows_when_granted():
     dep = require_permission("campaigns_create")
-    user = await dep(user=_user("MARKETER"),
-                     session=_session(MARKETER={"campaigns_create": True}))
+    user = await dep(user=_user("MARKETER"), session=_session(MARKETER={"campaigns_create": True}))
     assert user.role == "MARKETER"
 
 
@@ -107,8 +107,7 @@ async def test_require_permission_allows_when_granted():
 async def test_require_permission_403_when_revoked():
     dep = require_permission("campaigns_create")
     with pytest.raises(HTTPException) as exc:
-        await dep(user=_user("MARKETER"),
-                  session=_session(MARKETER={"campaigns_create": False}))
+        await dep(user=_user("MARKETER"), session=_session(MARKETER={"campaigns_create": False}))
     assert exc.value.status_code == 403
     assert exc.value.detail == "role MARKETER lacks permission 'campaigns_create'"
 

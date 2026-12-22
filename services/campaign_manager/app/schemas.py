@@ -1,4 +1,5 @@
 """Pydantic v2 request/response schemas for the Campaign Manager."""
+
 from __future__ import annotations
 
 import re
@@ -42,6 +43,7 @@ class RateTier(BaseModel):
     """Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,
     max_amount]``; ``max_amount`` null — без верхней границы. Нечисловая
     ставка ломала бы ``calculate_cashback`` на каждой покупке по кампании."""
+
     min_amount: Money = Field(default=Decimal("0"), ge=0)
     max_amount: Money | None = None
     rate: Rate
@@ -73,9 +75,11 @@ class CampaignCreate(BaseModel):
     daily_limit: Money | None = Field(default=None, gt=0)
     auto_pause: bool = Field(
         default=True,
-        description=("Kept for compatibility, no longer changes behaviour: once "
-                     "today's accruals reach daily_limit the campaign stops "
-                     "paying for the rest of the UTC day (status unchanged)."),
+        description=(
+            "Kept for compatibility, no longer changes behaviour: once "
+            "today's accruals reach daily_limit the campaign stops "
+            "paying for the rest of the UTC day (status unchanged)."
+        ),
     )
     rfm_min: int | None = Field(default=None, ge=1, le=5)
     rfm_max: int | None = Field(default=None, ge=1, le=5)
@@ -89,8 +93,9 @@ class CampaignCreate(BaseModel):
     def _channels_are_known(cls, v: list[str]) -> list[str]:
         for ch in v:
             if ch not in _ALLOWED_CHANNELS:
-                raise ValueError(f"unknown channel: {ch!r} "
-                                 f"(allowed: {sorted(_ALLOWED_CHANNELS)})")
+                raise ValueError(
+                    f"unknown channel: {ch!r} " f"(allowed: {sorted(_ALLOWED_CHANNELS)})"
+                )
         return v
 
     @field_validator("mcc_codes")
@@ -99,7 +104,7 @@ class CampaignCreate(BaseModel):
         for code in v:
             if not _MCC_RE.match(code):
                 raise ValueError(f"mcc_code {code!r} must be 4 digits")
-        return list(dict.fromkeys(v))       # повтор кода — нарушение PK
+        return list(dict.fromkeys(v))  # повтор кода — нарушение PK
 
     @field_validator("rate_tiers")
     @classmethod
@@ -118,11 +123,9 @@ class CampaignCreate(BaseModel):
 
     @model_validator(mode="after")
     def _wizard_fields_consistent(self):
-        if (self.rfm_min is not None and self.rfm_max is not None
-                and self.rfm_min > self.rfm_max):
+        if self.rfm_min is not None and self.rfm_max is not None and self.rfm_min > self.rfm_max:
             raise ValueError("rfm_min must be ≤ rfm_max")
-        if (self.daily_limit is not None
-                and self.daily_limit > self.budget_total):
+        if self.daily_limit is not None and self.daily_limit > self.budget_total:
             raise ValueError("daily_limit must not exceed budget_total")
         unknown = sorted(set(self.min_tx_amounts or {}) - set(self.mcc_codes))
         if unknown:
@@ -160,6 +163,7 @@ class CampaignUpdate(BaseModel):
 class CampaignResponse(BaseModel):
     """Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37)."""
+
     model_config = ConfigDict(from_attributes=True)
 
     campaign_id: uuid.UUID
@@ -217,6 +221,7 @@ class CampaignBudget(BaseModel):
     ``spent_today`` — начисления кампании с полуночи UTC; ``remaining_today``
     — сколько ещё можно начислить сегодня (null без ``daily_limit``).
     """
+
     campaign_id: uuid.UUID
     budget_total: Decimal
     budget_spent: Decimal
@@ -229,6 +234,7 @@ class CampaignBudget(BaseModel):
 class ApplicableCampaign(BaseModel):
     """Кампания, положенная клиенту (``eligible_campaigns``), и MCC, по
     которым она ему положена."""
+
     campaign_id: uuid.UUID
     name: str
     cashback_rate: Decimal
@@ -261,6 +267,7 @@ class AudienceEstimateResponse(BaseModel):
 class SegmentRef(BaseModel):
     """Сегментная корзина для UI: id, витринное имя, живой размер аудитории и
     децильная раскладка (чтобы фронт и rec_api читали маппинг из одного ответа)."""
+
     id: str
     name: str
     count: int
@@ -279,8 +286,8 @@ class MccCategoryRef(BaseModel):
 class MlCustomer(BaseModel):
     customer_id: str
     name: str
-    segment: str        # витринное имя корзины (или «—»)
-    prediction: float   # последняя model_score из recommendations
+    segment: str  # витринное имя корзины (или «—»)
+    prediction: float  # последняя model_score из recommendations
 
 
 # ---------------------------------------------------------------------------
@@ -354,9 +361,7 @@ class ABExperimentCreate(BaseModel):
     def _weights_sum_to_one(self):
         total = sum(v.traffic_weight for v in self.variants)
         if abs(total - 1.0) > 1e-6:
-            raise ValueError(
-                f"traffic_weight values must sum to 1.0 (got {total:g})"
-            )
+            raise ValueError(f"traffic_weight values must sum to 1.0 (got {total:g})")
         names = [v.name for v in self.variants]
         if len(set(names)) != len(names):
             raise ValueError("variant names must be unique within an experiment")
@@ -502,8 +507,7 @@ class AdminUserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     role: str | None = None
     is_active: bool | None = None
-    password: _BcryptPassword | None = Field(default=None, min_length=12,
-                                             max_length=128)
+    password: _BcryptPassword | None = Field(default=None, min_length=12, max_length=128)
 
     @field_validator("full_name", "role", "is_active", "password", mode="before")
     @classmethod
@@ -526,8 +530,8 @@ class AdminUserUpdate(BaseModel):
 # Analytics: daily trend + channels (фаза 16)
 # ---------------------------------------------------------------------------
 class DailyTrendPoint(BaseModel):
-    date: str                    # YYYY-MM-DD
-    segment_bucket: str          # premium|mass|young|senior|business
+    date: str  # YYYY-MM-DD
+    segment_bucket: str  # premium|mass|young|senior|business
     accepted: int
 
 
@@ -538,11 +542,11 @@ class DailyTrendResponse(BaseModel):
 
 
 class ChannelStats(BaseModel):
-    channel: str                 # PUSH|SMS|EMAIL|IN_APP
+    channel: str  # PUSH|SMS|EMAIL|IN_APP
     sent: int
-    opened: int                  # response_status != PENDING
-    converted: int               # response_status == ACCEPTED
-    pending: bool = False        # отправлено, но откликов ещё нет (фаза 24)
+    opened: int  # response_status != PENDING
+    converted: int  # response_status == ACCEPTED
+    pending: bool = False  # отправлено, но откликов ещё нет (фаза 24)
 
 
 # ---------------------------------------------------------------------------
@@ -552,6 +556,7 @@ class ChannelStats(BaseModel):
 class KpiTrends(BaseModel):
     """% к предыдущему периоду той же длины; null — база слишком мала для
     сравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11)."""
+
     reach: float | None = None
     spent: float | None = None
     ctr: float | None = None
@@ -562,7 +567,7 @@ class KpiResponse(BaseModel):
     reach: int
     spent: Decimal
     budget: Decimal
-    avg_ctr: float               # доля 0..1
+    avg_ctr: float  # доля 0..1
     trends: KpiTrends
     # Начислено кэшбэка за период с учётом кампании и сегмента (B50: карточка
     # «Начислено кэшбэка» брала budget_spent кампании за всё время).
@@ -592,9 +597,7 @@ class MlLimitItem(BaseModel):
     @classmethod
     def _bucket_known(cls, v: str) -> str:
         if v not in _SEGMENT_BUCKETS:
-            raise ValueError(
-                f"unknown segment bucket: {v!r} (allowed: {sorted(_SEGMENT_BUCKETS)})"
-            )
+            raise ValueError(f"unknown segment bucket: {v!r} (allowed: {sorted(_SEGMENT_BUCKETS)})")
         return v
 
     @field_validator("risk_level")

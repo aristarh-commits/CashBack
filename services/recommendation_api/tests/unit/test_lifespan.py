@@ -5,6 +5,7 @@ Redis, Postgres и ClickHouse подключаются лениво, поэто�
 (они собирают app.state руками): что именно lifespan кладёт в app.state,
 как подхватывается новая Production-модель и что всё закрыто при остановке.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -64,13 +65,16 @@ def _publish(uri: str) -> str:
     model.fit(X, (X["recency_days"] > 0.5).astype(int))
     mlflow.set_experiment("unit")
     with mlflow.start_run():
-        mlflow.lightgbm.log_model(model, "model", registered_model_name=MODEL,
-                                  pip_requirements=["lightgbm"])
+        mlflow.lightgbm.log_model(
+            model, "model", registered_model_name=MODEL, pip_requirements=["lightgbm"]
+        )
     client = MlflowClient()
-    version = max(client.search_model_versions(f"name='{MODEL}'"),
-                  key=lambda v: int(v.version)).version
-    client.transition_model_version_stage(MODEL, version, "Production",
-                                          archive_existing_versions=True)
+    version = max(
+        client.search_model_versions(f"name='{MODEL}'"), key=lambda v: int(v.version)
+    ).version
+    client.transition_model_version_stage(
+        MODEL, version, "Production", archive_existing_versions=True
+    )
     return str(version)
 
 
@@ -86,8 +90,7 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
     app = create_app()
     async with app.router.lifespan_context(app):
         st = app.state
-        async with AsyncClient(transport=ASGITransport(app=app),
-                               base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             root = await client.get("/", headers={"X-Request-ID": "req-1"})
             assert root.json()["model_version"] == first
             assert root.headers["X-Request-ID"] == root.json()["request_id"] == "req-1"
@@ -95,7 +98,7 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
 
         loaded = await st.model_watcher.get()
         assert loaded.feature_columns == COLUMNS
-        assert not st.candidate_gen.loaded          # ранов SVD++ нет → популярное
+        assert not st.candidate_gen.loaded  # ранов SVD++ нет → популярное
         assert st.candidate_gen.popular(3)
         assert st.kafka_producer is _Producer.made[0] and st.kafka_producer.started
 
@@ -103,8 +106,10 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
         # становится holdout-моделью.
         second = await asyncio.to_thread(_publish, env)
         assert second != first
-        await _until(lambda: st.model_watcher.version == second
-                     and st.model_watcher._holdout_model is not None)
+        await _until(
+            lambda: st.model_watcher.version == second
+            and st.model_watcher._holdout_model is not None
+        )
         assert st.model_watcher._holdout_model.version == first
 
     assert _Producer.made[0].stopped
@@ -135,8 +140,8 @@ async def test_registry_failure_keeps_the_loaded_model(env):
             calls += 1
             raise ConnectionError("mlflow is down")
 
-        w._fetch_production_version = down          # type: ignore[method-assign]
-        await _until(lambda: calls >= 2)            # опрос пережил сбой и повторился
+        w._fetch_production_version = down  # type: ignore[method-assign]
+        await _until(lambda: calls >= 2)  # опрос пережил сбой и повторился
         assert w.version == version and w.loaded
     finally:
         await w.stop()

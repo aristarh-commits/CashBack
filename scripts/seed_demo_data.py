@@ -53,6 +53,7 @@ ANALYST) получают пароль ``DEMO_USERS_PASSWORD`` из окруже
     pip install psycopg2-binary redis
     python3 scripts/seed_demo_data.py --users 1000 --tx-per-user 80
 """
+
 from __future__ import annotations
 
 import argparse
@@ -75,12 +76,11 @@ from typing import Any, NamedTuple
 # ---------------------------------------------------------------------------
 # Настройки по умолчанию (для локального docker-compose стека)
 # ---------------------------------------------------------------------------
-DEFAULT_PG_DSN    = os.getenv("DEMO_PG_DSN",
-                              "postgresql://cashback:cashback@localhost:5432/cashback")
-DEFAULT_CH_URL    = os.getenv("DEMO_CH_URL",    "http://localhost:8123")
-DEFAULT_CH_USER   = os.getenv("DEMO_CH_USER",   "cashback")
-DEFAULT_CH_PASS   = os.getenv("DEMO_CH_PASS",   "cashback")
-DEFAULT_CH_DB     = os.getenv("DEMO_CH_DB",     "cashback")
+DEFAULT_PG_DSN = os.getenv("DEMO_PG_DSN", "postgresql://cashback:cashback@localhost:5432/cashback")
+DEFAULT_CH_URL = os.getenv("DEMO_CH_URL", "http://localhost:8123")
+DEFAULT_CH_USER = os.getenv("DEMO_CH_USER", "cashback")
+DEFAULT_CH_PASS = os.getenv("DEMO_CH_PASS", "cashback")
+DEFAULT_CH_DB = os.getenv("DEMO_CH_DB", "cashback")
 DEFAULT_REDIS_URL = os.getenv("DEMO_REDIS_URL", "redis://localhost:6379/0")
 
 
@@ -89,65 +89,161 @@ DEFAULT_REDIS_URL = os.getenv("DEMO_REDIS_URL", "redis://localhost:6379/0")
 # infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql)
 # ---------------------------------------------------------------------------
 TOP50_MCC: list[str] = [
-    "5411", "5812", "5814", "5541", "5499", "5912", "5311", "5651",
-    "5732", "5942", "5921", "5462", "4111", "4121", "4131", "4814",
-    "4829", "4900", "7832", "7011", "7299", "7211", "7230", "7538",
-    "7995", "8011", "8021", "8062", "8099", "8211", "8398", "8999",
-    "5993", "5995", "5970", "5945", "5947", "5946", "5641", "5611",
-    "5621", "5712", "5722", "5933", "5200", "5599", "5331", "5300",
-    "4511", "5691",
+    "5411",
+    "5812",
+    "5814",
+    "5541",
+    "5499",
+    "5912",
+    "5311",
+    "5651",
+    "5732",
+    "5942",
+    "5921",
+    "5462",
+    "4111",
+    "4121",
+    "4131",
+    "4814",
+    "4829",
+    "4900",
+    "7832",
+    "7011",
+    "7299",
+    "7211",
+    "7230",
+    "7538",
+    "7995",
+    "8011",
+    "8021",
+    "8062",
+    "8099",
+    "8211",
+    "8398",
+    "8999",
+    "5993",
+    "5995",
+    "5970",
+    "5945",
+    "5947",
+    "5946",
+    "5641",
+    "5611",
+    "5621",
+    "5712",
+    "5722",
+    "5933",
+    "5200",
+    "5599",
+    "5331",
+    "5300",
+    "4511",
+    "5691",
 ]
 
 # Веса как в TX simulator (Listing 1) — топ-4 явно прописаны, остальное равномерно.
 MCC_WEIGHT_OVERRIDES = {"5411": 0.25, "5812": 0.15, "5541": 0.10, "5912": 0.08}
-_REST_WEIGHT = (1.0 - sum(MCC_WEIGHT_OVERRIDES.values())) / \
-               (len(TOP50_MCC) - len(MCC_WEIGHT_OVERRIDES))
+_REST_WEIGHT = (1.0 - sum(MCC_WEIGHT_OVERRIDES.values())) / (
+    len(TOP50_MCC) - len(MCC_WEIGHT_OVERRIDES)
+)
 MCC_WEIGHTS = [MCC_WEIGHT_OVERRIDES.get(m, _REST_WEIGHT) for m in TOP50_MCC]
 
 # Лог-нормальные параметры (μ, σ) для суммы по основным MCC.
 MCC_AMOUNT_PARAMS = {
-    "5411": (6.68, 0.60),   # exp(6.68)≈800₽   средний чек продукты
-    "5812": (7.31, 0.70),   # рестораны
-    "5814": (6.21, 0.60),   # фастфуд
-    "5541": (7.82, 0.40),   # АЗС — крупный чек
-    "5912": (5.99, 0.60),   # аптеки
-    "5732": (8.99, 1.00),   # электроника — большой разброс
-    "4111": (4.09, 0.60),   # транспорт — мелкий чек
-    "4121": (5.99, 0.70),   # такси
-    "7011": (8.52, 0.90),   # отели — крупный чек
-    "5942": (6.68, 0.70),   # книги
+    "5411": (6.68, 0.60),  # exp(6.68)≈800₽   средний чек продукты
+    "5812": (7.31, 0.70),  # рестораны
+    "5814": (6.21, 0.60),  # фастфуд
+    "5541": (7.82, 0.40),  # АЗС — крупный чек
+    "5912": (5.99, 0.60),  # аптеки
+    "5732": (8.99, 1.00),  # электроника — большой разброс
+    "4111": (4.09, 0.60),  # транспорт — мелкий чек
+    "4121": (5.99, 0.70),  # такси
+    "7011": (8.52, 0.90),  # отели — крупный чек
+    "5942": (6.68, 0.70),  # книги
 }
-_DEFAULT_AMOUNT_PARAMS = (6.91, 0.70)   # ≈1000₽
+_DEFAULT_AMOUNT_PARAMS = (6.91, 0.70)  # ≈1000₽
 
 
 # Демо-кампании покрывают 7 популярных MCC.
 DEMO_CAMPAIGNS: list[dict[str, Any]] = [
-    {"mcc": "5411", "name": "Кэшбэк на продукты",       "rate": 5.0, "budget": 1_500_000,
-     "min_tx": 300,
-     "tiers": [{"min_amount": 0, "max_amount": 5000, "rate": 5.0},
-               {"min_amount": 5000, "max_amount": 20000, "rate": 7.0},
-               {"min_amount": 20000, "max_amount": None, "rate": 10.0}]},
-    {"mcc": "5812", "name": "Рестораны выходного дня",  "rate": 7.0, "budget":   800_000,
-     "min_tx": 500, "tiers": None},
-    {"mcc": "5541", "name": "АЗС на лето",              "rate": 3.0, "budget": 1_200_000,
-     "min_tx": 1000, "tiers": None},
-    {"mcc": "5912", "name": "Аптеки и здоровье",        "rate": 6.0, "budget":   500_000,
-     "min_tx": 200, "tiers": None},
-    {"mcc": "5732", "name": "Электроника — Black Friday","rate": 4.0,"budget": 2_000_000,
-     "min_tx": 3000,
-     "tiers": [{"min_amount": 0, "max_amount": 10000, "rate": 4.0},
-               {"min_amount": 10000, "max_amount": 50000, "rate": 6.0},
-               {"min_amount": 50000, "max_amount": None, "rate": 8.0}]},
-    {"mcc": "4111", "name": "Транспорт каждый день",    "rate": 2.5, "budget":   300_000,
-     "min_tx": 30, "tiers": None},
-    {"mcc": "7011", "name": "Отели — отпуск",           "rate": 8.0, "budget":   900_000,
-     "min_tx": 2000, "tiers": None},
+    {
+        "mcc": "5411",
+        "name": "Кэшбэк на продукты",
+        "rate": 5.0,
+        "budget": 1_500_000,
+        "min_tx": 300,
+        "tiers": [
+            {"min_amount": 0, "max_amount": 5000, "rate": 5.0},
+            {"min_amount": 5000, "max_amount": 20000, "rate": 7.0},
+            {"min_amount": 20000, "max_amount": None, "rate": 10.0},
+        ],
+    },
+    {
+        "mcc": "5812",
+        "name": "Рестораны выходного дня",
+        "rate": 7.0,
+        "budget": 800_000,
+        "min_tx": 500,
+        "tiers": None,
+    },
+    {
+        "mcc": "5541",
+        "name": "АЗС на лето",
+        "rate": 3.0,
+        "budget": 1_200_000,
+        "min_tx": 1000,
+        "tiers": None,
+    },
+    {
+        "mcc": "5912",
+        "name": "Аптеки и здоровье",
+        "rate": 6.0,
+        "budget": 500_000,
+        "min_tx": 200,
+        "tiers": None,
+    },
+    {
+        "mcc": "5732",
+        "name": "Электроника — Black Friday",
+        "rate": 4.0,
+        "budget": 2_000_000,
+        "min_tx": 3000,
+        "tiers": [
+            {"min_amount": 0, "max_amount": 10000, "rate": 4.0},
+            {"min_amount": 10000, "max_amount": 50000, "rate": 6.0},
+            {"min_amount": 50000, "max_amount": None, "rate": 8.0},
+        ],
+    },
+    {
+        "mcc": "4111",
+        "name": "Транспорт каждый день",
+        "rate": 2.5,
+        "budget": 300_000,
+        "min_tx": 30,
+        "tiers": None,
+    },
+    {
+        "mcc": "7011",
+        "name": "Отели — отпуск",
+        "rate": 8.0,
+        "budget": 900_000,
+        "min_tx": 2000,
+        "tiers": None,
+    },
 ]
 
 # Сегменты с базовым accept_rate (5%–15% как в seed_recommendations.py).
 ACCEPT_RATE_BY_SEGMENT = {
-    1: 0.05, 2: 0.06, 3: 0.07, 4: 0.08, 5: 0.10,
-    6: 0.10, 7: 0.11, 8: 0.13, 9: 0.14, 10: 0.15,
+    1: 0.05,
+    2: 0.06,
+    3: 0.07,
+    4: 0.08,
+    5: 0.10,
+    6: 0.10,
+    7: 0.11,
+    8: 0.13,
+    9: 0.14,
+    10: 0.15,
 }
 
 CHANNELS = ["ONLINE", "POS", "ATM", "MOBILE"]
@@ -168,8 +264,9 @@ def err(msg: str) -> None:
 # ---------------------------------------------------------------------------
 # ClickHouse HTTP helper
 # ---------------------------------------------------------------------------
-def ch_exec(url: str, user: str, password: str, db: str, sql: str,
-            data: bytes | None = None) -> str:
+def ch_exec(
+    url: str, user: str, password: str, db: str, sql: str, data: bytes | None = None
+) -> str:
     """Run a query against the ClickHouse HTTP endpoint."""
     full_url = f"{url}/?database={db}"
     req = urllib.request.Request(
@@ -177,9 +274,9 @@ def ch_exec(url: str, user: str, password: str, db: str, sql: str,
         data=(data if data is not None else sql.encode("utf-8")),
         method="POST",
         headers={
-            "X-ClickHouse-User":     user,
-            "X-ClickHouse-Key":      password,
-            "Content-Type":          "text/plain",
+            "X-ClickHouse-User": user,
+            "X-ClickHouse-Key": password,
+            "Content-Type": "text/plain",
         },
     )
     if data is not None:
@@ -202,17 +299,19 @@ class DemoCampaigns(NamedTuple):
     # (campaign_id, mcc, cashback_rate) ACTIVE демо-кампаний — только к ним
     # сидер привязывает рекомендации и начисления.
     active: list[tuple[str, str, float]]
-    created: int                # создано этим запуском
-    by_status: dict[str, int]   # все демо-кампании (по имени) по статусам
-    active_in_db: int           # все ACTIVE-кампании в БД, включая не демо
+    created: int  # создано этим запуском
+    by_status: dict[str, int]  # все демо-кампании (по имени) по статусам
+    active_in_db: int  # все ACTIVE-кампании в БД, включая не демо
 
     def summary(self) -> str:
         statuses = [f"ACTIVE {self.by_status.get('ACTIVE', 0)}"] + [
             f"{status} {n}" for status, n in self.by_status.items() if status != "ACTIVE"
         ]
-        return (f"{sum(self.by_status.values())} демо-кампаний "
-                f"(создано {self.created}; {', '.join(statuses)}), "
-                f"ACTIVE-кампаний в БД всего {self.active_in_db}")
+        return (
+            f"{sum(self.by_status.values())} демо-кампаний "
+            f"(создано {self.created}; {', '.join(statuses)}), "
+            f"ACTIVE-кампаний в БД всего {self.active_in_db}"
+        )
 
 
 def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
@@ -224,8 +323,9 @@ def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
     не создаёт её второй раз, а в рекомендации идут только ACTIVE.
     Чужие кампании (созданные в админке) сидер не трогает.
     """
-    cur.execute("SELECT DISTINCT name FROM cashback_campaigns WHERE name = ANY(%s)",
-                (DEMO_CAMPAIGN_NAMES,))
+    cur.execute(
+        "SELECT DISTINCT name FROM cashback_campaigns WHERE name = ANY(%s)", (DEMO_CAMPAIGN_NAMES,)
+    )
     present = {name for (name,) in cur.fetchall()}
     missing = [camp for camp in DEMO_CAMPAIGNS if camp["name"] not in present]
     if missing:
@@ -248,10 +348,14 @@ def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
             )
             """,
             (
-                campaign_id, camp["name"],
+                campaign_id,
+                camp["name"],
                 rng.sample(range(1, 11), 6),
-                camp["rate"], camp["min_tx"], camp["budget"],
-                now - timedelta(days=30), now + timedelta(days=60),
+                camp["rate"],
+                camp["min_tx"],
+                camp["budget"],
+                now - timedelta(days=30),
+                now + timedelta(days=60),
                 ["ONLINE", "POS", "MOBILE"],
                 json.dumps(camp["tiers"]) if camp["tiers"] else None,
             ),
@@ -264,24 +368,31 @@ def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
 
     # Перечитываем из БД: ставку и MCC существующей кампании могли поменять
     # в админке. Порядок стабильный — тот же seed даёт те же рекомендации.
-    cur.execute("""
+    cur.execute(
+        """
         SELECT c.campaign_id::text, cc.mcc_code, c.cashback_rate
           FROM cashback_campaigns c
           JOIN campaign_categories cc USING (campaign_id)
          WHERE c.name = ANY(%s) AND c.status = 'ACTIVE'
          ORDER BY array_position(%s::text[], c.name::text), c.campaign_id, cc.mcc_code
-    """, (DEMO_CAMPAIGN_NAMES, DEMO_CAMPAIGN_NAMES))
+    """,
+        (DEMO_CAMPAIGN_NAMES, DEMO_CAMPAIGN_NAMES),
+    )
     active = [(cid, mcc.strip(), float(rate)) for cid, mcc, rate in cur.fetchall()]
     # Порядок enum campaign_status: DRAFT, ACTIVE, PAUSED, COMPLETED.
-    cur.execute("SELECT c.status::text, count(*) FROM cashback_campaigns c "
-                "WHERE c.name = ANY(%s) GROUP BY c.status ORDER BY c.status",
-                (DEMO_CAMPAIGN_NAMES,))
+    cur.execute(
+        "SELECT c.status::text, count(*) FROM cashback_campaigns c "
+        "WHERE c.name = ANY(%s) GROUP BY c.status ORDER BY c.status",
+        (DEMO_CAMPAIGN_NAMES,),
+    )
     by_status = {status: int(n) for status, n in cur.fetchall()}
     cur.execute("SELECT count(*) FROM cashback_campaigns WHERE status = 'ACTIVE'")
     active_in_db = int(cur.fetchone()[0])
     if not active:
-        err("  нет ни одной ACTIVE демо-кампании: рекомендации новым "
-            "пользователям привязать не к чему (шаг 6/7)")
+        err(
+            "  нет ни одной ACTIVE демо-кампании: рекомендации новым "
+            "пользователям привязать не к чему (шаг 6/7)"
+        )
     return DemoCampaigns(active, len(missing), by_status, active_in_db)
 
 
@@ -292,7 +403,9 @@ CONSENT_TYPE = "personalised_cashback"
 
 
 def ensure_users(
-    cur, count: int, rng: random.Random,
+    cur,
+    count: int,
+    rng: random.Random,
 ) -> tuple[list[tuple[str, int]], int, int]:
     """Демо-пользователи demo_00000000…demo_{count-1} и их согласия.
 
@@ -317,7 +430,9 @@ def ensure_users(
         cur,
         "INSERT INTO users (user_id, external_id, segment_id) VALUES %s "
         "ON CONFLICT (external_id) DO NOTHING RETURNING user_id::text",
-        rows_users, page_size=1000, fetch=True,
+        rows_users,
+        page_size=1000,
+        fetch=True,
     )
     log(f"  + добавлено {len(inserted)} из {count} демо-пользователей")
 
@@ -332,20 +447,29 @@ def ensure_users(
     )
     need_consent = [uid for (uid,) in cur.fetchall()]
     rows_consents = [
-        (str(uuid.uuid4()), user_id, CONSENT_TYPE, "GRANTED", "v1.0",
-         datetime.now(UTC) - timedelta(days=rng.randint(30, 365)))
+        (
+            str(uuid.uuid4()),
+            user_id,
+            CONSENT_TYPE,
+            "GRANTED",
+            "v1.0",
+            datetime.now(UTC) - timedelta(days=rng.randint(30, 365)),
+        )
         for user_id in need_consent
     ]
     execute_values(
         cur,
         "INSERT INTO user_consents (consent_id, user_id, consent_type, status, "
         "document_version, created_at) VALUES %s",
-        rows_consents, page_size=1000,
+        rows_consents,
+        page_size=1000,
     )
 
-    cur.execute("SELECT user_id::text, COALESCE(segment_id, 5) FROM users "
-                "WHERE external_id = ANY(%s) ORDER BY external_id",
-                (external_ids,))
+    cur.execute(
+        "SELECT user_id::text, COALESCE(segment_id, 5) FROM users "
+        "WHERE external_id = ANY(%s) ORDER BY external_id",
+        (external_ids,),
+    )
     users = [(uid, int(seg)) for uid, seg in cur.fetchall()]
     return users, len(inserted), len(need_consent)
 
@@ -359,6 +483,7 @@ def _sample_mcc(rng: random.Random) -> str:
 
 def _sample_amount(mcc: str, rng: random.Random) -> Decimal:
     import math
+
     mu, sigma = MCC_AMOUNT_PARAMS.get(mcc, _DEFAULT_AMOUNT_PARAMS)
     # log-normal sampling без numpy
     z = rng.gauss(0, 1)
@@ -368,8 +493,13 @@ def _sample_amount(mcc: str, rng: random.Random) -> Decimal:
 
 
 def seed_transactions(
-    ch_url: str, ch_user: str, ch_pass: str, ch_db: str,
-    users: list[tuple[str, int]], tx_per_user: int, rng: random.Random,
+    ch_url: str,
+    ch_user: str,
+    ch_pass: str,
+    ch_db: str,
+    users: list[tuple[str, int]],
+    tx_per_user: int,
+    rng: random.Random,
 ) -> tuple[int, int]:
     """Заливает синтетические транзакции в ClickHouse через bulk VALUES INSERT.
 
@@ -378,7 +508,10 @@ def seed_transactions(
     нумерацию transaction_id. Возвращает (залито строк, пропущено юзеров).
     """
     existing = ch_exec(
-        ch_url, ch_user, ch_pass, ch_db,
+        ch_url,
+        ch_user,
+        ch_pass,
+        ch_db,
         "SELECT toString(user_id), count() FROM transactions_raw "
         "WHERE startsWith(transaction_id, 'tx-demo-') "
         "GROUP BY user_id FORMAT TSV",
@@ -412,8 +545,7 @@ def seed_transactions(
             "INSERT INTO transactions_raw "
             "(transaction_id, user_id, transaction_date, amount, currency, "
             "mcc_code, merchant_id, merchant_name, channel, city, country, "
-            "inserted_at) VALUES "
-            + ",".join(rows)
+            "inserted_at) VALUES " + ",".join(rows)
         )
         ch_exec(ch_url, ch_user, ch_pass, ch_db, sql)
         written += len(rows)
@@ -444,12 +576,8 @@ def seed_transactions(
 # ---------------------------------------------------------------------------
 def _build_rfm_query() -> str:
     """Та же RFM_QUERY что в services/etl/app/feature_eng.py."""
-    freq_cols = ",\n    ".join(
-        f"countIf(mcc_code = '{m}') AS freq_{m}" for m in TOP50_MCC
-    )
-    amt_cols = ",\n    ".join(
-        f"sumIf(amount, mcc_code = '{m}') AS amt_{m}" for m in TOP50_MCC
-    )
+    freq_cols = ",\n    ".join(f"countIf(mcc_code = '{m}') AS freq_{m}" for m in TOP50_MCC)
+    amt_cols = ",\n    ".join(f"sumIf(amount, mcc_code = '{m}') AS amt_{m}" for m in TOP50_MCC)
     return f"""
 SELECT
     user_id,
@@ -482,8 +610,7 @@ def compute_rfm(ch_url: str, ch_user: str, ch_pass: str, ch_db: str) -> int:
     sql = f"INSERT INTO user_rfm_features {rfm_query}"
     ch_exec(ch_url, ch_user, ch_pass, ch_db, sql)
 
-    res = ch_exec(ch_url, ch_user, ch_pass, ch_db,
-                  "SELECT count() FROM user_rfm_features")
+    res = ch_exec(ch_url, ch_user, ch_pass, ch_db, "SELECT count() FROM user_rfm_features")
     return int(res.strip())
 
 
@@ -505,8 +632,7 @@ def _quintiles(values: dict[str, Any]) -> dict[str, int]:
         first.setdefault(value, i)
         last[value] = i
     n = len(ordered)
-    return {key: (first[v] + last[v] + 1) * RFM_LEVELS // (2 * n) + 1
-            for key, v in values.items()}
+    return {key: (first[v] + last[v] + 1) * RFM_LEVELS // (2 * n) + 1 for key, v in values.items()}
 
 
 def rfm_scores(rows: list[tuple[str, int, int, Decimal]]) -> dict[str, int]:
@@ -520,12 +646,15 @@ def rfm_scores(rows: list[tuple[str, int, int, Decimal]]) -> dict[str, int]:
     recency = _quintiles({uid: -days for uid, days, _f, _m in rows})
     frequency = _quintiles({uid: freq for uid, _r, freq, _m in rows})
     monetary = _quintiles({uid: money for uid, _r, _f, money in rows})
-    return _quintiles({uid: recency[uid] + frequency[uid] + monetary[uid]
-                       for uid, *_ in rows})
+    return _quintiles({uid: recency[uid] + frequency[uid] + monetary[uid] for uid, *_ in rows})
 
 
 def update_rfm_scores(
-    cur, ch_url: str, ch_user: str, ch_pass: str, ch_db: str,
+    cur,
+    ch_url: str,
+    ch_user: str,
+    ch_pass: str,
+    ch_db: str,
     users: list[tuple[str, int]],
 ) -> tuple[dict[int, int], int]:
     """``users.rfm_score`` демо-пользователей по свежим user_rfm_features.
@@ -538,7 +667,10 @@ def update_rfm_scores(
     from psycopg2.extras import execute_values
 
     payload = ch_exec(
-        ch_url, ch_user, ch_pass, ch_db,
+        ch_url,
+        ch_user,
+        ch_pass,
+        ch_db,
         "SELECT toString(user_id), recency_days, frequency_total, monetary_total "
         "FROM user_rfm_features FINAL FORMAT TSV",
     )
@@ -553,7 +685,9 @@ def update_rfm_scores(
         cur,
         "UPDATE users u SET rfm_score = v.score "
         "FROM (VALUES %s) AS v(user_id, score) WHERE u.user_id = v.user_id",
-        demo, template="(%s::uuid, %s::smallint)", page_size=1000,
+        demo,
+        template="(%s::uuid, %s::smallint)",
+        page_size=1000,
     )
     by_score = {level: 0 for level in range(1, RFM_LEVELS + 1)}
     for _uid, score in demo:
@@ -566,7 +700,11 @@ def update_rfm_scores(
 # 5. Прогрев Redis features:{user_id}
 # ---------------------------------------------------------------------------
 def warm_redis_features(
-    ch_url: str, ch_user: str, ch_pass: str, ch_db: str, rdb,
+    ch_url: str,
+    ch_user: str,
+    ch_pass: str,
+    ch_db: str,
+    rdb,
     ttl: int = 3600,
 ) -> int:
     """SELECT * FROM user_rfm_features -> Redis SETEX в pipeline."""
@@ -612,9 +750,11 @@ _ELIGIBLE_PAIRS_SQL = """
 
 
 def seed_recommendations(
-    cur, users: list[tuple[str, int]],
+    cur,
+    users: list[tuple[str, int]],
     campaigns: list[tuple[str, str, float]],
-    recs_per_user: int, rng: random.Random,
+    recs_per_user: int,
+    rng: random.Random,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Возвращает (вставленные рекомендации, пропущено пользователей,
     пользователей без положенной кампании).
@@ -630,8 +770,10 @@ def seed_recommendations(
     рекомендаций не получает. Рекомендация сгенерирована не раньше старта
     кампании, ответ на неё — не позже текущего момента.
     """
-    cur.execute("SELECT DISTINCT user_id::text FROM recommendations "
-                "WHERE user_id = ANY(%s::uuid[])", ([uid for uid, _ in users],))
+    cur.execute(
+        "SELECT DISTINCT user_id::text FROM recommendations " "WHERE user_id = ANY(%s::uuid[])",
+        ([uid for uid, _ in users],),
+    )
     have_recs = {uid for (uid,) in cur.fetchall()}
     todo = [(uid, seg) for uid, seg in users if uid not in have_recs]
     if have_recs:
@@ -639,17 +781,23 @@ def seed_recommendations(
     if todo and not campaigns:
         raise RuntimeError(
             f"нет ACTIVE демо-кампаний — рекомендации для {len(todo)} пользователей "
-            "не к чему привязать (демо-кампании на паузе или завершены, см. шаг 1/7)")
+            "не к чему привязать (демо-кампании на паузе или завершены, см. шаг 1/7)"
+        )
 
     now = datetime.now(UTC)
     # Порядок пар — как в campaigns: тот же seed даёт те же рекомендации.
     order = {(cid, mcc): i for i, (cid, mcc, _rate) in enumerate(campaigns)}
     eligible: dict[str, list[tuple[str, str, datetime, Decimal | None]]] = {}
     if todo:
-        cur.execute(_ELIGIBLE_PAIRS_SQL, (
-            [uid for uid, _ in todo], sorted({mcc for _cid, mcc, _rate in campaigns}),
-            now, sorted({cid for cid, _mcc, _rate in campaigns}),
-        ))
+        cur.execute(
+            _ELIGIBLE_PAIRS_SQL,
+            (
+                [uid for uid, _ in todo],
+                sorted({mcc for _cid, mcc, _rate in campaigns}),
+                now,
+                sorted({cid for cid, _mcc, _rate in campaigns}),
+            ),
+        )
         for uid, cid, mcc, start_date, min_amount in cur.fetchall():
             if (cid, mcc) in order:
                 eligible.setdefault(uid, []).append((cid, mcc, start_date, min_amount))
@@ -657,8 +805,10 @@ def seed_recommendations(
         pairs.sort(key=lambda pair: order[(pair[0], pair[1])])
     not_eligible = sum(1 for uid, _seg in todo if uid not in eligible)
     if not_eligible:
-        log(f"  - {not_eligible} пользователям не положена ни одна демо-кампания "
-            "(сегмент, согласие, RFM), рекомендаций у них не будет")
+        log(
+            f"  - {not_eligible} пользователям не положена ни одна демо-кампания "
+            "(сегмент, согласие, RFM), рекомендаций у них не будет"
+        )
 
     log(f"  + ~{(len(todo) - not_eligible) * recs_per_user} recommendations")
     rows: list[tuple] = []
@@ -673,7 +823,8 @@ def seed_recommendations(
             # за последние 30 дней, но не раньше старта кампании
             earliest = max(start_date, now - timedelta(days=30))
             generated_at = earliest + timedelta(
-                seconds=rng.uniform(0, (now - earliest).total_seconds()))
+                seconds=rng.uniform(0, (now - earliest).total_seconds())
+            )
             expires_at = generated_at + timedelta(days=7)
             accept_rate = ACCEPT_RATE_BY_SEGMENT.get(seg, 0.08)
             r = rng.random()
@@ -694,22 +845,39 @@ def seed_recommendations(
             # после генерации (но не в будущем); каналы — взвешенный микс
             # пайплайна уведомлений.
             if status in ("ACCEPTED", "DECLINED", "SNOOZE"):
-                responded_at = min(now, generated_at + timedelta(
-                    minutes=rng.randint(1, 48 * 60)))
+                responded_at = min(now, generated_at + timedelta(minutes=rng.randint(1, 48 * 60)))
             else:
                 responded_at = None
             channel = rng.choices(
                 ["PUSH", "SMS", "EMAIL", "IN_APP"],
                 weights=[0.40, 0.20, 0.15, 0.25],
             )[0]
-            rows.append((rec_id, user_id, cid, mcc, score, generated_at,
-                         status, expires_at, responded_at, channel))
-            out.append({
-                "rec_id": rec_id, "user_id": user_id,
-                "campaign_id": cid, "mcc": mcc, "min_amount": min_amount,
-                "status": status, "responded_at": responded_at,
-                "expires_at": expires_at,
-            })
+            rows.append(
+                (
+                    rec_id,
+                    user_id,
+                    cid,
+                    mcc,
+                    score,
+                    generated_at,
+                    status,
+                    expires_at,
+                    responded_at,
+                    channel,
+                )
+            )
+            out.append(
+                {
+                    "rec_id": rec_id,
+                    "user_id": user_id,
+                    "campaign_id": cid,
+                    "mcc": mcc,
+                    "min_amount": min_amount,
+                    "status": status,
+                    "responded_at": responded_at,
+                    "expires_at": expires_at,
+                }
+            )
 
     # Bulk insert through executemany with page-batching.
     BATCH = 2000
@@ -723,7 +891,7 @@ def seed_recommendations(
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             """,
-            rows[i:i + BATCH],
+            rows[i : i + BATCH],
         )
     return out, len(have_recs), not_eligible
 
@@ -756,7 +924,9 @@ _INSERT_ACCRUAL_SQL = """
 
 
 def seed_accruals(
-    cur, recs: list[dict[str, Any]], rng: random.Random,
+    cur,
+    recs: list[dict[str, Any]],
+    rng: random.Random,
 ) -> tuple[int, Decimal, int]:
     """Для ACCEPTED-рекомендаций ~60% «закрылись покупкой» → начисление.
 
@@ -779,13 +949,12 @@ def seed_accruals(
         if rec["status"] != "ACCEPTED":
             continue
         if rng.random() > 0.6:
-            continue   # 40% accepted-offer'ов не дошли до покупки
+            continue  # 40% accepted-offer'ов не дошли до покупки
         start = rec["responded_at"] + timedelta(minutes=1)
         end = min(rec["expires_at"], now)
         if end <= start:
-            continue   # оффер принят только что — покупки ещё не было
-        purchased_at = start + timedelta(
-            seconds=rng.uniform(0, (end - start).total_seconds()))
+            continue  # оффер принят только что — покупки ещё не было
+        purchased_at = start + timedelta(seconds=rng.uniform(0, (end - start).total_seconds()))
         low = max(Decimal("500"), Decimal(rec["min_amount"] or 0))
         amount = Decimal(str(round(rng.uniform(float(low), float(max(low * 4, 12000))), 2)))
         status = "PAID" if rng.random() < 0.7 else "PENDING"
@@ -804,27 +973,45 @@ def seed_accruals(
 
     accrued, total, refused = 0, Decimal("0"), 0
     for purchased_at, rec, amount, status in purchases:
-        cur.execute(_ACCRUAL_CHECK_SQL, {
-            "user_id": rec["user_id"], "campaign_id": rec["campaign_id"],
-            "mcc": rec["mcc"], "amount": amount, "at": purchased_at,
-        })
+        cur.execute(
+            _ACCRUAL_CHECK_SQL,
+            {
+                "user_id": rec["user_id"],
+                "campaign_id": rec["campaign_id"],
+                "mcc": rec["mcc"],
+                "amount": amount,
+                "at": purchased_at,
+            },
+        )
         row = cur.fetchone()
         if row is None:
-            refused += 1    # бюджет или дневной лимит уже выбраны
+            refused += 1  # бюджет или дневной лимит уже выбраны
             continue
         remaining, daily_limit, spent_today, cashback = row
-        if (cashback <= 0
-                or (daily_limit is not None and spent_today + cashback > daily_limit)
-                or cashback > remaining):
+        if (
+            cashback <= 0
+            or (daily_limit is not None and spent_today + cashback > daily_limit)
+            or cashback > remaining
+        ):
             refused += 1
             continue
-        cur.execute(_INSERT_ACCRUAL_SQL, (
-            str(uuid.uuid4()), rec["user_id"], rec["campaign_id"], rec["rec_id"],
-            f"tx-acc-{uuid.uuid4().hex[:12]}", rec["mcc"], amount, cashback,
-            status, purchased_at,
-        ))
+        cur.execute(
+            _INSERT_ACCRUAL_SQL,
+            (
+                str(uuid.uuid4()),
+                rec["user_id"],
+                rec["campaign_id"],
+                rec["rec_id"],
+                f"tx-acc-{uuid.uuid4().hex[:12]}",
+                rec["mcc"],
+                amount,
+                cashback,
+                status,
+                purchased_at,
+            ),
+        )
         if cur.fetchone() is None:
-            continue        # оффер уже оплачен — бюджет не трогаем
+            continue  # оффер уже оплачен — бюджет не трогаем
         cur.execute(
             "UPDATE cashback_campaigns SET budget_spent = budget_spent + %s "
             "WHERE campaign_id = %s",
@@ -843,16 +1030,25 @@ def seed_accruals(
 # `make env`); не задан — случайный, печатается в сводке шага.
 DEMO_ADMIN_USERS = [
     ("m.sokolova@bank.ru", "Мария Соколова", "MARKETER"),
-    ("d.ivanov@bank.ru",   "Дмитрий Иванов", "ANALYST"),
+    ("d.ivanov@bank.ru", "Дмитрий Иванов", "ANALYST"),
 ]
 DEMO_PASSWORD_ENV = "DEMO_USERS_PASSWORD"
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 MIN_DEMO_PASSWORD_LENGTH = 12
-MAX_DEMO_PASSWORD_BYTES = 72          # предел bcrypt
-KNOWN_DEFAULT_PASSWORDS = frozenset({
-    "admin", "marketer", "analyst", "dev-secret-change-me", "please-change-me",
-    "change-me", "changeme", "secret", "test-secret",
-})
+MAX_DEMO_PASSWORD_BYTES = 72  # предел bcrypt
+KNOWN_DEFAULT_PASSWORDS = frozenset(
+    {
+        "admin",
+        "marketer",
+        "analyst",
+        "dev-secret-change-me",
+        "please-change-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "test-secret",
+    }
+)
 # bcrypt-хэши паролей marketer / analyst, которые сидер ставил до stage B
 # (пароль = роль, был напечатан в README): у логина с таким хэшем пароль
 # публичный, сидер заменяет его, а не пропускает как «уже существующий».
@@ -866,7 +1062,8 @@ def read_env_file(path: Path) -> dict[str, str]:
     """``KEY=VALUE`` из .env — тем же разбором, что у демо-IdP
     (scripts/mint_customer_token.py, как читает docker compose)."""
     spec = importlib.util.spec_from_file_location(
-        "_cashback_demo_idp", Path(__file__).resolve().parent / "mint_customer_token.py")
+        "_cashback_demo_idp", Path(__file__).resolve().parent / "mint_customer_token.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.read_env_file(path)
@@ -875,31 +1072,36 @@ def read_env_file(path: Path) -> dict[str, str]:
 def demo_users_password(env_file: Path) -> tuple[str, bool]:
     """``(пароль, сгенерирован_ли)``: окружение важнее .env, как у compose."""
     password = os.environ.get(DEMO_PASSWORD_ENV) or (
-        read_env_file(env_file).get(DEMO_PASSWORD_ENV, "") if env_file.is_file() else "")
+        read_env_file(env_file).get(DEMO_PASSWORD_ENV, "") if env_file.is_file() else ""
+    )
     if not password:
         return secrets.token_urlsafe(18), True
-    if (len(password) < MIN_DEMO_PASSWORD_LENGTH
-            or len(password.encode("utf-8")) > MAX_DEMO_PASSWORD_BYTES
-            or password.strip().lower() in KNOWN_DEFAULT_PASSWORDS):
+    if (
+        len(password) < MIN_DEMO_PASSWORD_LENGTH
+        or len(password.encode("utf-8")) > MAX_DEMO_PASSWORD_BYTES
+        or password.strip().lower() in KNOWN_DEFAULT_PASSWORDS
+    ):
         raise ValueError(
             f"{DEMO_PASSWORD_ENV} must be {MIN_DEMO_PASSWORD_LENGTH}+ characters "
             f"(at most {MAX_DEMO_PASSWORD_BYTES} bytes) and not a known default; "
-            f"unset it to generate a random password")
+            f"unset it to generate a random password"
+        )
     return password, False
 
 
 class DemoLogins(NamedTuple):
-    added: int       # создано этим запуском
-    replaced: int    # заменён публичный пароль старого сидера
+    added: int  # создано этим запуском
+    replaced: int  # заменён публичный пароль старого сидера
 
     def summary(self, password: str, generated: bool) -> str:
-        head = (f"+{self.added} демо-логинов админ-панели, публичный пароль "
-                f"заменён у {self.replaced}")
+        head = (
+            f"+{self.added} демо-логинов админ-панели, публичный пароль "
+            f"заменён у {self.replaced}"
+        )
         if not self.added and not self.replaced:
             return f"{head}; пароли существующих логинов не менялись"
         if generated:
-            return (f"{head}; пароль (случайный, {DEMO_PASSWORD_ENV} не задан): "
-                    f"{password}")
+            return f"{head}; пароль (случайный, {DEMO_PASSWORD_ENV} не задан): " f"{password}"
         return f"{head}; пароль — {DEMO_PASSWORD_ENV}"
 
 
@@ -931,7 +1133,6 @@ def seed_admin_users(cur, password: str) -> DemoLogins:
     return DemoLogins(added, replaced)
 
 
-
 # ---------------------------------------------------------------------------
 # 7b. Демо A/B-эксперименты (фаза 16 — страница «Эксперименты»)
 # ---------------------------------------------------------------------------
@@ -950,10 +1151,9 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
             "target_metric, start_date, end_date) "
             "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (name) DO NOTHING "
             "RETURNING experiment_id",
-            (exp_id, name, status, metric,
-             now - timedelta(days=started_days_ago), None),
+            (exp_id, name, status, metric, now - timedelta(days=started_days_ago), None),
         )
-        if cur.fetchone() is None:      # эксперимент уже существует
+        if cur.fetchone() is None:  # эксперимент уже существует
             return None, []
         var_ids = []
         for i, (vname, weight, strategy, conv_rate) in enumerate(variants):
@@ -969,9 +1169,11 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         return exp_id, var_ids
 
     exp_id, var_ids = insert_experiment(
-        "LightGBM vs SVD-baseline (ranking)", "acceptance_rate", "ACTIVE", 21,
-        [("control", 0.5, "SVDRanker", 0.082),
-         ("treatment", 0.5, "LightGBMRanker", 0.104)],
+        "LightGBM vs SVD-baseline (ranking)",
+        "acceptance_rate",
+        "ACTIVE",
+        21,
+        [("control", 0.5, "SVDRanker", 0.082), ("treatment", 0.5, "LightGBMRanker", 0.104)],
     )
     n_created = 0 if exp_id is None else 1
     n_assignments = n_events = 0
@@ -980,16 +1182,21 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         assignments, events = [], []
         for i, (user_id, _seg) in enumerate(sample):
             vid, conv = var_ids[i % 2]
-            assigned = now - timedelta(days=rng.randint(0, 20),
-                                       hours=rng.randint(0, 23))
+            assigned = now - timedelta(days=rng.randint(0, 20), hours=rng.randint(0, 23))
             # ab_events ссылаются на assignment_id (схема 001) —
             # генерируем id назначения сами.
             aid = str(uuid.uuid4())
             assignments.append((aid, user_id, exp_id, vid, assigned))
             events.append((str(uuid.uuid4()), aid, "IMPRESSION", assigned))
             if rng.random() < conv:
-                events.append((str(uuid.uuid4()), aid, "CONVERSION",
-                               assigned + timedelta(hours=rng.randint(1, 72))))
+                events.append(
+                    (
+                        str(uuid.uuid4()),
+                        aid,
+                        "CONVERSION",
+                        assigned + timedelta(hours=rng.randint(1, 72)),
+                    )
+                )
         cur.executemany(
             "INSERT INTO ab_assignments (assignment_id, user_id, "
             "experiment_id, variant_id, assigned_at) "
@@ -1005,9 +1212,14 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         n_events = len(events)
 
     draft_id, _ = insert_experiment(
-        "OST: вечерняя vs утренняя отправка push", "open_rate", "DRAFT", 2,
-        [("morning", 0.5, "MorningSendStrategy", 0.0),
-         ("evening", 0.5, "EveningSendStrategy", 0.0)],
+        "OST: вечерняя vs утренняя отправка push",
+        "open_rate",
+        "DRAFT",
+        2,
+        [
+            ("morning", 0.5, "MorningSendStrategy", 0.0),
+            ("evening", 0.5, "EveningSendStrategy", 0.0),
+        ],
     )
     if draft_id is not None:
         n_created += 1
@@ -1042,12 +1254,10 @@ class Steps:
         log(f"  - пропущен: {reason}")
         self._record(key, title, STEP_SKIPPED, reason)
 
-    def run(self, key: str, title: str, fn, *, needs: tuple[str, ...] = (),
-            on_error=None) -> Any:
+    def run(self, key: str, title: str, fn, *, needs: tuple[str, ...] = (), on_error=None) -> Any:
         """fn() -> (результат, строка для сводки); возвращает результат или None."""
         log(f"[{key}] {title}")
-        blocked = [k for k in needs
-                   if self._status.get(k) not in (STEP_OK, STEP_SKIPPED)]
+        blocked = [k for k in needs if self._status.get(k) not in (STEP_OK, STEP_SKIPPED)]
         if blocked:
             reason = "не выполнен шаг " + ", ".join(blocked)
             err(f"  шаг {key} не запускался: {reason}")
@@ -1083,24 +1293,32 @@ class Steps:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--users", type=int, default=1000,
-                        help="how many users to seed (default 1000)")
-    parser.add_argument("--tx-per-user", type=int, default=80,
-                        help="transactions per user (default 80)")
-    parser.add_argument("--recs-per-user", type=int, default=4,
-                        help="avg recommendations per user (default 4)")
-    parser.add_argument("--pg-dsn",    default=DEFAULT_PG_DSN)
-    parser.add_argument("--ch-url",    default=DEFAULT_CH_URL)
-    parser.add_argument("--ch-user",   default=DEFAULT_CH_USER)
-    parser.add_argument("--ch-pass",   default=DEFAULT_CH_PASS)
-    parser.add_argument("--ch-db",     default=DEFAULT_CH_DB)
+    parser.add_argument(
+        "--users", type=int, default=1000, help="how many users to seed (default 1000)"
+    )
+    parser.add_argument(
+        "--tx-per-user", type=int, default=80, help="transactions per user (default 80)"
+    )
+    parser.add_argument(
+        "--recs-per-user", type=int, default=4, help="avg recommendations per user (default 4)"
+    )
+    parser.add_argument("--pg-dsn", default=DEFAULT_PG_DSN)
+    parser.add_argument("--ch-url", default=DEFAULT_CH_URL)
+    parser.add_argument("--ch-user", default=DEFAULT_CH_USER)
+    parser.add_argument("--ch-pass", default=DEFAULT_CH_PASS)
+    parser.add_argument("--ch-db", default=DEFAULT_CH_DB)
     parser.add_argument("--redis-url", default=DEFAULT_REDIS_URL)
-    parser.add_argument("--seed",      type=int, default=42)
-    parser.add_argument("--skip-transactions", action="store_true",
-                        help="skip the heavy ClickHouse INSERT")
-    parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE,
-                        help=f"read {DEMO_PASSWORD_ENV} from this file when it is "
-                             f"not in the environment (default: {DEFAULT_ENV_FILE})")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--skip-transactions", action="store_true", help="skip the heavy ClickHouse INSERT"
+    )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=DEFAULT_ENV_FILE,
+        help=f"read {DEMO_PASSWORD_ENV} from this file when it is "
+        f"not in the environment (default: {DEFAULT_ENV_FILE})",
+    )
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
@@ -1122,8 +1340,7 @@ def main() -> int:
         conn.autocommit = False
         return conn, "подключено"
 
-    pg = steps.run("PG", f"подключение к Postgres @ {args.pg_dsn.split('@')[-1]}",
-                   connect_pg)
+    pg = steps.run("PG", f"подключение к Postgres @ {args.pg_dsn.split('@')[-1]}", connect_pg)
     cur = pg.cursor() if pg is not None else None
 
     def pg_rollback() -> None:
@@ -1134,17 +1351,18 @@ def main() -> int:
         pg.commit()
         return demo.active, demo.summary()
 
-    campaigns = steps.run("1/7", "кампании", do_campaigns,
-                          needs=("PG",), on_error=pg_rollback)
+    campaigns = steps.run("1/7", "кампании", do_campaigns, needs=("PG",), on_error=pg_rollback)
 
     def do_users():
         users, added, consents = ensure_users(cur, args.users, rng)
         pg.commit()
-        return users, (f"{len(users)} демо-пользователей "
-                       f"(добавлено {added}, согласий +{consents})")
+        return users, (
+            f"{len(users)} демо-пользователей " f"(добавлено {added}, согласий +{consents})"
+        )
 
-    users = steps.run("2/7", "пользователи + согласия", do_users,
-                      needs=("PG",), on_error=pg_rollback)
+    users = steps.run(
+        "2/7", "пользователи + согласия", do_users, needs=("PG",), on_error=pg_rollback
+    )
 
     def do_admin_users():
         password, generated = demo_users_password(args.env_file)
@@ -1152,18 +1370,19 @@ def main() -> int:
         pg.commit()
         return logins, logins.summary(password, generated)
 
-    steps.run("2b/7", "логины админ-панели", do_admin_users,
-              needs=("PG",), on_error=pg_rollback)
+    steps.run("2b/7", "логины админ-панели", do_admin_users, needs=("PG",), on_error=pg_rollback)
 
     # ----- ClickHouse -----
     tx_title = f"транзакции в ClickHouse ({args.ch_url})"
     if args.skip_transactions:
         steps.skip("3/7", tx_title, "--skip-transactions, transactions_raw не трогаю")
     else:
+
         def do_transactions():
             written, skipped = seed_transactions(*ch, users, args.tx_per_user, rng)
-            return written, (f"+{written} строк в transactions_raw "
-                             f"(у {skipped} пользователей уже были)")
+            return written, (
+                f"+{written} строк в transactions_raw " f"(у {skipped} пользователей уже были)"
+            )
 
         steps.run("3/7", tx_title, do_transactions, needs=("2/7",))
 
@@ -1171,19 +1390,30 @@ def main() -> int:
         rows = compute_rfm(*ch)
         return rows, f"{rows} строк в user_rfm_features (108 признаков на юзера)"
 
-    steps.run("4/7", "пересчёт user_rfm_features (INSERT INTO ... SELECT RFM_QUERY)",
-              do_rfm, needs=("3/7",))
+    steps.run(
+        "4/7",
+        "пересчёт user_rfm_features (INSERT INTO ... SELECT RFM_QUERY)",
+        do_rfm,
+        needs=("3/7",),
+    )
 
     def do_rfm_scores():
         by_score, unknown = update_rfm_scores(cur, *ch, users)
         pg.commit()
         levels = "/".join(str(by_score[level]) for level in sorted(by_score))
-        return by_score, (f"rfm_score у {sum(by_score.values())} из {len(users)} "
-                          f"демо-пользователей (квинтили 1…{RFM_LEVELS}: {levels}; "
-                          f"без признаков — {unknown})")
+        return by_score, (
+            f"rfm_score у {sum(by_score.values())} из {len(users)} "
+            f"демо-пользователей (квинтили 1…{RFM_LEVELS}: {levels}; "
+            f"без признаков — {unknown})"
+        )
 
-    steps.run("4b/7", "RFM-квинтили демо-пользователей (users.rfm_score)",
-              do_rfm_scores, needs=("2/7", "4/7"), on_error=pg_rollback)
+    steps.run(
+        "4b/7",
+        "RFM-квинтили демо-пользователей (users.rfm_score)",
+        do_rfm_scores,
+        needs=("2/7", "4/7"),
+        on_error=pg_rollback,
+    )
 
     # ----- Redis -----
     def do_redis():
@@ -1196,33 +1426,46 @@ def main() -> int:
     # ----- Recommendations + Accruals -----
     def do_recommendations():
         recs, skipped, not_eligible = seed_recommendations(
-            cur, users, campaigns, args.recs_per_user, rng)
+            cur, users, campaigns, args.recs_per_user, rng
+        )
         pg.commit()
-        return recs, (f"+{len(recs)} рекомендаций "
-                      f"(у {skipped} пользователей уже были, "
-                      f"не положена ни одна кампания — {not_eligible})")
+        return recs, (
+            f"+{len(recs)} рекомендаций "
+            f"(у {skipped} пользователей уже были, "
+            f"не положена ни одна кампания — {not_eligible})"
+        )
 
-    recs = steps.run("6/7", "recommendations", do_recommendations,
-                     needs=("1/7", "2/7"), on_error=pg_rollback)
+    recs = steps.run(
+        "6/7", "recommendations", do_recommendations, needs=("1/7", "2/7"), on_error=pg_rollback
+    )
 
     def do_ab():
         created, assignments, events = seed_ab_experiments(cur, users, rng)
         pg.commit()
-        return events, (f"+{created} экспериментов, +{assignments} назначений, "
-                        f"+{events} ab_events")
+        return events, (
+            f"+{created} экспериментов, +{assignments} назначений, " f"+{events} ab_events"
+        )
 
-    steps.run("6b/7", "A/B-эксперименты (страница «Эксперименты»)", do_ab,
-              needs=("2/7",), on_error=pg_rollback)
+    steps.run(
+        "6b/7",
+        "A/B-эксперименты (страница «Эксперименты»)",
+        do_ab,
+        needs=("2/7",),
+        on_error=pg_rollback,
+    )
 
     def do_accruals():
         n_accruals, total, refused = seed_accruals(cur, recs, rng)
         pg.commit()
-        return n_accruals, (f"+{n_accruals} начислений, budget_spent +{total} "
-                            f"(не хватило бюджета или дневного лимита "
-                            f"кампании: {refused})")
+        return n_accruals, (
+            f"+{n_accruals} начислений, budget_spent +{total} "
+            f"(не хватило бюджета или дневного лимита "
+            f"кампании: {refused})"
+        )
 
-    steps.run("7/7", "cashback_accruals + budget_spent", do_accruals,
-              needs=("6/7",), on_error=pg_rollback)
+    steps.run(
+        "7/7", "cashback_accruals + budget_spent", do_accruals, needs=("6/7",), on_error=pg_rollback
+    )
 
     if pg is not None:
         pg.close()

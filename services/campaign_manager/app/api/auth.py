@@ -30,6 +30,7 @@ IP клиента — ``request.client.host``. За nginx/ingress uvicorn под
 адрес из X-Forwarded-For только для доверенных прокси (``--proxy-headers``
 + ``FORWARDED_ALLOW_IPS``); без этого все попытки выглядят как из одного IP.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -104,8 +105,9 @@ def _require_redis(redis: Any) -> Any:
 
 def _session_store_down(exc: BaseException) -> HTTPException:
     log.error("session_store_unavailable", error=str(exc))
-    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                         detail="session store unavailable")
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="session store unavailable"
+    )
 
 
 async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> AdminUser | None:
@@ -113,8 +115,12 @@ async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> AdminUser | N
     identity map: смена пароля и правка учётки админом читают и пишут
     ``token_version``/``password_hash`` одной строки. Без блокировки обе
     читали k и писали k+1 — сброс пароля админом молча терялся (B35)."""
-    stmt = (select(AdminUser).where(AdminUser.user_id == user_id)
-            .with_for_update().execution_options(populate_existing=True))
+    stmt = (
+        select(AdminUser)
+        .where(AdminUser.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -164,9 +170,13 @@ async def _throttle_attempt(redis: Any, email: str, ip: str) -> int | None:
         redis = _require_redis(redis)
         pair_n = await _hit(redis, pair_key, window)
         ip_n = await _hit(redis, ip_key, window)
-        blocked = (pair_key if pair_n > cfg.login_max_failures_per_email_ip
-                   else ip_key if ip_n > cfg.login_max_attempts_per_ip
-                   else None)
+        blocked = (
+            pair_key
+            if pair_n > cfg.login_max_failures_per_email_ip
+            else ip_key
+            if ip_n > cfg.login_max_attempts_per_ip
+            else None
+        )
         if blocked is None:
             return None
         ttl = int(await redis.ttl(blocked))
@@ -198,8 +208,9 @@ async def _check_throttle(redis: Any, email: str, ip: str) -> None:
 # ---------------------------------------------------------------------------
 # Tokens
 # ---------------------------------------------------------------------------
-async def _issue_pair(redis: Any, user: AdminUser, *, fam: str | None = None,
-                      store_required: bool = False) -> TokenPairResponse:
+async def _issue_pair(
+    redis: Any, user: AdminUser, *, fam: str | None = None, store_required: bool = False
+) -> TokenPairResponse:
     """Новая пара; ``jti`` refresh-токена записывается в Redis.
 
     Без записи refresh-токен не пройдёт ``/auth/refresh`` (fail-closed),
@@ -211,7 +222,8 @@ async def _issue_pair(redis: Any, user: AdminUser, *, fam: str | None = None,
     record = json.dumps({"uid": str(user.user_id), "fam": fam})
     try:
         await _require_redis(redis).set(
-            _refresh_key(jti), record,
+            _refresh_key(jti),
+            record,
             ex=int(refresh_token_ttl().total_seconds()),
         )
     except _REDIS_ERRORS as exc:
@@ -251,8 +263,12 @@ async def login(
     await _throttle_reset(redis, email, ip)
     user.last_login_at = datetime.now(UTC)
     await session.commit()
-    log.info("login_ok", email=user.email, role=str(user.role),
-             must_change_password=bool(user.must_change_password))
+    log.info(
+        "login_ok",
+        email=user.email,
+        role=str(user.role),
+        must_change_password=bool(user.must_change_password),
+    )
     return await _issue_pair(redis, user)
 
 
@@ -273,8 +289,9 @@ async def refresh(
         if record is None:
             # jti уже обменян или отозван: копия токена у кого-то ещё —
             # гасим всё семейство, в т.ч. токен, выданный «честному» клиенту.
-            await redis.set(_family_revoked_key(fam), "1",
-                            ex=int(refresh_token_ttl().total_seconds()))
+            await redis.set(
+                _family_revoked_key(fam), "1", ex=int(refresh_token_ttl().total_seconds())
+            )
             log.warning("refresh_reuse_detected", fam=fam, sub=claims.get("sub"))
             raise _refresh_revoked()
         family_revoked = await redis.exists(_family_revoked_key(fam))
@@ -282,8 +299,7 @@ async def refresh(
         raise _session_store_down(exc) from exc
 
     stored = json.loads(record)
-    if (family_revoked or stored.get("fam") != fam
-            or stored.get("uid") != claims.get("sub")):
+    if family_revoked or stored.get("fam") != fam or stored.get("uid") != claims.get("sub"):
         raise _refresh_revoked()
     user = await load_token_user(session, claims)
     return await _issue_pair(redis, user, fam=fam, store_required=True)
@@ -301,8 +317,9 @@ async def logout(payload: RefreshRequest, request: Request) -> Response:
     if isinstance(fam, str) and fam:
         try:
             redis = _require_redis(_redis(request))
-            await redis.set(_family_revoked_key(fam), "1",
-                            ex=int(refresh_token_ttl().total_seconds()))
+            await redis.set(
+                _family_revoked_key(fam), "1", ex=int(refresh_token_ttl().total_seconds())
+            )
             if isinstance(jti, str) and jti:
                 await redis.delete(_refresh_key(jti))
         except _REDIS_ERRORS as exc:
@@ -325,23 +342,23 @@ async def change_password(
     # пароль или отключить учётку, версия токена устарела — 401, а не
     # перезапись его сброса паролем держателя токена.
     user = await _lock_user(session, uuid.UUID(current.user_id))
-    if (user is None or not user.is_active
-            or user.token_version != current.token_version):
+    if user is None or not user.is_active or user.token_version != current.token_version:
         raise HTTPException(status_code=401, detail="token revoked")
     if not await verify_password_async(payload.current_password, user.password_hash):
         log.warning("change_password_failed", email=user.email, ip=ip)
         raise HTTPException(status_code=401, detail="invalid current password")
     await _throttle_reset(redis, current.email, ip)
 
-    problem = password_policy_violation(payload.new_password, email=user.email,
-                                        current=payload.current_password)
+    problem = password_policy_violation(
+        payload.new_password, email=user.email, current=payload.current_password
+    )
     if problem is not None:
         raise HTTPException(status_code=422, detail=problem)
 
     user.password_hash = await hash_password_async(payload.new_password)
     user.must_change_password = False
     user.password_changed_at = datetime.now(UTC)
-    user.token_version += 1          # старые access/refresh/sse-токены гаснут
+    user.token_version += 1  # старые access/refresh/sse-токены гаснут
     await session.commit()
     log.info("password_changed", email=user.email)
     return await _issue_pair(redis, user)
@@ -375,19 +392,22 @@ def _require_strong_password(password: str, email: str) -> None:
         raise HTTPException(status_code=422, detail=problem)
 
 
-@router.get("/users", response_model=list[AdminUserResponse],
-            dependencies=[Depends(_can_manage_users)])
+@router.get(
+    "/users", response_model=list[AdminUserResponse], dependencies=[Depends(_can_manage_users)]
+)
 async def list_users(
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[AdminUserResponse]:
-    rows = (
-        await session.execute(select(AdminUser).order_by(AdminUser.created_at))
-    ).scalars().all()
+    rows = (await session.execute(select(AdminUser).order_by(AdminUser.created_at))).scalars().all()
     return [AdminUserResponse.model_validate(u) for u in rows]
 
 
-@router.post("/users", response_model=AdminUserResponse, status_code=201,
-             dependencies=[Depends(_can_manage_users)])
+@router.post(
+    "/users",
+    response_model=AdminUserResponse,
+    status_code=201,
+    dependencies=[Depends(_can_manage_users)],
+)
 async def create_user(
     payload: AdminUserCreate,
     current: AuthUser = Depends(get_current_user),
@@ -420,8 +440,9 @@ async def create_user(
     return AdminUserResponse.model_validate(user)
 
 
-@router.patch("/users/{user_id}", response_model=AdminUserResponse,
-              dependencies=[Depends(_can_manage_users)])
+@router.patch(
+    "/users/{user_id}", response_model=AdminUserResponse, dependencies=[Depends(_can_manage_users)]
+)
 async def update_user(
     user_id: uuid.UUID,
     payload: AdminUserUpdate,
@@ -448,8 +469,7 @@ async def update_user(
     # Смена роли/статуса/пароля гасит уже выданные токены (B35): иначе
     # разжалованный или отключённый админ действует до истечения токена.
     revoke = any(
-        field in data and data[field] != getattr(user, field)
-        for field in ("role", "is_active")
+        field in data and data[field] != getattr(user, field) for field in ("role", "is_active")
     )
     password = data.pop("password", None)
     if password:
@@ -464,6 +484,11 @@ async def update_user(
     if revoke:
         user.token_version += 1
     await session.commit()
-    log.info("user_updated", email=user.email, fields=sorted(data),
-             password_reset=bool(password), tokens_revoked=revoke)
+    log.info(
+        "user_updated",
+        email=user.email,
+        fields=sorted(data),
+        password_reset=bool(password),
+        tokens_revoked=revoke,
+    )
     return AdminUserResponse.model_validate(user)

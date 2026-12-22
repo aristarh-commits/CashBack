@@ -7,6 +7,7 @@ Postgres — are reachable via tiny async stubs). We still mark these as
 ``integration`` because they exercise the multi-rule chain in
 :class:`BusinessRulesEngine` exactly as it runs in production.
 """
+
 from __future__ import annotations
 
 import sys
@@ -44,8 +45,7 @@ class FakeRedis:
 
 
 class FakeDBEngine:
-    def __init__(self, row: SimpleNamespace | None = None,
-                 raise_exc: Exception | None = None):
+    def __init__(self, row: SimpleNamespace | None = None, raise_exc: Exception | None = None):
         self.row = row
         self.raise_exc = raise_exc
         self.calls: list[str] = []
@@ -56,19 +56,27 @@ class FakeDBEngine:
     class _Cm:
         def __init__(self, parent: FakeDBEngine) -> None:
             self.parent = parent
+
         async def __aenter__(self):
             self.parent.calls.append("begin")
             if self.parent.raise_exc:
                 raise self.parent.raise_exc
             return self
+
         async def __aexit__(self, *exc):
             self.parent.calls.append("end")
             return False
+
         async def execute(self, sql, params):
             self.parent.calls.append("execute")
+
             class _R:
-                def __init__(self, row): self._row = row
-                def first(self): return self._row
+                def __init__(self, row):
+                    self._row = row
+
+                def first(self):
+                    return self._row
+
             return _R(self.parent.row)
 
 
@@ -98,6 +106,7 @@ def _campaign(**overrides):
 
 def _ctx(**overrides):
     from app.bre.models import RuleContext
+
     base = dict(
         user_id="u-1",
         candidate_mcc="5411",
@@ -108,9 +117,11 @@ def _ctx(**overrides):
         excluded_mccs=frozenset(),
         campaign=_campaign(),
         redis=FakeRedis(),
-        db=FakeDBEngine(row=SimpleNamespace(
-            budget_total=100_000.0, budget_spent=0.0,
-            status="ACTIVE", cashback_rate=3.0)),
+        db=FakeDBEngine(
+            row=SimpleNamespace(
+                budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+            )
+        ),
         settings=_settings(),
     )
     base.update(overrides)
@@ -123,6 +134,7 @@ def _ctx(**overrides):
 async def test_r1_pass_when_mcc_not_excluded():
     from app.bre.models import RuleOutcome
     from app.bre.rules.category_exclusion import evaluate
+
     res = await evaluate(_ctx(excluded_mccs=frozenset({"7995"})))
     assert res.outcome is RuleOutcome.PASS
 
@@ -130,6 +142,7 @@ async def test_r1_pass_when_mcc_not_excluded():
 async def test_r1_reject_when_mcc_excluded():
     from app.bre.models import RuleOutcome
     from app.bre.rules.category_exclusion import evaluate
+
     res = await evaluate(_ctx(excluded_mccs=frozenset({"5411"})))
     assert res.outcome is RuleOutcome.REJECT
 
@@ -137,6 +150,7 @@ async def test_r1_reject_when_mcc_excluded():
 async def test_r1_pass_when_no_exclusions_set():
     from app.bre.models import RuleOutcome
     from app.bre.rules.category_exclusion import evaluate
+
     res = await evaluate(_ctx(excluded_mccs=frozenset()))
     assert res.outcome is RuleOutcome.PASS
 
@@ -147,6 +161,7 @@ async def test_r1_pass_when_no_exclusions_set():
 async def test_r2_pass_when_amount_above_minimum():
     from app.bre.models import RuleOutcome
     from app.bre.rules.min_transaction import evaluate
+
     res = await evaluate(_ctx(transaction_amount=5000))
     assert res.outcome is RuleOutcome.PASS
 
@@ -154,6 +169,7 @@ async def test_r2_pass_when_amount_above_minimum():
 async def test_r2_reject_when_amount_below_minimum():
     from app.bre.models import RuleOutcome
     from app.bre.rules.min_transaction import evaluate
+
     res = await evaluate(_ctx(transaction_amount=50))
     assert res.outcome is RuleOutcome.REJECT
 
@@ -161,6 +177,7 @@ async def test_r2_reject_when_amount_below_minimum():
 async def test_r2_skip_when_amount_missing():
     from app.bre.models import RuleOutcome
     from app.bre.rules.min_transaction import evaluate
+
     res = await evaluate(_ctx(transaction_amount=None))
     assert res.outcome is RuleOutcome.SKIP
 
@@ -171,6 +188,7 @@ async def test_r2_skip_when_amount_missing():
 async def test_r3_pass_when_no_recent_offer():
     from app.bre.models import RuleOutcome
     from app.bre.rules.anti_fatigue import evaluate
+
     redis = FakeRedis()
     res = await evaluate(_ctx(redis=redis))
     assert res.outcome is RuleOutcome.PASS
@@ -181,9 +199,12 @@ async def test_r3_pass_when_no_recent_offer():
 async def test_r3_reject_when_recent_offer_present():
     from app.bre.models import RuleOutcome
     from app.bre.rules.anti_fatigue import evaluate
-    redis = FakeRedis(prefilled={
-        "recent_offer:u-1:00000000-0000-0000-0000-000000000001": "1",
-    })
+
+    redis = FakeRedis(
+        prefilled={
+            "recent_offer:u-1:00000000-0000-0000-0000-000000000001": "1",
+        }
+    )
     res = await evaluate(_ctx(redis=redis))
     assert res.outcome is RuleOutcome.REJECT
 
@@ -191,6 +212,7 @@ async def test_r3_reject_when_recent_offer_present():
 async def test_r3_skip_when_redis_unavailable():
     from app.bre.models import RuleOutcome
     from app.bre.rules.anti_fatigue import evaluate
+
     res = await evaluate(_ctx(redis=None))
     assert res.outcome is RuleOutcome.SKIP
 
@@ -201,6 +223,7 @@ async def test_r3_skip_when_redis_unavailable():
 async def test_r4_pass_below_limit():
     from app.bre.models import RuleOutcome
     from app.bre.rules.frequency_gate import evaluate
+
     redis = FakeRedis(prefilled={"rec_count:u-1": "2"})
     res = await evaluate(_ctx(redis=redis))
     assert res.outcome is RuleOutcome.PASS
@@ -209,6 +232,7 @@ async def test_r4_pass_below_limit():
 async def test_r4_reject_at_limit():
     from app.bre.models import RuleOutcome
     from app.bre.rules.frequency_gate import evaluate
+
     redis = FakeRedis(prefilled={"rec_count:u-1": "5"})
     res = await evaluate(_ctx(redis=redis))
     assert res.outcome is RuleOutcome.REJECT
@@ -217,6 +241,7 @@ async def test_r4_reject_at_limit():
 async def test_r4_skip_when_redis_unavailable():
     from app.bre.models import RuleOutcome
     from app.bre.rules.frequency_gate import evaluate
+
     res = await evaluate(_ctx(redis=None))
     assert res.outcome is RuleOutcome.SKIP
 
@@ -227,6 +252,7 @@ async def test_r4_skip_when_redis_unavailable():
 async def test_r5_pass_when_channel_allowed():
     from app.bre.models import RuleOutcome
     from app.bre.rules.channel_applicability import evaluate
+
     res = await evaluate(_ctx(channel="POS"))
     assert res.outcome is RuleOutcome.PASS
 
@@ -234,6 +260,7 @@ async def test_r5_pass_when_channel_allowed():
 async def test_r5_reject_when_channel_not_allowed():
     from app.bre.models import RuleOutcome
     from app.bre.rules.channel_applicability import evaluate
+
     res = await evaluate(_ctx(channel="ATM"))
     assert res.outcome is RuleOutcome.REJECT
 
@@ -241,6 +268,7 @@ async def test_r5_reject_when_channel_not_allowed():
 async def test_r5_pass_when_no_channel_restriction():
     from app.bre.models import RuleOutcome
     from app.bre.rules.channel_applicability import evaluate
+
     res = await evaluate(_ctx(campaign=_campaign(allowed_channels=[])))
     assert res.outcome is RuleOutcome.PASS
 
@@ -251,6 +279,7 @@ async def test_r5_pass_when_no_channel_restriction():
 async def test_r6_pass_when_remaining_budget_above_min_award():
     from app.bre.models import RuleOutcome
     from app.bre.rules.budget_reservation import evaluate
+
     res = await evaluate(_ctx(campaign=_campaign(budget_total=10000.0, budget_spent=10.0)))
     assert res.outcome is RuleOutcome.PASS
 
@@ -258,6 +287,7 @@ async def test_r6_pass_when_remaining_budget_above_min_award():
 async def test_r6_reject_when_budget_exhausted():
     from app.bre.models import RuleOutcome
     from app.bre.rules.budget_reservation import evaluate
+
     res = await evaluate(_ctx(campaign=_campaign(budget_total=100.0, budget_spent=99.5)))
     assert res.outcome is RuleOutcome.REJECT
 
@@ -266,6 +296,7 @@ async def test_r6_reject_when_daily_limit_used_up():
     """B22: the campaign has already paid its daily_limit today."""
     from app.bre.models import RuleOutcome
     from app.bre.rules.budget_reservation import evaluate
+
     res = await evaluate(_ctx(campaign=_campaign(daily_limit=500.0, spent_today=500.0)))
     assert res.outcome is RuleOutcome.REJECT
     res = await evaluate(_ctx(campaign=_campaign(daily_limit=500.0, spent_today=499.0)))
@@ -278,6 +309,7 @@ async def test_r6_reads_no_database_and_takes_no_lock():
     change its answer. The accrual re-checks budget under the row lock."""
     from app.bre.models import RuleOutcome
     from app.bre.rules.budget_reservation import evaluate
+
     db = FakeDBEngine(raise_exc=ConnectionError("db down"))
     res = await evaluate(_ctx(db=db))
     assert res.outcome is RuleOutcome.PASS
@@ -287,5 +319,6 @@ async def test_r6_reads_no_database_and_takes_no_lock():
 async def test_r6_skip_when_campaign_missing():
     from app.bre.models import RuleOutcome
     from app.bre.rules.budget_reservation import evaluate
+
     res = await evaluate(_ctx(campaign=None))
     assert res.outcome is RuleOutcome.SKIP

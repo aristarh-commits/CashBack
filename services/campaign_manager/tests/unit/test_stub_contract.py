@@ -6,6 +6,7 @@ frontend/e2e/stub_backend.py имитирует wire-формат campaign_manag
 тест валидирует каждый payload стаба соответствующей response-моделью:
 переименование поля в schemas.py уронит CI, пока стаб не обновят.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -31,10 +32,7 @@ from app.schemas import (
     TokenPairResponse,
 )
 
-_STUB_PATH = (
-    Path(__file__).resolve().parents[3].parent
-    / "frontend" / "e2e" / "stub_backend.py"
-)
+_STUB_PATH = Path(__file__).resolve().parents[3].parent / "frontend" / "e2e" / "stub_backend.py"
 
 
 @pytest.fixture(scope="module")
@@ -58,11 +56,13 @@ def test_stats_match_campaign_stats(stub):
 
 
 def test_funnel_matches_funnel_response(stub):
-    FunnelResponse.model_validate({
-        "campaign_id": None,
-        "period_days": 30,
-        "steps": stub.FUNNEL_STEPS,
-    })
+    FunnelResponse.model_validate(
+        {
+            "campaign_id": None,
+            "period_days": 30,
+            "steps": stub.FUNNEL_STEPS,
+        }
+    )
 
 
 def test_matrix_matches_segment_matrix_cell(stub):
@@ -71,11 +71,13 @@ def test_matrix_matches_segment_matrix_cell(stub):
 
 
 def test_trend_matches_daily_trend_response(stub):
-    DailyTrendResponse.model_validate({
-        "campaign_id": None,
-        "period_days": 30,
-        "points": stub.TREND_POINTS,
-    })
+    DailyTrendResponse.model_validate(
+        {
+            "campaign_id": None,
+            "period_days": 30,
+            "points": stub.TREND_POINTS,
+        }
+    )
 
 
 def test_channels_match_channel_stats(stub):

@@ -6,6 +6,7 @@
 2. Матрица атак по HTTP: без токена / админский access / подпись чужим
    ключом / пустой ключ → 401; чужой издатель для маршрута → 403.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -16,8 +17,14 @@ from tests.conftest import ADMIN_JWT_SECRET
 from tests.unit.fakes import USER_ID
 
 PUBLIC = {
-    "/", "/health/live", "/health/ready", "/metrics",
-    "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
+    "/",
+    "/health/live",
+    "/health/ready",
+    "/metrics",
+    "/openapi.json",
+    "/docs",
+    "/docs/oauth2-redirect",
+    "/redoc",
 }
 PROTECTED = {
     ("GET", "/recommendations/{user_id}"): require_mobile_api,
@@ -68,11 +75,9 @@ def _token(mint, admin: str, legacy_admin: str, kind: str) -> str | None:
         "admin-access-legacy": legacy_admin,
         # service-токен, подписанный JWT_SECRET (не тем ключом)
         "jwt-secret-signed": mint(iss="mobile-api", secret=ADMIN_JWT_SECRET),
-        "jwt-secret-signed-legacy": mint(secret=ADMIN_JWT_SECRET,
-                                         drop=("iss", "aud")),
+        "jwt-secret-signed-legacy": mint(secret=ADMIN_JWT_SECRET, drop=("iss", "aud")),
         "empty-key-forged": mint(iss="mobile-api", secret=""),
-        "customer": mint(iss="cashback-demo-idp", aud="cashback-mobile",
-                         token_type="customer"),
+        "customer": mint(iss="cashback-demo-idp", aud="cashback-mobile", token_type="customer"),
     }[kind]
 
 
@@ -99,8 +104,9 @@ def _token(mint, admin: str, legacy_admin: str, kind: str) -> str | None:
         (EXPLAIN, "campaign-manager", 200),
     ],
 )
-async def test_route_auth_matrix(rec_app, mint, admin_access_token,
-                                 legacy_admin_access_token, path, kind, expected):
+async def test_route_auth_matrix(
+    rec_app, mint, admin_access_token, legacy_admin_access_token, path, kind, expected
+):
     token = _token(mint, admin_access_token, legacy_admin_access_token, kind)
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     resp = await rec_app.client.get(path, headers=headers)
@@ -133,13 +139,16 @@ async def test_health_live_is_public(rec_app):
 async def test_cors_preflight_from_unknown_origin_is_not_allowed(rec_app, mint):
     """B36: по умолчанию CORS_ORIGINS пуст — чужому сайту ACAO не выдаётся."""
     resp = await rec_app.client.get(
-        EXPLAIN, headers={"Origin": "https://evil.example",
-                          "Authorization": f"Bearer {mint(iss='campaign-manager')}"},
+        EXPLAIN,
+        headers={
+            "Origin": "https://evil.example",
+            "Authorization": f"Bearer {mint(iss='campaign-manager')}",
+        },
     )
     assert resp.status_code == 200
     assert "access-control-allow-origin" not in resp.headers
     pre = await rec_app.client.options(
-        SERVING, headers={"Origin": "https://evil.example",
-                          "Access-Control-Request-Method": "GET"},
+        SERVING,
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
     )
     assert "access-control-allow-origin" not in pre.headers

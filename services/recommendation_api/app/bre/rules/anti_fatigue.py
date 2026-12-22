@@ -11,6 +11,7 @@ requests for the same pair only one shows the offer (the other gets
 ``False`` — no duplicate push). ``release`` gives back a claim this request
 made when a later claim (R4) fails.
 """
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult
@@ -45,9 +46,10 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
 
 async def claim(ctx: RuleContext, result: RuleResult) -> bool:
     """Atomically mark the offer as shown; ``False`` — someone else just did."""
-    assert ctx.redis is not None        # PASS в evaluate бывает только с Redis
-    return bool(await ctx.redis.set(result.metadata["key"], "1",
-                                    ex=result.metadata["ttl"], nx=True))
+    assert ctx.redis is not None  # PASS в evaluate бывает только с Redis
+    return bool(
+        await ctx.redis.set(result.metadata["key"], "1", ex=result.metadata["ttl"], nx=True)
+    )
 
 
 async def release(ctx: RuleContext, result: RuleResult) -> None:

@@ -1,4 +1,5 @@
 """Settings: обязательный сильный SERVICE_JWT_SECRET (B19) и CORS (B36)."""
+
 from __future__ import annotations
 
 import pytest
@@ -7,8 +8,14 @@ from pydantic import ValidationError
 
 STRONG = "x" * 32
 # Публичные значения-заглушки из контракта stage B (§1).
-KNOWN_DEFAULTS = ["dev-secret-change-me", "please-change-me", "change-me",
-                  "changeme", "secret", "test-secret"]
+KNOWN_DEFAULTS = [
+    "dev-secret-change-me",
+    "please-change-me",
+    "change-me",
+    "changeme",
+    "secret",
+    "test-secret",
+]
 
 
 @pytest.fixture()
@@ -62,7 +69,7 @@ def test_short_secret_rejected_by_utf8_bytes(env):
     env.setenv("SERVICE_JWT_SECRET", "x" * 31)
     with pytest.raises(ValidationError, match="at least 32 bytes"):
         _settings()
-    env.setenv("SERVICE_JWT_SECRET", "ж" * 15 + "x")      # 31 байт, 16 символов
+    env.setenv("SERVICE_JWT_SECRET", "ж" * 15 + "x")  # 31 байт, 16 символов
     with pytest.raises(ValidationError, match="at least 32 bytes"):
         _settings()
     env.setenv("SERVICE_JWT_SECRET", "ж" * 16)
@@ -93,12 +100,15 @@ def test_cors_default_is_empty(env):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("http://localhost:3000,http://localhost:5173",
-         ["http://localhost:3000", "http://localhost:5173"]),
-        (" http://a.example , http://b.example ,",
-         ["http://a.example", "http://b.example"]),
-        ('["http://localhost:3000", "http://localhost:5173"]',
-         ["http://localhost:3000", "http://localhost:5173"]),
+        (
+            "http://localhost:3000,http://localhost:5173",
+            ["http://localhost:3000", "http://localhost:5173"],
+        ),
+        (" http://a.example , http://b.example ,", ["http://a.example", "http://b.example"]),
+        (
+            '["http://localhost:3000", "http://localhost:5173"]',
+            ["http://localhost:3000", "http://localhost:5173"],
+        ),
         ("", []),
     ],
 )

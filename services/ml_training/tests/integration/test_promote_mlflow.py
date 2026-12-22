@@ -4,6 +4,7 @@ Unit-тесты (tests/unit/test_promote.py) идут на двойнике ре
 что двойник не расходится с API MLflow: фильтры search_model_versions,
 стадии, теги версий, archive_existing_versions.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -62,15 +63,15 @@ def test_promotion_chain_and_rollback_on_real_registry(registry):
     assert evaluate_and_promote(r1, tracking_uri=registry).promoted
     assert _production(registry) == ["1"]
 
-    r2 = _run(0.701)                                    # delta < 0.005
+    r2 = _run(0.701)  # delta < 0.005
     d = evaluate_and_promote(r2, tracking_uri=registry)
     assert (d.promoted, d.reason) == (False, "auc_delta_too_small")
-    assert d.max_psi is not None and d.max_psi < 0.2    # дискретные признаки — не дрейф
+    assert d.max_psi is not None and d.max_psi < 0.2  # дискретные признаки — не дрейф
 
     r3 = _run(0.75)
     d = evaluate_and_promote(r3, tracking_uri=registry)
     assert (d.promoted, d.version, d.previous_version) == (True, "3", "1")
-    assert _production(registry) == ["3"]               # v1 архивирована
+    assert _production(registry) == ["3"]  # v1 архивирована
 
     r4 = _run(0.80, quantiles=False)
     d = evaluate_and_promote(r4, tracking_uri=registry)
@@ -87,8 +88,9 @@ def test_two_production_versions_are_collapsed(registry):
     client = MlflowClient(registry)
     for run_id in (_run(0.70), _run(0.71)):
         version = client.search_model_versions(f"run_id='{run_id}'")[0].version
-        client.transition_model_version_stage(MODEL_NAME, version, "Production",
-                                              archive_existing_versions=False)
+        client.transition_model_version_stage(
+            MODEL_NAME, version, "Production", archive_existing_versions=False
+        )
     assert _production(registry) == ["2", "1"]
 
     d = evaluate_and_promote(_run(0.80), tracking_uri=registry)

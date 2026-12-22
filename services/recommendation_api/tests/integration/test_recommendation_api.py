@@ -32,6 +32,7 @@ asyncpg-движок, Redis-клиент). Миграциям нужны alembic
 
 Marked ``integration`` — the unit gate runs with ``-m "not integration"``.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -60,8 +61,7 @@ KAFKA_IMAGE = "apache/kafka:3.7.2"
 TOPIC = "recommendations.created"
 MODEL_NAME = "it_cashback_ranker"
 FEATURE_COLUMNS = ["recency_days", "frequency_total", "monetary_total", "mcc_code_int"]
-FEATURES = {"recency_days": 2, "frequency_total": 30,
-            "monetary_total": 50000.0, "segment_id": 5}
+FEATURES = {"recency_days": 2, "frequency_total": 30, "monetary_total": 50000.0, "segment_id": 5}
 # MCC общих кампаний (без таргетинга): их видит каждый клиент с согласием.
 # Остальные кандидаты (популярный fallback, 20 MCC) — без кампании и до BRE
 # не доходят, кроме MCC сценариев stage C ниже (свои сегменты клиентов).
@@ -104,15 +104,20 @@ def pg_dsn(pg_server_dsn):
         dsn = urlunsplit(urlsplit(pg_server_dsn)._replace(path=f"/{name}"))
         # env.py читает POSTGRES_DSN; пароли bootstrap-учёток 002/008 без
         # переменных — случайные.
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")
+        }
         proc = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=MIGRATIONS, env={**env, "POSTGRES_DSN": dsn},
-            capture_output=True, text=True, timeout=300,
+            cwd=MIGRATIONS,
+            env={**env, "POSTGRES_DSN": dsn},
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
-        assert proc.returncode == 0, (
-            f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}")
+        assert proc.returncode == 0, f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}"
         yield dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
     finally:
         with admin.cursor() as cur:
@@ -155,10 +160,10 @@ def kafka_bootstrap():
             KAFKA_PROCESS_ROLES="broker,controller",
             KAFKA_CONTROLLER_QUORUM_VOTERS="1@localhost:9093",
             KAFKA_LISTENERS="INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094",
-            KAFKA_ADVERTISED_LISTENERS=(
-                f"INTERNAL://localhost:9092,EXTERNAL://localhost:{port}"),
+            KAFKA_ADVERTISED_LISTENERS=(f"INTERNAL://localhost:9092,EXTERNAL://localhost:{port}"),
             KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=(
-                "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT"),
+                "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT"
+            ),
             KAFKA_CONTROLLER_LISTENER_NAMES="CONTROLLER",
             KAFKA_INTER_BROKER_LISTENER_NAME="INTERNAL",
             KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR="1",
@@ -186,17 +191,17 @@ def mlflow_uri(tmp_path_factory) -> str:
     uri = f"file://{tmp_path_factory.mktemp('mlruns')}"
     mlflow.set_tracking_uri(uri)
     rng = np.random.default_rng(7)
-    X = pd.DataFrame(rng.integers(0, 6000, size=(300, len(FEATURE_COLUMNS))),
-                     columns=FEATURE_COLUMNS).astype("float32")
+    X = pd.DataFrame(
+        rng.integers(0, 6000, size=(300, len(FEATURE_COLUMNS))), columns=FEATURE_COLUMNS
+    ).astype("float32")
     y = (X["mcc_code_int"] < 5600).astype(int)
-    model = lgb.LGBMClassifier(n_estimators=10, min_child_samples=2,
-                               verbose=-1).fit(X, y)
+    model = lgb.LGBMClassifier(n_estimators=10, min_child_samples=2, verbose=-1).fit(X, y)
     mlflow.set_experiment("it_recommendation_api")
     with mlflow.start_run():
-        mlflow.lightgbm.log_model(model, "model", registered_model_name=MODEL_NAME,
-                                  pip_requirements=["lightgbm"])
-        mlflow.log_dict({"feature_columns": FEATURE_COLUMNS},
-                        "training_fingerprint.json")
+        mlflow.lightgbm.log_model(
+            model, "model", registered_model_name=MODEL_NAME, pip_requirements=["lightgbm"]
+        )
+        mlflow.log_dict({"feature_columns": FEATURE_COLUMNS}, "training_fingerprint.json")
     client = MlflowClient()
     version = client.get_latest_versions(MODEL_NAME, stages=["None"])[0]
     client.transition_model_version_stage(MODEL_NAME, version.version, "Production")
@@ -206,22 +211,32 @@ def mlflow_uri(tmp_path_factory) -> str:
 # ---------------------------------------------------------------------------
 # Seed: строки так, как их пишут campaign_manager / сидер / мобильное приложение
 # ---------------------------------------------------------------------------
-async def _insert_campaign(conn, categories: dict[str, str | None], *,
-                           rate: str = "5.00", min_amount: str | None = None,
-                           segments: tuple[int, ...] = (),
-                           rfm_min: int | None = None, rfm_max: int | None = None,
-                           status: str = "ACTIVE", start: datetime | None = None,
-                           end: datetime | None = None, budget_total: str = "100000",
-                           budget_spent: str = "0", daily_limit: str | None = None,
-                           channels: list[str] | None = None,
-                           archived: bool = False) -> str:
+async def _insert_campaign(
+    conn,
+    categories: dict[str, str | None],
+    *,
+    rate: str = "5.00",
+    min_amount: str | None = None,
+    segments: tuple[int, ...] = (),
+    rfm_min: int | None = None,
+    rfm_max: int | None = None,
+    status: str = "ACTIVE",
+    start: datetime | None = None,
+    end: datetime | None = None,
+    budget_total: str = "100000",
+    budget_spent: str = "0",
+    daily_limit: str | None = None,
+    channels: list[str] | None = None,
+    archived: bool = False,
+) -> str:
     """Кампания + её категории (MCC → минимум категории, None — минимум
     кампании); возвращает campaign_id."""
     from sqlalchemy import text
 
     now = datetime.now(UTC)
     cid = str(uuid.uuid4())
-    await conn.execute(text("""
+    await conn.execute(
+        text("""
         INSERT INTO cashback_campaigns
           (campaign_id, name, target_segment_ids, cashback_rate,
            min_transaction_amount, budget_total, budget_spent, status,
@@ -230,21 +245,33 @@ async def _insert_campaign(conn, categories: dict[str, str | None], *,
         VALUES (:cid, :name, :segs, :rate, :min, :total, :spent,
                 CAST(:status AS campaign_status), :s, :e, :channels, :daily,
                 :rfm_min, :rfm_max, :archived)
-    """), {"cid": cid, "name": f"it-{cid[:8]}", "segs": list(segments),
-           "rate": Decimal(rate),
-           "min": None if min_amount is None else Decimal(min_amount),
-           "total": Decimal(budget_total), "spent": Decimal(budget_spent),
-           "status": status, "s": start or now - timedelta(days=1),
-           "e": end or now + timedelta(days=30), "channels": channels or ALL_CHANNELS,
-           "daily": None if daily_limit is None else Decimal(daily_limit),
-           "rfm_min": rfm_min, "rfm_max": rfm_max,
-           "archived": now if archived else None})
+    """),
+        {
+            "cid": cid,
+            "name": f"it-{cid[:8]}",
+            "segs": list(segments),
+            "rate": Decimal(rate),
+            "min": None if min_amount is None else Decimal(min_amount),
+            "total": Decimal(budget_total),
+            "spent": Decimal(budget_spent),
+            "status": status,
+            "s": start or now - timedelta(days=1),
+            "e": end or now + timedelta(days=30),
+            "channels": channels or ALL_CHANNELS,
+            "daily": None if daily_limit is None else Decimal(daily_limit),
+            "rfm_min": rfm_min,
+            "rfm_max": rfm_max,
+            "archived": now if archived else None,
+        },
+    )
     for mcc, cat_min in categories.items():
-        await conn.execute(text(
-            "INSERT INTO campaign_categories (campaign_id, mcc_code, "
-            "min_transaction_amount) VALUES (:cid, :mcc, :min)"),
-            {"cid": cid, "mcc": mcc,
-             "min": None if cat_min is None else Decimal(cat_min)})
+        await conn.execute(
+            text(
+                "INSERT INTO campaign_categories (campaign_id, mcc_code, "
+                "min_transaction_amount) VALUES (:cid, :mcc, :min)"
+            ),
+            {"cid": cid, "mcc": mcc, "min": None if cat_min is None else Decimal(cat_min)},
+        )
     return cid
 
 
@@ -253,9 +280,15 @@ async def _seed_campaign(stack, categories: dict[str, str | None], **kw) -> str:
         return await _insert_campaign(conn, categories, **kw)
 
 
-async def _seed_user(stack, *, segment_id: int | None = 5, rfm_score: int | None = None,
-                     consents: tuple[str, ...] = ("GRANTED",),
-                     in_postgres: bool = True, with_features: bool = True) -> str:
+async def _seed_user(
+    stack,
+    *,
+    segment_id: int | None = 5,
+    rfm_score: int | None = None,
+    consents: tuple[str, ...] = ("GRANTED",),
+    in_postgres: bool = True,
+    with_features: bool = True,
+) -> str:
     """Клиент: строка ``users``, история согласий ``personalised_cashback``
     (последнее в ``consents`` — самое свежее) и признаки в Redis (горячий
     путь feature store)."""
@@ -265,35 +298,50 @@ async def _seed_user(stack, *, segment_id: int | None = 5, rfm_score: int | None
     if in_postgres:
         now = datetime.now(UTC)
         async with stack["engine"].begin() as conn:
-            await conn.execute(text(
-                "INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
-                "VALUES (:u, :ext, :seg, :rfm)"),
-                {"u": uid, "ext": f"rec-it-{uid}", "seg": segment_id, "rfm": rfm_score})
+            await conn.execute(
+                text(
+                    "INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
+                    "VALUES (:u, :ext, :seg, :rfm)"
+                ),
+                {"u": uid, "ext": f"rec-it-{uid}", "seg": segment_id, "rfm": rfm_score},
+            )
             for i, consent in enumerate(consents):
-                await conn.execute(text(
-                    "INSERT INTO user_consents (user_id, consent_type, status, "
-                    "document_version, created_at) VALUES (:u, 'personalised_cashback', "
-                    "CAST(:s AS consent_status), 'v1', :at)"),
-                    {"u": uid, "s": consent,
-                     "at": now - timedelta(minutes=len(consents) - i)})
+                await conn.execute(
+                    text(
+                        "INSERT INTO user_consents (user_id, consent_type, status, "
+                        "document_version, created_at) VALUES (:u, 'personalised_cashback', "
+                        "CAST(:s AS consent_status), 'v1', :at)"
+                    ),
+                    {"u": uid, "s": consent, "at": now - timedelta(minutes=len(consents) - i)},
+                )
     if with_features:
         await stack["redis"].set(f"features:{uid}", json.dumps(FEATURES))
     return uid
 
 
-async def _seed_accrual(stack, campaign_id: str, user_id: str, mcc: str,
-                        cashback: str, accrued_at: datetime) -> None:
+async def _seed_accrual(
+    stack, campaign_id: str, user_id: str, mcc: str, cashback: str, accrued_at: datetime
+) -> None:
     from sqlalchemy import text
 
     async with stack["engine"].begin() as conn:
-        await conn.execute(text("""
+        await conn.execute(
+            text("""
             INSERT INTO cashback_accruals
               (user_id, campaign_id, transaction_id, mcc_code,
                transaction_amount, cashback_amount, accrued_at)
             VALUES (:u, :c, :tx, :mcc, :amount, :cb, :at)
-        """), {"u": user_id, "c": campaign_id, "tx": f"rec-it-{uuid.uuid4().hex}",
-               "mcc": mcc, "amount": Decimal(cashback) * 20, "cb": Decimal(cashback),
-               "at": accrued_at})
+        """),
+            {
+                "u": user_id,
+                "c": campaign_id,
+                "tx": f"rec-it-{uuid.uuid4().hex}",
+                "mcc": mcc,
+                "amount": Decimal(cashback) * 20,
+                "cb": Decimal(cashback),
+                "at": accrued_at,
+            },
+        )
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -303,8 +351,10 @@ async def stack(pg_dsn, redis_container, kafka_bootstrap, mlflow_uri):
     from aiokafka.admin import AIOKafkaAdminClient, NewTopic
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    redis_url = (f"redis://{redis_container.get_container_host_ip()}"
-                 f":{redis_container.get_exposed_port(6379)}/0")
+    redis_url = (
+        f"redis://{redis_container.get_container_host_ip()}"
+        f":{redis_container.get_exposed_port(6379)}/0"
+    )
 
     engine = create_async_engine(pg_dsn)
     campaigns: dict[str, str] = {}
@@ -315,8 +365,7 @@ async def stack(pg_dsn, redis_container, kafka_bootstrap, mlflow_uri):
     admin = AIOKafkaAdminClient(bootstrap_servers=kafka_bootstrap)
     await admin.start()
     try:
-        await admin.create_topics([NewTopic(TOPIC, num_partitions=1,
-                                            replication_factor=1)])
+        await admin.create_topics([NewTopic(TOPIC, num_partitions=1, replication_factor=1)])
     finally:
         await admin.close()
 
@@ -353,8 +402,13 @@ async def stack(pg_dsn, redis_container, kafka_bootstrap, mlflow_uri):
         async with app.router.lifespan_context(app):
             assert app.state.model_watcher.loaded, "model not loaded from MLflow"
             assert app.state.kafka_producer is not None, "kafka producer not started"
-            yield {"app": app, "engine": engine, "redis": r,
-                   "kafka": kafka_bootstrap, "campaigns": campaigns}
+            yield {
+                "app": app,
+                "engine": engine,
+                "redis": r,
+                "kafka": kafka_bootstrap,
+                "campaigns": campaigns,
+            }
     finally:
         for k, v in saved.items():
             if v is None:
@@ -384,21 +438,24 @@ async def user_id(stack) -> str:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def _token(*, iss: str = "mobile-api", aud: str = "recommendation-api",
-           token_type: str = "service", secret: str | None = None,
-           drop: tuple[str, ...] = ()) -> str:
+def _token(
+    *,
+    iss: str = "mobile-api",
+    aud: str = "recommendation-api",
+    token_type: str = "service",
+    secret: str | None = None,
+    drop: tuple[str, ...] = (),
+) -> str:
     import time
 
     from app.config import get_settings
     from jose import jwt
 
     now = int(time.time())
-    claims = {"iss": iss, "sub": iss, "aud": aud, "type": token_type,
-              "iat": now, "exp": now + 300}
+    claims = {"iss": iss, "sub": iss, "aud": aud, "type": token_type, "iat": now, "exp": now + 300}
     for name in drop:
         claims.pop(name)
-    key = secret if secret is not None else \
-        get_settings().service_jwt_secret.get_secret_value()
+    key = secret if secret is not None else get_settings().service_jwt_secret.get_secret_value()
     return jwt.encode(claims, key, algorithm="HS256")
 
 
@@ -423,8 +480,9 @@ async def _end_offsets(stack) -> dict[int, int]:
     consumer = AIOKafkaConsumer(bootstrap_servers=stack["kafka"])
     await consumer.start()
     try:
-        parts = [TopicPartition(TOPIC, p)
-                 for p in sorted(consumer.partitions_for_topic(TOPIC) or {0})]
+        parts = [
+            TopicPartition(TOPIC, p) for p in sorted(consumer.partitions_for_topic(TOPIC) or {0})
+        ]
         offsets = await consumer.end_offsets(parts)
         return {tp.partition: off for tp, off in offsets.items()}
     finally:
@@ -433,8 +491,10 @@ async def _end_offsets(stack) -> dict[int, int]:
 
 async def _redis_snapshot(stack) -> dict[str, tuple[str | None, int]]:
     r = stack["redis"]
-    return {key: (await r.get(key), await r.pttl(key))
-            for key in sorted([k async for k in r.scan_iter()])}
+    return {
+        key: (await r.get(key), await r.pttl(key))
+        for key in sorted([k async for k in r.scan_iter()])
+    }
 
 
 class _KeyspaceWrites:
@@ -452,8 +512,7 @@ class _KeyspaceWrites:
     async def drain(self, settle: float = 0.5) -> list[tuple[str, str]]:
         events = []
         while True:
-            msg = await self._pubsub.get_message(ignore_subscribe_messages=True,
-                                                 timeout=settle)
+            msg = await self._pubsub.get_message(ignore_subscribe_messages=True, timeout=settle)
             if msg is None:
                 return events
             events.append((msg["channel"].rsplit(":", 1)[-1], msg["data"]))
@@ -471,9 +530,11 @@ async def _offers(client, uid: str, *, explain: bool = False, **params) -> dict[
     """MCC → campaign_id ответа маршрута (top_k=20 — все кандидаты, прошедшие
     BRE)."""
     path = f"/recommendations/{uid}" + ("/explain" if explain else "")
-    resp = await client.get(path, params={"top_k": 20, **params},
-                            headers=_auth(_token(**(CAMPAIGN_MANAGER if explain
-                                                    else MOBILE))))
+    resp = await client.get(
+        path,
+        params={"top_k": 20, **params},
+        headers=_auth(_token(**(CAMPAIGN_MANAGER if explain else MOBILE))),
+    )
     assert resp.status_code == 200, resp.text
     return {it["mcc_code"]: it["campaign_id"] for it in resp.json()["recommendations"]}
 
@@ -498,11 +559,14 @@ async def test_health_and_metrics_are_public(client):
     assert root.status_code == 200 and root.headers.get("X-Request-ID")
 
 
-_ADMIN = {"iss": "cashback-campaign-manager", "aud": "cashback-admin",
-          "token_type": "access", "secret": ADMIN_JWT_SECRET}
+_ADMIN = {
+    "iss": "cashback-campaign-manager",
+    "aud": "cashback-admin",
+    "token_type": "access",
+    "secret": ADMIN_JWT_SECRET,
+}
 # Прежний формат (без iss/aud), JWT_SECRET: раньше rec_api его принимал.
-_ADMIN_LEGACY = {"token_type": "access", "secret": ADMIN_JWT_SECRET,
-                 "drop": ("iss", "aud")}
+_ADMIN_LEGACY = {"token_type": "access", "secret": ADMIN_JWT_SECRET, "drop": ("iss", "aud")}
 _SERVICE_JWT_SECRET_SIGNED = {"secret": ADMIN_JWT_SECRET}
 _SERVICE_JWT_SECRET_LEGACY = {"secret": ADMIN_JWT_SECRET, "drop": ("iss", "aud")}
 
@@ -514,20 +578,24 @@ _SERVICE_JWT_SECRET_LEGACY = {"secret": ADMIN_JWT_SECRET, "drop": ("iss", "aud")
         pytest.param("", _ADMIN, 401, id="serving-admin-access"),
         pytest.param("", _ADMIN_LEGACY, 401, id="serving-admin-access-legacy"),
         pytest.param("", _SERVICE_JWT_SECRET_SIGNED, 401, id="serving-jwt-secret-signed"),
-        pytest.param("", _SERVICE_JWT_SECRET_LEGACY, 401,
-                     id="serving-jwt-secret-signed-legacy"),
+        pytest.param("", _SERVICE_JWT_SECRET_LEGACY, 401, id="serving-jwt-secret-signed-legacy"),
         pytest.param("", {"secret": ""}, 401, id="serving-empty-key-forged"),
         pytest.param("", CAMPAIGN_MANAGER, 403, id="serving-campaign-manager"),
         pytest.param("/explain", None, 401, id="explain-no-token"),
         pytest.param("/explain", _ADMIN, 401, id="explain-admin-access"),
         pytest.param("/explain", _ADMIN_LEGACY, 401, id="explain-admin-access-legacy"),
-        pytest.param("/explain", {**_SERVICE_JWT_SECRET_SIGNED, "iss": "campaign-manager"},
-                     401, id="explain-jwt-secret-signed"),
+        pytest.param(
+            "/explain",
+            {**_SERVICE_JWT_SECRET_SIGNED, "iss": "campaign-manager"},
+            401,
+            id="explain-jwt-secret-signed",
+        ),
         pytest.param("/explain", MOBILE, 403, id="explain-mobile-api"),
     ],
 )
-async def test_rejected_callers_cause_no_side_effects(stack, client, user_id, suffix,
-                                                      token_kwargs, expected):
+async def test_rejected_callers_cause_no_side_effects(
+    stack, client, user_id, suffix, token_kwargs, expected
+):
     rows, offsets = await _rec_rows(stack), await _end_offsets(stack)
     headers = {} if token_kwargs is None else _auth(_token(**token_kwargs))
     resp = await client.get(f"/recommendations/{user_id}{suffix}", headers=headers)
@@ -538,8 +606,7 @@ async def test_rejected_callers_cause_no_side_effects(stack, client, user_id, su
     assert await stack["redis"].keys(f"*{user_id}*") == [f"features:{user_id}"]
 
 
-async def test_explain_is_read_only_serving_persists_and_publishes(stack, client,
-                                                                   user_id):
+async def test_explain_is_read_only_serving_persists_and_publishes(stack, client, user_id):
     from sqlalchemy import text
 
     producer = stack["app"].state.kafka_producer
@@ -571,27 +638,31 @@ async def test_explain_is_read_only_serving_persists_and_publishes(stack, client
     served = resp.json()
     # B29: выдача — тот же ответ плюс id и срок своей строки показа; mobile_api
     # отвечает на неё же (раньше писал вторую строку, без версии модели).
-    shown = {it.pop("recommendation_id"): it.pop("expires_at")
-             for it in served["recommendations"]}
-    assert all(it.pop("recommendation_id") is None and it.pop("expires_at") is None
-               for it in explained["recommendations"])
+    shown = {it.pop("recommendation_id"): it.pop("expires_at") for it in served["recommendations"]}
+    assert all(
+        it.pop("recommendation_id") is None and it.pop("expires_at") is None
+        for it in explained["recommendations"]
+    )
     assert served["recommendations"] == explained["recommendations"]
     n = len(served["recommendations"])
     assert await _rec_rows(stack) == rows + n
     async with stack["engine"].connect() as conn:
-        stored = (await conn.execute(text(
-            "SELECT recommendation_id::text, model_version, channel::text, expires_at "
-            "FROM recommendations WHERE recommendation_id = ANY(CAST(:ids AS uuid[]))"),
-            {"ids": list(shown)})).all()
-    assert {(rid, mv, ch) for rid, mv, ch, _ in stored} == {
-        (rid, "1", "IN_APP") for rid in shown}
+        stored = (
+            await conn.execute(
+                text(
+                    "SELECT recommendation_id::text, model_version, channel::text, expires_at "
+                    "FROM recommendations WHERE recommendation_id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": list(shown)},
+            )
+        ).all()
+    assert {(rid, mv, ch) for rid, mv, ch, _ in stored} == {(rid, "1", "IN_APP") for rid in shown}
     assert all(datetime.fromisoformat(shown[rid]) == exp for rid, _, _, exp in stored)
     new_offsets = await _end_offsets(stack)
     assert sum(new_offsets.values()) == sum(offsets.values()) + n
     written = {key for _, key in events}
     assert f"rec_count:{user_id}" in written
-    assert {f"recent_offer:{user_id}:{cid}"
-            for cid in stack["campaigns"].values()} <= written
+    assert {f"recent_offer:{user_id}:{cid}" for cid in stack["campaigns"].values()} <= written
     # Stage C: 17 кандидатов без положенной кампании отброшены до BRE —
     # лимит показов R4 считает только реальные офферы (раньше — все 20).
     assert await stack["redis"].get(f"rec_count:{user_id}") == str(n)
@@ -604,8 +675,10 @@ async def test_explain_is_read_only_serving_persists_and_publishes(stack, client
         await producer.flush()
         events = await writes.drain()
     assert resp.status_code == 200
-    assert [{k: v for k, v in it.items() if k not in ("recommendation_id", "expires_at")}
-            for it in resp.json()["recommendations"]] == explained["recommendations"]
+    assert [
+        {k: v for k, v in it.items() if k not in ("recommendation_id", "expires_at")}
+        for it in resp.json()["recommendations"]
+    ] == explained["recommendations"]
     assert events == []
     assert await _rec_rows(stack) == rows
     assert await _end_offsets(stack) == offsets
@@ -638,8 +711,7 @@ async def test_no_route_waits_for_campaign_row_locks(stack, client, user_id):
             finally:
                 await tx.rollback()
         assert resp.status_code == 200, resp.text
-        assert {it["mcc_code"] for it in resp.json()["recommendations"]} \
-            == set(CAMPAIGN_MCCS), lock
+        assert {it["mcc_code"] for it in resp.json()["recommendations"]} == set(CAMPAIGN_MCCS), lock
 
 
 # ---------------------------------------------------------------------------
@@ -695,11 +767,16 @@ async def test_date_window(stack, client):
     ещё не началась или уже закончилась (планировщик её ещё не закрыл) — нет
     оффера."""
     now = datetime.now(UTC)
-    future = await _seed_campaign(stack, {"5651": None}, segments=(26,),
-                                  start=now + timedelta(days=1))
-    ended = await _seed_campaign(stack, {"5921": None}, segments=(26,),
-                                 start=now - timedelta(days=30),
-                                 end=now - timedelta(hours=1))
+    future = await _seed_campaign(
+        stack, {"5651": None}, segments=(26,), start=now + timedelta(days=1)
+    )
+    ended = await _seed_campaign(
+        stack,
+        {"5921": None},
+        segments=(26,),
+        start=now - timedelta(days=30),
+        end=now - timedelta(hours=1),
+    )
     current = await _seed_campaign(stack, {"5942": None}, segments=(26,))
     uid = await _seed_user(stack, segment_id=26)
     offers = await _offers_both(client, uid)
@@ -721,15 +798,19 @@ async def test_best_eligible_rate_wins_per_mcc(stack, client):
     """B42: на MCC — лучшая ставка среди ПОЛОЖЕННЫХ клиенту кампаний (раньше
     DISTINCT ON брал самую свежую по start_date, не глядя на таргетинг)."""
     now = datetime.now(UTC)
-    await _seed_campaign(stack, {"5499": None}, segments=(28,), rate="3.00",
-                         start=now - timedelta(hours=1))
-    best = await _seed_campaign(stack, {"5499": None}, segments=(28,), rate="7.00",
-                                start=now - timedelta(days=10))
-    eligible = await _seed_campaign(stack, {"7011": None}, segments=(28,), rate="4.00",
-                                    start=now - timedelta(days=10))
+    await _seed_campaign(
+        stack, {"5499": None}, segments=(28,), rate="3.00", start=now - timedelta(hours=1)
+    )
+    best = await _seed_campaign(
+        stack, {"5499": None}, segments=(28,), rate="7.00", start=now - timedelta(days=10)
+    )
+    eligible = await _seed_campaign(
+        stack, {"7011": None}, segments=(28,), rate="4.00", start=now - timedelta(days=10)
+    )
     # Ставка выше и старт свежее, но клиенту сегмента 28 не положена.
-    await _seed_campaign(stack, {"7011": None}, segments=(29,), rate="9.00",
-                         start=now - timedelta(hours=1))
+    await _seed_campaign(
+        stack, {"7011": None}, segments=(29,), rate="9.00", start=now - timedelta(hours=1)
+    )
     uid = await _seed_user(stack, segment_id=28)
     offers = await _offers_both(client, uid)
     assert offers["5499"] == best
@@ -742,18 +823,21 @@ async def test_budget_and_daily_limit(stack, client):
     нет оффера."""
     now = datetime.now(UTC)
     payer = await _seed_user(stack, segment_id=30)
-    used_up = await _seed_campaign(stack, {"7832": None}, segments=(30,),
-                                   daily_limit="300", budget_spent="300")
+    used_up = await _seed_campaign(
+        stack, {"7832": None}, segments=(30,), daily_limit="300", budget_spent="300"
+    )
     await _seed_accrual(stack, used_up, payer, "7832", "300", now)
-    fresh_day = await _seed_campaign(stack, {"5611": None}, segments=(30,),
-                                     daily_limit="300", budget_spent="300")
+    fresh_day = await _seed_campaign(
+        stack, {"5611": None}, segments=(30,), daily_limit="300", budget_spent="300"
+    )
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    await _seed_accrual(stack, fresh_day, payer, "5611", "300",
-                        midnight - timedelta(minutes=1))
-    await _seed_campaign(stack, {"5641": None}, segments=(30,),
-                         budget_total="1000", budget_spent="1000")
-    await _seed_campaign(stack, {"5722": None}, segments=(30,),
-                         budget_total="1000", budget_spent="999.50")
+    await _seed_accrual(stack, fresh_day, payer, "5611", "300", midnight - timedelta(minutes=1))
+    await _seed_campaign(
+        stack, {"5641": None}, segments=(30,), budget_total="1000", budget_spent="1000"
+    )
+    await _seed_campaign(
+        stack, {"5722": None}, segments=(30,), budget_total="1000", budget_spent="999.50"
+    )
 
     uid = await _seed_user(stack, segment_id=30)
     offers = await _offers_both(client, uid)
@@ -769,10 +853,8 @@ async def test_per_category_minimum(stack, client):
     Две кампании, а не две категории одной: R3 (anti-fatigue) ключуется
     по (клиент, кампания) и за одну выдачу пропускает кампанию лишь на
     одном MCC."""
-    category_min = await _seed_campaign(stack, {"5712": "1000"},
-                                        segments=(31,), min_amount="100")
-    campaign_min = await _seed_campaign(stack, {"5814": None},
-                                        segments=(31,), min_amount="100")
+    category_min = await _seed_campaign(stack, {"5712": "1000"}, segments=(31,), min_amount="100")
+    campaign_min = await _seed_campaign(stack, {"5814": None}, segments=(31,), min_amount="100")
     below = await _seed_user(stack, segment_id=31)
     offers = await _offers(client, below, transaction_amount=500)
     assert offers["5814"] == campaign_min
@@ -792,7 +874,7 @@ async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     выдача отдаёт популярные категории, explain — 404 (объяснять нечего)."""
     from app.candidate_gen import POPULAR_FALLBACK
 
-    unknown = await _seed_user(stack, with_features=False)   # клиент есть, ETL ещё не был
+    unknown = await _seed_user(stack, with_features=False)  # клиент есть, ETL ещё не был
     resp = await _call(client, f"/recommendations/{unknown}?top_k=20", MOBILE)
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -802,8 +884,9 @@ async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     mccs = [it["mcc_code"] for it in body["recommendations"]]
     assert sorted(mccs) == sorted(CAMPAIGN_MCCS)
     assert mccs == [m for m in POPULAR_FALLBACK if m in CAMPAIGN_MCCS]
-    assert all(it["top_factors"] == {} and it["recommendation_id"]
-               for it in body["recommendations"])
+    assert all(
+        it["top_factors"] == {} and it["recommendation_id"] for it in body["recommendations"]
+    )
     assert await stack["redis"].get(f"features:{unknown}") is None
 
     resp = await _call(client, f"/recommendations/{unknown}/explain", CAMPAIGN_MANAGER)
@@ -819,7 +902,7 @@ async def test_concurrent_serving_shows_each_offer_once(stack, client):
     uid = await _seed_user(stack)
     answers = await asyncio.gather(*(_offers(client, uid) for _ in range(6)))
     shown = [cid for offers in answers for cid in offers.values()]
-    assert sorted(shown) == sorted(stack["campaigns"].values())   # каждый — ровно раз
+    assert sorted(shown) == sorted(stack["campaigns"].values())  # каждый — ровно раз
     r = stack["redis"]
     assert await r.get(f"rec_count:{uid}") == str(len(shown))
     assert 0 < await r.ttl(f"rec_count:{uid}") <= 24 * 3600
@@ -837,8 +920,10 @@ async def test_ml_limits_apply_by_users_segment_from_postgres(stack, client):
         await stack["redis"].set(f"features:{uid}", json.dumps(no_segment))
 
     r = stack["redis"]
-    await r.set("ml_limits:snapshot", json.dumps(
-        {"global_enabled": True, "buckets": {"premium": {"enabled": False}}}))
+    await r.set(
+        "ml_limits:snapshot",
+        json.dumps({"global_enabled": True, "buckets": {"premium": {"enabled": False}}}),
+    )
     ml_rate_cap._reset_cache()
     try:
         assert await _offers(client, premium) == {}
@@ -852,9 +937,10 @@ async def test_best_campaign_is_chosen_among_those_fitting_amount_and_channel(st
     """B42: на MCC две кампании — 10% (минимум 5000 ₽, только ONLINE) и 4%
     (минимум 100 ₽, все каналы). Покупка на 500 ₽ или на POS: раньше
     выбиралась 10%, R2/R5 её отсекали — оффера не было вовсе."""
-    mcc = "5732"            # свой сегмент 27: кампании других тестов не видны
-    rich = await _seed_campaign(stack, {mcc: "5000"}, rate="10.00",
-                                channels=["ONLINE"], segments=(27,))
+    mcc = "5732"  # свой сегмент 27: кампании других тестов не видны
+    rich = await _seed_campaign(
+        stack, {mcc: "5000"}, rate="10.00", channels=["ONLINE"], segments=(27,)
+    )
     plain = await _seed_campaign(stack, {mcc: "100"}, rate="4.00", segments=(27,))
 
     async def offer(**params):
@@ -863,7 +949,7 @@ async def test_best_campaign_is_chosen_among_those_fitting_amount_and_channel(st
         uid = await _seed_user(stack, segment_id=27)
         return (await _offers(client, uid, **params)).get(mcc)
 
-    assert await offer() == rich                                   # без контекста
+    assert await offer() == rich  # без контекста
     assert await offer(transaction_amount=6000, channel="ONLINE") == rich
     assert await offer(transaction_amount=500) == plain
     assert await offer(transaction_amount=6000, channel="POS") == plain
@@ -882,19 +968,20 @@ async def test_r7_falls_back_to_postgres_limits_when_snapshot_is_missing(stack, 
     fits = await _seed_campaign(stack, {"5921": None}, segments=(8,), rate="6.00")
 
     offers = await _offers(client, await _seed_user(stack, segment_id=8), explain=True)
-    assert "5651" not in offers                       # выше потолка корзины mass
+    assert "5651" not in offers  # выше потолка корзины mass
     assert offers["5921"] == fits
 
     async def global_enabled(value: bool) -> None:
         async with stack["engine"].begin() as conn:
-            await conn.execute(text("UPDATE ml_limits SET enabled = :v "
-                                    "WHERE segment_bucket = '__global__'"), {"v": value})
+            await conn.execute(
+                text("UPDATE ml_limits SET enabled = :v " "WHERE segment_bucket = '__global__'"),
+                {"v": value},
+            )
         ml_rate_cap._reset_cache()
 
     await global_enabled(False)
     try:
-        assert await _offers(client, await _seed_user(stack, segment_id=8),
-                             explain=True) == {}
+        assert await _offers(client, await _seed_user(stack, segment_id=8), explain=True) == {}
     finally:
         await global_enabled(True)
 
@@ -910,18 +997,24 @@ async def test_category_with_an_active_accepted_offer_is_not_offered(stack, clie
 
     rid = str(uuid.uuid4())
     async with stack["engine"].begin() as conn:
-        await conn.execute(text("""
+        await conn.execute(
+            text("""
             INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
                                          model_score, response_status, responded_at, expires_at)
             VALUES (:r, :u, :c, :m, 0.5, 'ACCEPTED', now(), now() + interval '2 days')
-        """), {"r": rid, "u": uid, "c": cid, "m": mcc})
+        """),
+            {"r": rid, "u": uid, "c": cid, "m": mcc},
+        )
     assert mcc not in await _offers(client, uid, explain=True)
     assert mcc not in await _offers(client, uid)
 
-    async with stack["engine"].begin() as conn:       # покупка оплачена — снова можно
-        await conn.execute(text("""
+    async with stack["engine"].begin() as conn:  # покупка оплачена — снова можно
+        await conn.execute(
+            text("""
             INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
                 transaction_id, mcc_code, transaction_amount, cashback_amount)
             VALUES (:u, :c, :r, :t, :m, 1000, 50)
-        """), {"u": uid, "c": cid, "r": rid, "t": f"rec-it-{rid}", "m": mcc})
+        """),
+            {"u": uid, "c": cid, "r": rid, "t": f"rec-it-{rid}", "m": mcc},
+        )
     assert mcc in await _offers(client, uid)

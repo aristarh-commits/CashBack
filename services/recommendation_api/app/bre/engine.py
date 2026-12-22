@@ -1,4 +1,5 @@
 """BRE orchestrator — runs the six rules in priority order with early exit."""
+
 from __future__ import annotations
 
 from typing import Awaitable, Callable
@@ -26,13 +27,13 @@ ReleaseFn = Callable[[RuleContext, RuleResult], Awaitable[None]]
 # R7 стоит после чистых ctx-проверок (R1/R2) и перед Redis-тяжёлыми
 # R3/R4: он читает лишь кэшированный в памяти процесса снапшот лимитов.
 DEFAULT_RULES: list[tuple[str, RuleFn]] = [
-    ("R1_category_exclusion",   category_exclusion.evaluate),
-    ("R2_min_transaction",      min_transaction.evaluate),
-    ("R7_ml_rate_cap",          ml_rate_cap.evaluate),
-    ("R3_anti_fatigue",         anti_fatigue.evaluate),
-    ("R4_frequency_gate",       frequency_gate.evaluate),
+    ("R1_category_exclusion", category_exclusion.evaluate),
+    ("R2_min_transaction", min_transaction.evaluate),
+    ("R7_ml_rate_cap", ml_rate_cap.evaluate),
+    ("R3_anti_fatigue", anti_fatigue.evaluate),
+    ("R4_frequency_gate", frequency_gate.evaluate),
     ("R5_channel_applicability", channel_applicability.evaluate),
-    ("R6_budget_reservation",   budget_reservation.evaluate),
+    ("R6_budget_reservation", budget_reservation.evaluate),
 ]
 
 # B28: R3/R4 record a show in Redis (recent_offer:*, rec_count:*), but
@@ -43,7 +44,7 @@ DEFAULT_RULES: list[tuple[str, RuleFn]] = [
 # concurrent request got there first) the candidate is rejected by that
 # rule and the claims already made are released, in reverse order.
 _CLAIM: dict[str, ClaimFn] = {
-    anti_fatigue.RULE_NAME:   anti_fatigue.claim,
+    anti_fatigue.RULE_NAME: anti_fatigue.claim,
     frequency_gate.RULE_NAME: frequency_gate.claim,
 }
 _RELEASE: dict[str, ReleaseFn] = {
@@ -81,7 +82,8 @@ class BusinessRulesEngine:
                     if release is not None:
                         await release(ctx, done)
                 return RuleResult.reject(
-                    result.rule, reason="claimed concurrently by another request",
+                    result.rule,
+                    reason="claimed concurrently by another request",
                     concurrent=True,
                 )
             claimed.append(result)

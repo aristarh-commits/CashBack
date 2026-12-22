@@ -18,6 +18,7 @@
 
 Redis — ``CM_IT_REDIS_URL`` или одноразовый testcontainers-Redis.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -48,11 +49,25 @@ async def _sql(engine, sql: str, **params):
         return result.fetchall() if result.returns_rows else None
 
 
-async def _campaign(engine, *, status="ACTIVE", start=None, end=None, segs=(5,),
-                    rate="5.00", budget="10000", spent="0", daily_limit=None,
-                    rfm=(None, None), mccs=("5411",), archived=False) -> uuid.UUID:
+async def _campaign(
+    engine,
+    *,
+    status="ACTIVE",
+    start=None,
+    end=None,
+    segs=(5,),
+    rate="5.00",
+    budget="10000",
+    spent="0",
+    daily_limit=None,
+    rfm=(None, None),
+    mccs=("5411",),
+    archived=False,
+) -> uuid.UUID:
     cid = uuid.uuid4()
-    await _sql(engine, """
+    await _sql(
+        engine,
+        """
         INSERT INTO cashback_campaigns
                (campaign_id, name, target_segment_ids, cashback_rate, budget_total,
                 budget_spent, status, start_date, end_date, daily_limit,
@@ -60,31 +75,54 @@ async def _campaign(engine, *, status="ACTIVE", start=None, end=None, segs=(5,),
         VALUES (:cid, :name, :segs, :rate, :budget, :spent,
                 CAST(:status AS campaign_status), :start, :end, :daily,
                 :rfm_min, :rfm_max, CASE WHEN :archived THEN now() END)""",
-               cid=cid, name=f"c-{cid.hex[:8]}", segs=list(segs), rate=Decimal(rate),
-               budget=Decimal(budget), spent=Decimal(spent), status=status,
-               start=start or _now() - timedelta(days=1),
-               end=end or _now() + timedelta(days=30),
-               daily=Decimal(daily_limit) if daily_limit else None,
-               rfm_min=rfm[0], rfm_max=rfm[1], archived=archived)
+        cid=cid,
+        name=f"c-{cid.hex[:8]}",
+        segs=list(segs),
+        rate=Decimal(rate),
+        budget=Decimal(budget),
+        spent=Decimal(spent),
+        status=status,
+        start=start or _now() - timedelta(days=1),
+        end=end or _now() + timedelta(days=30),
+        daily=Decimal(daily_limit) if daily_limit else None,
+        rfm_min=rfm[0],
+        rfm_max=rfm[1],
+        archived=archived,
+    )
     for mcc in mccs:
-        await _sql(engine, "INSERT INTO campaign_categories (campaign_id, mcc_code) "
-                           "VALUES (:cid, :mcc)", cid=cid, mcc=mcc)
+        await _sql(
+            engine,
+            "INSERT INTO campaign_categories (campaign_id, mcc_code) " "VALUES (:cid, :mcc)",
+            cid=cid,
+            mcc=mcc,
+        )
     return cid
 
 
 async def _user(engine, *, segment=5, rfm=3, consents=("GRANTED",)) -> uuid.UUID:
     """Клиент; ``consents`` — история согласий по порядку (последнее — в силе)."""
     uid = uuid.uuid4()
-    await _sql(engine, "INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
-                       "VALUES (:uid, :ext, :seg, :rfm)",
-               uid=uid, ext=f"u-{uid.hex[:12]}", seg=segment, rfm=rfm)
+    await _sql(
+        engine,
+        "INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
+        "VALUES (:uid, :ext, :seg, :rfm)",
+        uid=uid,
+        ext=f"u-{uid.hex[:12]}",
+        seg=segment,
+        rfm=rfm,
+    )
     for i, status in enumerate(consents):
-        await _sql(engine, """
+        await _sql(
+            engine,
+            """
             INSERT INTO user_consents (user_id, consent_type, status, document_version,
                                        created_at)
             VALUES (:uid, 'personalised_cashback', CAST(:st AS consent_status), 'v1',
                     now() - make_interval(days => :ago))""",
-                   uid=uid, st=status, ago=len(consents) - i)
+            uid=uid,
+            st=status,
+            ago=len(consents) - i,
+        )
     return uid
 
 
@@ -92,33 +130,50 @@ async def _accrual(engine, uid, cid, amount: str, *, at=None, with_offer=True) -
     rid = None
     if with_offer:
         rid = uuid.uuid4()
-        await _sql(engine, """
+        await _sql(
+            engine,
+            """
             INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
                                          model_score, response_status, expires_at)
             VALUES (:rid, :uid, :cid, '5411', 0.9, 'ACCEPTED', now() + interval '1 day')""",
-                   rid=rid, uid=uid, cid=cid)
-    await _sql(engine, """
+            rid=rid,
+            uid=uid,
+            cid=cid,
+        )
+    await _sql(
+        engine,
+        """
         INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
                                        transaction_id, mcc_code, transaction_amount,
                                        cashback_amount, accrued_at)
         VALUES (:uid, :cid, :rid, :tx, '5411', 1000, :amount, COALESCE(:at, now()))""",
-               uid=uid, cid=cid, rid=rid, tx=f"tx-{uuid.uuid4().hex}",
-               amount=Decimal(amount), at=at)
+        uid=uid,
+        cid=cid,
+        rid=rid,
+        tx=f"tx-{uuid.uuid4().hex}",
+        amount=Decimal(amount),
+        at=at,
+    )
 
 
 async def _status(engine, cid) -> str:
-    ((status,),) = await _sql(engine, "SELECT status::text FROM cashback_campaigns "
-                                      "WHERE campaign_id = :cid", cid=cid)
+    ((status,),) = await _sql(
+        engine, "SELECT status::text FROM cashback_campaigns " "WHERE campaign_id = :cid", cid=cid
+    )
     return status
 
 
 async def _ledger(engine, cid):
-    return await _sql(engine, """
+    return await _sql(
+        engine,
+        """
         SELECT count(*), COALESCE(sum(cashback_amount), 0),
                (SELECT count(*) FROM recommendations r WHERE r.campaign_id = :cid),
                (SELECT count(*) FROM campaign_categories cc WHERE cc.campaign_id = :cid),
                (SELECT count(*) FROM cashback_campaigns c WHERE c.campaign_id = :cid)
-          FROM cashback_accruals WHERE campaign_id = :cid""", cid=cid)
+          FROM cashback_accruals WHERE campaign_id = :cid""",
+        cid=cid,
+    )
 
 
 # ── B24: удаление и архив ────────────────────────────────────────────────────
@@ -129,23 +184,28 @@ async def test_delete_campaign_with_accruals_is_409_and_ledger_intact(stack, sta
     cid = await _campaign(stack.engine, status=status)
     uid = await _user(stack.engine)
     await _accrual(stack.engine, uid, cid, "75.00")
-    await _accrual(stack.engine, uid, cid, "25.00", with_offer=False)   # legacy
+    await _accrual(stack.engine, uid, cid, "25.00", with_offer=False)  # legacy
     before = await _ledger(stack.engine, cid)
     assert before == [(2, Decimal("100.00"), 1, 1, 1)]
 
     r = await stack.client.delete(f"/campaigns/{cid}")
     assert r.status_code == 409, r.text
     assert r.json() == {"detail": HISTORY}
-    assert await _ledger(stack.engine, cid) == before        # ничего не удалено
+    assert await _ledger(stack.engine, cid) == before  # ничего не удалено
 
 
 async def test_delete_draft_with_only_recommendations_is_409(stack):
     cid = await _campaign(stack.engine, status="DRAFT")
     uid = await _user(stack.engine)
-    await _sql(stack.engine, """
+    await _sql(
+        stack.engine,
+        """
         INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score,
                                      expires_at)
-        VALUES (:uid, :cid, '5411', 0.5, now() + interval '1 day')""", uid=uid, cid=cid)
+        VALUES (:uid, :cid, '5411', 0.5, now() + interval '1 day')""",
+        uid=uid,
+        cid=cid,
+    )
     r = await stack.client.delete(f"/campaigns/{cid}")
     assert (r.status_code, r.json()) == (409, {"detail": HISTORY})
     assert (await _ledger(stack.engine, cid))[0][2:] == (1, 1, 1)
@@ -194,12 +254,19 @@ async def test_archive_hides_campaign_and_freezes_its_status(stack):
 
     listed = {c["campaign_id"] for c in (await stack.client.get("/campaigns")).json()}
     assert listed == {str(active), str(draft)}
-    with_archive = (await stack.client.get("/campaigns",
-                                           params={"include_archived": "true"})).json()
+    with_archive = (
+        await stack.client.get("/campaigns", params={"include_archived": "true"})
+    ).json()
     assert {c["campaign_id"] for c in with_archive} == {
-        str(paused), str(completed), str(active), str(draft)}
+        str(paused),
+        str(completed),
+        str(active),
+        str(draft),
+    }
     assert {c["campaign_id"] for c in with_archive if c["archived_at"]} == {
-        str(paused), str(completed)}
+        str(paused),
+        str(completed),
+    }
     # архивная кампания не возвращается в работу
     r = await stack.client.patch(f"/campaigns/{paused}/status", params={"action": "activate"})
     assert (r.status_code, r.json()["detail"]) == (409, "campaign is archived")
@@ -221,8 +288,12 @@ async def test_active_list_hides_archived_unless_asked(stack):
 # ── B25: окно дат при активации ───────────────────────────────────────────────
 @pytest.mark.parametrize("status", ["DRAFT", "PAUSED"])
 async def test_activate_after_end_date_is_409(stack, status):
-    cid = await _campaign(stack.engine, status=status, start=_now() - timedelta(days=30),
-                          end=_now() - timedelta(minutes=1))
+    cid = await _campaign(
+        stack.engine,
+        status=status,
+        start=_now() - timedelta(days=30),
+        end=_now() - timedelta(minutes=1),
+    )
     r = await stack.client.patch(f"/campaigns/{cid}/status", params={"action": "activate"})
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == "campaign has already ended (end_date has passed)"
@@ -230,8 +301,9 @@ async def test_activate_after_end_date_is_409(stack, status):
 
 
 async def test_activate_before_start_date_is_allowed_but_pays_from_start(stack):
-    future = await _campaign(stack.engine, status="DRAFT",
-                             start=_now() + timedelta(days=2), segs=())
+    future = await _campaign(
+        stack.engine, status="DRAFT", start=_now() + timedelta(days=2), segs=()
+    )
     running = await _campaign(stack.engine, status="DRAFT", segs=())
     uid = await _user(stack.engine)
 
@@ -273,38 +345,49 @@ async def test_activate_racing_scheduler_complete_keeps_completed(stack, stall):
             return row
 
         async def execute(self, statement, *args, **kwargs):
-            if (stall == "before_write" and isinstance(statement, Update)
-                    and statement.table.name == "cashback_campaigns"):
+            if (
+                stall == "before_write"
+                and isinstance(statement, Update)
+                and statement.table.name == "cashback_campaigns"
+            ):
                 paused.set()
                 await release.wait()
             return await super().execute(statement, *args, **kwargs)
 
     stack.app.state.sessionmaker = async_sessionmaker(
-        stack.engine, class_=_StallingSession, expire_on_commit=False)
+        stack.engine, class_=_StallingSession, expire_on_commit=False
+    )
     end = _now() + timedelta(seconds=1.5)
     cid = await _campaign(stack.engine, status="PAUSED", end=end)
 
-    activate = asyncio.create_task(stack.client.patch(
-        f"/campaigns/{cid}/status", params={"action": "activate"}))
-    await asyncio.wait_for(paused.wait(), timeout=10)   # прочитал PAUSED
+    activate = asyncio.create_task(
+        stack.client.patch(f"/campaigns/{cid}/status", params={"action": "activate"})
+    )
+    await asyncio.wait_for(paused.wait(), timeout=10)  # прочитал PAUSED
     await asyncio.sleep((end - _now()).total_seconds() + 0.2)
-    assert await complete_expired_campaigns(stack.engine) == 1    # планировщик успел
+    assert await complete_expired_campaigns(stack.engine) == 1  # планировщик успел
     release.set()
     r = await asyncio.wait_for(activate, timeout=10)
 
     assert r.status_code == 409, r.text
-    assert r.json()["detail"] == {
-        "after_read": "campaign has already ended (end_date has passed)",
-        "before_write": "campaign changed concurrently (expected status PAUSED) "
-                        "— reload and retry",
-    }[stall]
+    assert (
+        r.json()["detail"]
+        == {
+            "after_read": "campaign has already ended (end_date has passed)",
+            "before_write": "campaign changed concurrently (expected status PAUSED) "
+            "— reload and retry",
+        }[stall]
+    )
     assert await _status(stack.engine, cid) == "COMPLETED"
 
 
 async def _waiting_on_a_lock(engine) -> bool:
-    ((waiting,),) = await _sql(engine, """
+    ((waiting,),) = await _sql(
+        engine,
+        """
         SELECT count(*) FROM pg_stat_activity
-         WHERE datname = current_database() AND wait_event_type = 'Lock'""")
+         WHERE datname = current_database() AND wait_event_type = 'Lock'""",
+    )
     return waiting > 0
 
 
@@ -315,17 +398,27 @@ async def test_draft_edit_racing_activate_does_not_touch_the_live_campaign(stack
     from sqlalchemy import text
 
     cid = await _campaign(stack.engine, status="DRAFT", mccs=("5411",))
-    async with stack.engine.connect() as activate:        # activate: CAS, не закоммичен
+    async with stack.engine.connect() as activate:  # activate: CAS, не закоммичен
         await activate.begin()
-        moved = await activate.execute(text(
-            "UPDATE cashback_campaigns SET status = 'ACTIVE' "
-            "WHERE campaign_id = :cid AND status = 'DRAFT' RETURNING campaign_id"),
-            {"cid": cid})
+        moved = await activate.execute(
+            text(
+                "UPDATE cashback_campaigns SET status = 'ACTIVE' "
+                "WHERE campaign_id = :cid AND status = 'DRAFT' RETURNING campaign_id"
+            ),
+            {"cid": cid},
+        )
         assert moved.first() is not None
-        edit = asyncio.create_task(stack.client.patch(f"/campaigns/{cid}", json={
-            "cashback_rate": "50.00", "min_transaction_amount": "0",
-            "mcc_codes": ["5411", "5812"]}))
-        for _ in range(100):                               # правка ждёт строку
+        edit = asyncio.create_task(
+            stack.client.patch(
+                f"/campaigns/{cid}",
+                json={
+                    "cashback_rate": "50.00",
+                    "min_transaction_amount": "0",
+                    "mcc_codes": ["5411", "5812"],
+                },
+            )
+        )
+        for _ in range(100):  # правка ждёт строку
             if await _waiting_on_a_lock(stack.engine) or edit.done():
                 break
             await asyncio.sleep(0.05)
@@ -334,12 +427,16 @@ async def test_draft_edit_racing_activate_does_not_touch_the_live_campaign(stack
 
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == "only DRAFT campaigns are editable (status=ACTIVE)"
-    assert await _sql(stack.engine, """
+    assert await _sql(
+        stack.engine,
+        """
         SELECT c.status::text, c.cashback_rate, c.min_transaction_amount,
                array_agg(cc.mcc_code::text ORDER BY cc.mcc_code)
           FROM cashback_campaigns c JOIN campaign_categories cc USING (campaign_id)
          WHERE c.campaign_id = :cid
-         GROUP BY 1, 2, 3""", cid=cid) == [("ACTIVE", Decimal("5.00"), None, ["5411"])]
+         GROUP BY 1, 2, 3""",
+        cid=cid,
+    ) == [("ACTIVE", Decimal("5.00"), None, ["5411"])]
     # без гонки черновик по-прежнему правится
     draft = await _campaign(stack.engine, status="DRAFT")
     r = await stack.client.patch(f"/campaigns/{draft}", json={"cashback_rate": "7.00"})
@@ -361,8 +458,12 @@ async def test_status_guard_trigger_is_the_last_line_and_maps_to_409(stack, monk
 
 async def test_regular_transitions_still_work(stack):
     cid = await _campaign(stack.engine, status="DRAFT")
-    for action, status in [("activate", "ACTIVE"), ("pause", "PAUSED"),
-                           ("activate", "ACTIVE"), ("complete", "COMPLETED")]:
+    for action, status in [
+        ("activate", "ACTIVE"),
+        ("pause", "PAUSED"),
+        ("activate", "ACTIVE"),
+        ("complete", "COMPLETED"),
+    ]:
         r = await stack.client.patch(f"/campaigns/{cid}/status", params={"action": action})
         assert (r.status_code, r.json()["current"]) == (200, status), r.text
         assert await _status(stack.engine, cid) == status
@@ -382,12 +483,18 @@ async def test_budget_view_reports_today_spend_in_utc(stack):
 
     r = await stack.client.get(f"/campaigns/{cid}/budget")
     assert r.status_code == 200, r.text
-    body = {k: (Decimal(v) if k != "campaign_id" and v is not None else v)
-            for k, v in r.json().items()}
-    assert body == {"campaign_id": str(cid), "budget_total": Decimal("1000"),
-                    "budget_spent": Decimal("300"), "remaining": Decimal("700"),
-                    "daily_limit": Decimal("200"), "spent_today": Decimal("120"),
-                    "remaining_today": Decimal("80")}
+    body = {
+        k: (Decimal(v) if k != "campaign_id" and v is not None else v) for k, v in r.json().items()
+    }
+    assert body == {
+        "campaign_id": str(cid),
+        "budget_total": Decimal("1000"),
+        "budget_spent": Decimal("300"),
+        "remaining": Decimal("700"),
+        "daily_limit": Decimal("200"),
+        "spent_today": Decimal("120"),
+        "remaining_today": Decimal("80"),
+    }
     r = await stack.client.get(f"/campaigns/{plain}/budget")
     assert r.json()["daily_limit"] is None and r.json()["remaining_today"] is None
     assert Decimal(r.json()["spent_today"]) == 0
@@ -395,8 +502,11 @@ async def test_budget_view_reports_today_spend_in_utc(stack):
     # «резервирования» больше нет: бюджет меняет только начисление
     gone = await stack.client.post(f"/campaigns/{cid}/budget/check", json={"amount": "10"})
     assert gone.status_code in (404, 405)
-    ((spent,),) = await _sql(stack.engine, "SELECT budget_spent FROM cashback_campaigns "
-                                           "WHERE campaign_id = :cid", cid=cid)
+    ((spent,),) = await _sql(
+        stack.engine,
+        "SELECT budget_spent FROM cashback_campaigns " "WHERE campaign_id = :cid",
+        cid=cid,
+    )
     assert spent == Decimal("300.00")
 
 
@@ -404,16 +514,17 @@ async def test_budget_view_reports_today_spend_in_utc(stack):
 async def test_applicable_is_exactly_eligible_campaigns(stack):
     e = stack.engine
     best = await _campaign(e, segs=(), rate="7.00", mccs=("5812",))
-    both = await _campaign(e, segs=(5,), rate="5.00", mccs=("5411", "5812"),
-                           budget="1000", spent="250")
+    both = await _campaign(
+        e, segs=(5,), rate="5.00", mccs=("5411", "5812"), budget="1000", spent="250"
+    )
     # ни одна из этих не положена клиенту — по разным правилам eligibility
-    await _campaign(e, segs=(7,))                                   # чужой сегмент
-    await _campaign(e, rfm=(4, 5))                                  # RFM 3 вне [4, 5]
-    await _campaign(e, start=_now() + timedelta(days=2))            # ещё не началась
-    await _campaign(e, archived=True)                               # в архиве
-    await _campaign(e, status="PAUSED")                             # не ACTIVE
-    await _campaign(e, budget="100", spent="100")                   # бюджет исчерпан
-    capped = await _campaign(e, daily_limit="100")                  # дневной лимит
+    await _campaign(e, segs=(7,))  # чужой сегмент
+    await _campaign(e, rfm=(4, 5))  # RFM 3 вне [4, 5]
+    await _campaign(e, start=_now() + timedelta(days=2))  # ещё не началась
+    await _campaign(e, archived=True)  # в архиве
+    await _campaign(e, status="PAUSED")  # не ACTIVE
+    await _campaign(e, budget="100", spent="100")  # бюджет исчерпан
+    capped = await _campaign(e, daily_limit="100")  # дневной лимит
     ok = await _user(e, segment=5, rfm=3, consents=("GRANTED",))
     revoked = await _user(e, segment=5, rfm=3, consents=("GRANTED", "REVOKED"))
     await _accrual(e, revoked, capped, "100.00")
@@ -421,7 +532,9 @@ async def test_applicable_is_exactly_eligible_campaigns(stack):
     r = await stack.client.get(f"/campaigns/applicable/{ok}")
     assert r.status_code == 200, r.text
     assert [(c["campaign_id"], c["mcc_codes"]) for c in r.json()] == [
-        (str(best), ["5812"]), (str(both), ["5411", "5812"])]
+        (str(best), ["5812"]),
+        (str(both), ["5411", "5812"]),
+    ]
     assert Decimal(r.json()[1]["remaining_budget"]) == Decimal("750")
     # отозванное согласие (последняя запись) — ничего, хотя GRANTED было
     assert (await stack.client.get(f"/campaigns/applicable/{revoked}")).json() == []
@@ -439,13 +552,19 @@ async def test_scheduler_jobs_on_head_schema(stack):
 
     e = stack.engine
     ended = await _campaign(e, start=_now() - timedelta(days=9), end=_now() - timedelta(hours=1))
-    ended_paused = await _campaign(e, status="PAUSED", start=_now() - timedelta(days=9),
-                                   end=_now() - timedelta(minutes=5))
-    ended_archived = await _campaign(e, status="PAUSED", start=_now() - timedelta(days=9),
-                                     end=_now() - timedelta(minutes=5), archived=True)
+    ended_paused = await _campaign(
+        e, status="PAUSED", start=_now() - timedelta(days=9), end=_now() - timedelta(minutes=5)
+    )
+    ended_archived = await _campaign(
+        e,
+        status="PAUSED",
+        start=_now() - timedelta(days=9),
+        end=_now() - timedelta(minutes=5),
+        archived=True,
+    )
     capped = await _campaign(e, daily_limit="100")
     uid = await _user(e)
-    await _accrual(e, uid, capped, "150.00")                        # лимит дня превышен
+    await _accrual(e, uid, capped, "150.00")  # лимит дня превышен
 
     def _failures(job):
         return REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": job}) or 0
@@ -454,12 +573,12 @@ async def test_scheduler_jobs_on_head_schema(stack):
     before = {name: _failures(name) for name, _, _ in sched.jobs()}
     for name, job, _ in sched.jobs():
         await run_job(name, job)
-    assert {name: _failures(name) for name in before} == before     # SQL верен на head
+    assert {name: _failures(name) for name in before} == before  # SQL верен на head
 
     assert await _status(e, ended) == "COMPLETED"
     assert await _status(e, ended_paused) == "COMPLETED"
-    assert await _status(e, ended_archived) == "PAUSED"   # архив статус не меняет
-    assert await _status(e, capped) == "ACTIVE"     # лимит дня — не пауза (B22)
+    assert await _status(e, ended_archived) == "PAUSED"  # архив статус не меняет
+    assert await _status(e, capped) == "ACTIVE"  # лимит дня — не пауза (B22)
     budget = (await stack.client.get(f"/campaigns/{capped}/budget")).json()
     assert Decimal(budget["remaining_today"]) == 0
 
@@ -475,12 +594,10 @@ async def test_kpis_do_not_count_archived_campaigns(stack):
 
     r = await stack.client.get("/analytics/kpis")
     assert r.status_code == 200, r.text
-    assert (r.json()["campaigns_count"], Decimal(r.json()["budget"])) == (
-        2, Decimal("130000"))
+    assert (r.json()["campaigns_count"], Decimal(r.json()["budget"])) == (2, Decimal("130000"))
     # конкретную архивную кампанию по-прежнему можно запросить явно
     r = await stack.client.get("/analytics/kpis", params={"campaign_id": str(archived)})
-    assert (r.json()["campaigns_count"], Decimal(r.json()["budget"])) == (
-        1, Decimal("100000"))
+    assert (r.json()["campaigns_count"], Decimal(r.json()["budget"])) == (1, Decimal("100000"))
 
 
 # ── B39: ML-лимиты при лежащем Redis ──────────────────────────────────────────
@@ -498,7 +615,7 @@ def redis_url():
 
 
 def _dead_redis_url() -> str:
-    with socket.socket() as s:                  # свободный порт — никто не слушает
+    with socket.socket() as s:  # свободный порт — никто не слушает
         s.bind(("127.0.0.1", 0))
         return f"redis://127.0.0.1:{s.getsockname()[1]}/0"
 
@@ -512,23 +629,38 @@ async def test_ml_limits_put_with_redis_down_is_503_then_republished(stack, redi
     live = Redis.from_url(redis_url, decode_responses=True)
     dead = Redis.from_url(_dead_redis_url(), decode_responses=True)
     await live.delete(SNAPSHOT_KEY)
-    stack.app.state.redis = dead                  # Redis «упал» после логина
+    stack.app.state.redis = dead  # Redis «упал» после логина
     try:
-        r = await stack.client.put("/ml-limits", json={
-            "global_enabled": False,
-            "limits": [{"segment_bucket": "premium", "min_rate": "4", "max_rate": "11",
-                        "daily_budget": "180000"}]})
+        r = await stack.client.put(
+            "/ml-limits",
+            json={
+                "global_enabled": False,
+                "limits": [
+                    {
+                        "segment_bucket": "premium",
+                        "min_rate": "4",
+                        "max_rate": "11",
+                        "daily_budget": "180000",
+                    }
+                ],
+            },
+        )
         assert r.status_code == 503, r.text
-        assert r.json() == {"detail": "saved but not published to the serving path; "
-                                      "it will be retried"}
-        stored = (await stack.client.get("/ml-limits")).json()       # БД сохранила
+        assert r.json() == {
+            "detail": "saved but not published to the serving path; " "it will be retried"
+        }
+        stored = (await stack.client.get("/ml-limits")).json()  # БД сохранила
         assert stored["global_enabled"] is False
         premium = next(x for x in stored["limits"] if x["segment_bucket"] == "premium")
         assert Decimal(premium["max_rate"]) == Decimal("11")
 
         def _failures():
-            return REGISTRY.get_sample_value("scheduler_job_failures_total",
-                                             {"job": "republish-ml-limits"}) or 0
+            return (
+                REGISTRY.get_sample_value(
+                    "scheduler_job_failures_total", {"job": "republish-ml-limits"}
+                )
+                or 0
+            )
 
         # планировщик с тем же лежащим Redis: задача падает, считается, живёт
         before = _failures()
@@ -541,7 +673,7 @@ async def test_ml_limits_put_with_redis_down_is_503_then_republished(stack, redi
                 await asyncio.sleep(0.05)
         finally:
             sched.shutdown()
-        assert _failures() >= before + 2              # повторяется, а не умирает
+        assert _failures() >= before + 2  # повторяется, а не умирает
         assert await live.get(SNAPSHOT_KEY) is None
 
         # Redis вернулся — задача republish-ml-limits доставляет сохранённое
@@ -558,8 +690,7 @@ async def test_ml_limits_put_with_redis_down_is_503_then_republished(stack, redi
             sched.shutdown()
         snap = json.loads(raw)
         assert snap["global_enabled"] is False
-        assert snap["buckets"]["premium"] == {"min_rate": 4.0, "max_rate": 11.0,
-                                              "enabled": True}
+        assert snap["buckets"]["premium"] == {"min_rate": 4.0, "max_rate": 11.0, "enabled": True}
         assert 0 < await live.ttl(SNAPSHOT_KEY) <= 24 * 3600
     finally:
         await live.delete(SNAPSHOT_KEY)

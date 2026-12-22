@@ -13,6 +13,7 @@ B44: push — POST (``pushadd_to_gateway``): заменяются только �
 job'а — пуш без PSI или без версии модели стирал прежние значения
 (алерт ModelDriftDetected и панель версии гасли).
 """
+
 from __future__ import annotations
 
 import os
@@ -58,8 +59,7 @@ def push_ml_metrics(
 
     try:
         pushadd_to_gateway(url, job=JOB_NAME, registry=registry)
-        log.info("ml_metrics_pushed", gateway=url,
-                 max_psi=max_psi, promoted=promoted)
+        log.info("ml_metrics_pushed", gateway=url, max_psi=max_psi, promoted=promoted)
         return True
     except Exception as exc:  # noqa: BLE001 — метрики не важнее обучения
         log.warning("pushgateway_unavailable", gateway=url, error=str(exc))

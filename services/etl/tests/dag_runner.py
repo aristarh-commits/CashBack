@@ -5,6 +5,7 @@ returns a :class:`Node` that remembers its arguments — the same upstream
 edges TaskFlow derives from them. :func:`run` executes the recorded tasks
 in dependency order with Airflow's default ``all_success`` trigger rule.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -37,7 +38,9 @@ def load_dag(monkeypatch) -> dict[str, Node]:
             def call(*args):
                 nodes[fn.__name__] = Node(fn.__name__, fn, args)
                 return nodes[fn.__name__]
+
             return call
+
         return deco
 
     def dag(**_kw):

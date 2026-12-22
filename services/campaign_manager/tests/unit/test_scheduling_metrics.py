@@ -4,6 +4,7 @@ The gauge feeds the ``CampaignBudgetNearlyExhausted`` alert rule, so the
 contract matters: ratio = spent/total per ACTIVE campaign, stale labels
 cleared on every refresh.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -44,7 +45,10 @@ class _FakeEngine:
 
 def _row(cid, name, total, spent):
     return SimpleNamespace(
-        campaign_id=cid, name=name, budget_total=total, budget_spent=spent,
+        campaign_id=cid,
+        name=name,
+        budget_total=total,
+        budget_spent=spent,
     )
 
 
@@ -54,10 +58,12 @@ def _gauge_value(cid, name):
 
 @pytest.mark.asyncio
 async def test_export_sets_ratio_per_campaign():
-    engine = _FakeEngine([
-        _row("c1", "Groceries", 1000, 950),
-        _row("c2", "Pharmacy", 500, 0),
-    ])
+    engine = _FakeEngine(
+        [
+            _row("c1", "Groceries", 1000, 950),
+            _row("c2", "Pharmacy", 500, 0),
+        ]
+    )
     count = await export_budget_metrics(engine)
 
     assert count == 2
@@ -78,8 +84,6 @@ async def test_stale_labels_cleared_on_refresh():
     await export_budget_metrics(_FakeEngine([_row("new", "Running", 100, 10)]))
 
     # Only the fresh campaign remains in the exposition.
-    samples = [
-        s for metric in BUDGET_UTILIZATION.collect() for s in metric.samples
-    ]
+    samples = [s for metric in BUDGET_UTILIZATION.collect() for s in metric.samples]
     label_ids = {s.labels["campaign_id"] for s in samples}
     assert label_ids == {"new"}

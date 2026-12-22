@@ -3,6 +3,7 @@
 Downgrade обязан вернуть схему 008 в точности (сравнение снимков каталога),
 данные — сохраниться (теряются только новые колонки 009).
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -31,7 +32,7 @@ _SNAPSHOT_SQL = {
          WHERE connamespace = 'public'::regnamespace
     """,
     "indexes": "SELECT tablename, indexname, indexdef FROM pg_indexes "
-               "WHERE schemaname = 'public'",
+    "WHERE schemaname = 'public'",
     "functions": """
         SELECT p.proname, pg_get_function_identity_arguments(p.oid),
                pg_get_function_result(p.oid), p.provolatile::text, l.lanname,
@@ -40,7 +41,7 @@ _SNAPSHOT_SQL = {
          WHERE p.pronamespace = 'public'::regnamespace
     """,
     "triggers": "SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) "
-                "FROM pg_trigger WHERE NOT tgisinternal",
+    "FROM pg_trigger WHERE NOT tgisinternal",
     "enums": """
         SELECT t.typname, string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder)
           FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
@@ -75,7 +76,8 @@ def _assert_same(actual: dict, expected: dict) -> None:
 
 
 NEW_IN_009 = {
-    ("users", "rfm_score"), ("cashback_campaigns", "archived_at"),
+    ("users", "rfm_score"),
+    ("cashback_campaigns", "archived_at"),
     ("cashback_accruals", "recommendation_id"),
 }
 
@@ -97,8 +99,10 @@ def test_cycle_on_empty_database_restores_both_schemas(fresh_dsn):
     _assert_same(_snapshot(fresh_dsn), at_head)
 
     run_alembic(fresh_dsn, "downgrade", "base")
-    assert _query(fresh_dsn, "SELECT table_name FROM information_schema.tables "
-                             "WHERE table_schema = 'public'") == [("alembic_version",)]
+    assert _query(
+        fresh_dsn,
+        "SELECT table_name FROM information_schema.tables " "WHERE table_schema = 'public'",
+    ) == [("alembic_version",)]
     run_alembic(fresh_dsn, "upgrade", "009")
     _assert_same(_snapshot(fresh_dsn), at_head)
 
@@ -171,15 +175,27 @@ UPDATE cashback_campaigns c
  WHERE s.campaign_id = c.campaign_id;
 """
 
-_TABLES = ("users", "user_consents", "cashback_campaigns", "campaign_categories",
-           "recommendations", "cashback_accruals", "admin_users", "ml_limits",
-           "role_permissions")
+_TABLES = (
+    "users",
+    "user_consents",
+    "cashback_campaigns",
+    "campaign_categories",
+    "recommendations",
+    "cashback_accruals",
+    "admin_users",
+    "ml_limits",
+    "role_permissions",
+)
 
 
 def _columns_at(dsn: str) -> dict[str, list[str]]:
-    rows = _query(dsn, "SELECT table_name, column_name FROM information_schema.columns "
-                       "WHERE table_schema = 'public' AND table_name = ANY(%s) "
-                       "ORDER BY table_name, ordinal_position", list(_TABLES))
+    rows = _query(
+        dsn,
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = ANY(%s) "
+        "ORDER BY table_name, ordinal_position",
+        list(_TABLES),
+    )
     out: dict[str, list[str]] = {}
     for table, column in rows:
         out.setdefault(table, []).append(column)
@@ -191,9 +207,12 @@ def _fingerprint(dsn: str, columns: dict[str, list[str]]) -> dict[str, tuple]:
     out = {}
     for table, cols in columns.items():
         select = ", ".join(f'"{c}"' for c in cols)
-        out[table] = _query(dsn, f"""
+        out[table] = _query(
+            dsn,
+            f"""
             SELECT count(*), md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), ''))
-              FROM (SELECT {select} FROM {table}) t""")[0]
+              FROM (SELECT {select} FROM {table}) t""",
+        )[0]
     return out
 
 
@@ -205,26 +224,32 @@ def _seeded_008(dsn: str) -> tuple[dict, dict]:
 
 
 def _old_cashback(dsn: str) -> list[tuple]:
-    return _query(dsn, "SELECT campaign_id::text, calculate_cashback(campaign_id, 1500), "
-                       "calculate_cashback(campaign_id, 400) FROM cashback_campaigns "
-                       "ORDER BY 1")
+    return _query(
+        dsn,
+        "SELECT campaign_id::text, calculate_cashback(campaign_id, 1500), "
+        "calculate_cashback(campaign_id, 400) FROM cashback_campaigns "
+        "ORDER BY 1",
+    )
 
 
 def test_upgrade_keeps_seeded_data_and_applies_new_rules(fresh_dsn):
     columns, before = _seeded_008(fresh_dsn)
-    assert before["cashback_accruals"][0] == 12            # 60 офферов, каждый 5-й принят
+    assert before["cashback_accruals"][0] == 12  # 60 офферов, каждый 5-й принят
 
     run_alembic(fresh_dsn, "upgrade", "009")
 
     assert _fingerprint(fresh_dsn, columns) == before
     # каждое старое начисление привязано к офферу, который оно оплатило
     # (сидер: transaction_id = 'seed-' || оффер)
-    assert _query(fresh_dsn, """
+    assert _query(
+        fresh_dsn,
+        """
         SELECT (SELECT count(*) FROM cashback_accruals
                  WHERE transaction_id = 'seed-' || recommendation_id),
                (SELECT count(*) FROM users WHERE rfm_score IS NULL),
                (SELECT count(*) FROM cashback_campaigns WHERE archived_at IS NULL)
-    """) == [(12, 40, 3)]
+    """,
+    ) == [(12, 40, 3)]
 
     # eligibility на сидированных данных: продукты — всем с согласием,
     # минимум категории 500 сильнее минимума кампании 300
@@ -233,21 +258,27 @@ def test_upgrade_keeps_seeded_data_and_applies_new_rules(fresh_dsn):
     eligible = """SELECT campaign_id::text, min_transaction_amount
                     FROM eligible_campaigns(%s, %s, %s, now())"""
     assert _query(fresh_dsn, eligible, user, "5411", None) == [
-        ("10000000-0000-0000-0000-000000000001", Decimal("500.00"))]
+        ("10000000-0000-0000-0000-000000000001", Decimal("500.00"))
+    ]
     assert _query(fresh_dsn, eligible, user, "5411", 400) == []
     assert _query(fresh_dsn, eligible, revoked, "5411", None) == []
-    assert _query(fresh_dsn, eligible, user, "5812", None) == []          # PAUSED
-    assert _query(fresh_dsn, eligible, user, "5541", None) == []          # COMPLETED
-    assert _query(fresh_dsn, "SELECT calculate_cashback(%s, '5411', 400), "
-                             "calculate_cashback(%s, '5499', 400)",
-                  "10000000-0000-0000-0000-000000000001",
-                  "10000000-0000-0000-0000-000000000001") == [(0, Decimal("20.00"))]
+    assert _query(fresh_dsn, eligible, user, "5812", None) == []  # PAUSED
+    assert _query(fresh_dsn, eligible, user, "5541", None) == []  # COMPLETED
+    assert _query(
+        fresh_dsn,
+        "SELECT calculate_cashback(%s, '5411', 400), " "calculate_cashback(%s, '5499', 400)",
+        "10000000-0000-0000-0000-000000000001",
+        "10000000-0000-0000-0000-000000000001",
+    ) == [(0, Decimal("20.00"))]
 
     # оффер, оплаченный до 009, второй раз не платит (B45: ключ, переживший
     # DEL старого listener'а, иначе оплатил бы его снова)
-    (rec_id, rec_user), = _query(fresh_dsn, """
+    ((rec_id, rec_user),) = _query(
+        fresh_dsn,
+        """
         SELECT recommendation_id::text, user_id::text FROM recommendations
-         WHERE response_status = 'ACCEPTED' ORDER BY recommendation_id LIMIT 1""")
+         WHERE response_status = 'ACCEPTED' ORDER BY recommendation_id LIMIT 1""",
+    )
     insert = """INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id,
                     mcc_code, transaction_amount, cashback_amount, recommendation_id)
                 VALUES (%s, '10000000-0000-0000-0000-000000000001', %s, '5411', 1500,
@@ -256,23 +287,33 @@ def test_upgrade_keeps_seeded_data_and_applies_new_rules(fresh_dsn):
         _query(fresh_dsn, insert, rec_user, "live-0", rec_id)
     assert paid_before.value.diag.constraint_name == "uq_accrual_recommendation"
     # новый принятый оффер оплачивается ровно один раз
-    (new_rec,), = _query(fresh_dsn, """
+    ((new_rec,),) = _query(
+        fresh_dsn,
+        """
         INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score,
                                      response_status, expires_at, responded_at)
         VALUES (%s, '10000000-0000-0000-0000-000000000001', '5411', 0.9, 'ACCEPTED',
                 now() + interval '1 day', now())
-        RETURNING recommendation_id::text""", rec_user)
+        RETURNING recommendation_id::text""",
+        rec_user,
+    )
     _query(fresh_dsn, insert, rec_user, "live-1", new_rec)
     with pytest.raises(psycopg2.errors.UniqueViolation):
         _query(fresh_dsn, insert, rec_user, "live-2", new_rec)
 
     # кампания с журналом не удаляется; COMPLETED не «оживает»
     with pytest.raises(psycopg2.errors.ForeignKeyViolation):
-        _query(fresh_dsn, "DELETE FROM cashback_campaigns "
-                          "WHERE campaign_id = '10000000-0000-0000-0000-000000000003'")
+        _query(
+            fresh_dsn,
+            "DELETE FROM cashback_campaigns "
+            "WHERE campaign_id = '10000000-0000-0000-0000-000000000003'",
+        )
     with pytest.raises(psycopg2.errors.CheckViolation):
-        _query(fresh_dsn, "UPDATE cashback_campaigns SET status = 'ACTIVE' "
-                          "WHERE campaign_id = '10000000-0000-0000-0000-000000000003'")
+        _query(
+            fresh_dsn,
+            "UPDATE cashback_campaigns SET status = 'ACTIVE' "
+            "WHERE campaign_id = '10000000-0000-0000-0000-000000000003'",
+        )
 
 
 def test_downgrade_with_new_data_restores_008_and_upgrades_again(fresh_dsn):
@@ -281,7 +322,9 @@ def test_downgrade_with_new_data_restores_008_and_upgrades_again(fresh_dsn):
     run_alembic(fresh_dsn, "upgrade", "009")
 
     # данные, которые пишет новый код: новые принятые офферы и их начисления
-    _query(fresh_dsn, """
+    _query(
+        fresh_dsn,
+        """
         UPDATE users SET rfm_score = 1 + (segment_id % 5);
         UPDATE cashback_campaigns SET archived_at = now()
          WHERE campaign_id = '10000000-0000-0000-0000-000000000003';
@@ -298,7 +341,8 @@ def test_downgrade_with_new_data_restores_008_and_upgrades_again(fresh_dsn):
                recommendation_id
           FROM recommendations
          WHERE recommendation_id::text LIKE '30000000-%';
-    """)
+    """,
+    )
     written = _fingerprint(fresh_dsn, columns)
     assert written["cashback_accruals"][0] == 16
     links = "SELECT transaction_id, recommendation_id::text FROM cashback_accruals"
@@ -308,20 +352,24 @@ def test_downgrade_with_new_data_restores_008_and_upgrades_again(fresh_dsn):
     run_alembic(fresh_dsn, "downgrade", "008")
 
     assert _revision(fresh_dsn) == "008"
-    assert _fingerprint(fresh_dsn, columns) == written          # строки на месте
-    assert not NEW_IN_009 & {
-        (t, c) for t, cols in _columns_at(fresh_dsn).items() for c in cols}
-    assert _old_cashback(fresh_dsn) == old_cashback             # calculate_cashback из 001
-    assert _query(fresh_dsn, "SELECT count(*) FROM pg_proc WHERE proname IN "
-                             "('eligible_campaigns', 'campaign_status_guard')") == [(0,)]
-    assert _query(fresh_dsn, "SELECT count(*) FROM pg_trigger "
-                             "WHERE tgname = 'trg_campaign_status_guard'") == [(0,)]
-    assert _query(fresh_dsn, """
+    assert _fingerprint(fresh_dsn, columns) == written  # строки на месте
+    assert not NEW_IN_009 & {(t, c) for t, cols in _columns_at(fresh_dsn).items() for c in cols}
+    assert _old_cashback(fresh_dsn) == old_cashback  # calculate_cashback из 001
+    assert _query(
+        fresh_dsn,
+        "SELECT count(*) FROM pg_proc WHERE proname IN "
+        "('eligible_campaigns', 'campaign_status_guard')",
+    ) == [(0,)]
+    assert _query(
+        fresh_dsn, "SELECT count(*) FROM pg_trigger " "WHERE tgname = 'trg_campaign_status_guard'"
+    ) == [(0,)]
+    assert _query(
+        fresh_dsn,
+        """
         SELECT conname, confdeltype::text FROM pg_constraint
          WHERE conname IN ('cashback_accruals_campaign_id_fkey',
-                           'recommendations_campaign_id_fkey') ORDER BY 1""") == [
-        ("cashback_accruals_campaign_id_fkey", "c"),
-        ("recommendations_campaign_id_fkey", "c")]
+                           'recommendations_campaign_id_fkey') ORDER BY 1""",
+    ) == [("cashback_accruals_campaign_id_fkey", "c"), ("recommendations_campaign_id_fkey", "c")]
 
     run_alembic(fresh_dsn, "upgrade", "009")
     assert _fingerprint(fresh_dsn, columns) == written
@@ -381,42 +429,62 @@ def test_upgrade_links_legacy_accruals_to_the_offers_they_paid(fresh_dsn):
 
     run_alembic(fresh_dsn, "upgrade", "009")
 
-    rows = _query(fresh_dsn, """
+    rows = _query(
+        fresh_dsn,
+        """
         SELECT a.transaction_id, right(c.campaign_id::text, 1),
                right(a.recommendation_id::text, 2)
           FROM cashback_accruals a JOIN cashback_campaigns c USING (campaign_id)
-         ORDER BY 1, 2""")
-    assert rows == [("w1", "1", None), ("x1", "1", "a1"), ("x2", "1", "a2"),
-                    ("x3", "1", None), ("y1", "1", None), ("z1", "1", "d1"),
-                    ("z1", "2", None)]
+         ORDER BY 1, 2""",
+    )
+    assert rows == [
+        ("w1", "1", None),
+        ("x1", "1", "a1"),
+        ("x2", "1", "a2"),
+        ("x3", "1", None),
+        ("y1", "1", None),
+        ("z1", "1", "d1"),
+        ("z1", "2", None),
+    ]
     # оплаченный до 009 оффер новым начислением не оплатить
     with pytest.raises(psycopg2.errors.UniqueViolation) as exc:
-        _query(fresh_dsn, """
+        _query(
+            fresh_dsn,
+            """
             INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id,
                    mcc_code, transaction_amount, cashback_amount, recommendation_id)
             VALUES ('00000000-0000-0000-0000-000000000001',
                     '10000000-0000-0000-0000-000000000001', 'x4', '5411', 1500, 75,
-                    '20000000-0000-0000-0000-0000000000a2')""")
+                    '20000000-0000-0000-0000-0000000000a2')""",
+        )
     assert exc.value.diag.constraint_name == "uq_accrual_recommendation"
 
 
 # ── блокировки: сразу и не дольше lock_timeout ───────────────────────────────
 def _waiting_on_a_lock(dsn: str) -> bool:
-    return _query(dsn, """
+    return (
+        _query(
+            dsn,
+            """
         SELECT count(*) FROM pg_stat_activity
-         WHERE datname = current_database() AND wait_event_type = 'Lock'""")[0][0] > 0
+         WHERE datname = current_database() AND wait_event_type = 'Lock'""",
+        )[0][0]
+        > 0
+    )
 
 
-@pytest.mark.parametrize(("busy", "probe"), [
-    # отчёт читает журнал начислений: миграция ждёт его, ничего не держа —
-    # клиенты читаются как обычно
-    ("cashback_accruals", "users"),
-    # отчёт читает клиентов (последними в порядке): ждать дольше
-    # lock_timeout миграция не станет — начисления снова доступны
-    ("users", "cashback_accruals"),
-])
-def test_upgrade_takes_its_locks_up_front_and_gives_up_after_lock_timeout(
-        fresh_dsn, busy, probe):
+@pytest.mark.parametrize(
+    ("busy", "probe"),
+    [
+        # отчёт читает журнал начислений: миграция ждёт его, ничего не держа —
+        # клиенты читаются как обычно
+        ("cashback_accruals", "users"),
+        # отчёт читает клиентов (последними в порядке): ждать дольше
+        # lock_timeout миграция не станет — начисления снова доступны
+        ("users", "cashback_accruals"),
+    ],
+)
+def test_upgrade_takes_its_locks_up_front_and_gives_up_after_lock_timeout(fresh_dsn, busy, probe):
     """Под нагрузкой 009 не держит одни таблицы, ожидая другие (так она
     останавливала сервисы и ловила deadlock с INSERT рекомендации), и не
     ждёт бесконечно: не дождалась — откат до 008, ничего не изменено."""
@@ -424,16 +492,21 @@ def test_upgrade_takes_its_locks_up_front_and_gives_up_after_lock_timeout(
     report = psycopg2.connect(fresh_dsn)
     migration = None
     try:
-        with report.cursor() as cur:            # ACCESS SHARE до конца транзакции
+        with report.cursor() as cur:  # ACCESS SHARE до конца транзакции
             cur.execute(f"SELECT count(*) FROM {busy}")
         migration = subprocess.Popen(
             [sys.executable, "-m", "alembic", "upgrade", "009"],
-            cwd=MIGRATIONS_DIR, env=alembic_env(fresh_dsn),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            cwd=MIGRATIONS_DIR,
+            env=alembic_env(fresh_dsn),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
         deadline = time.monotonic() + 30
         while not _waiting_on_a_lock(fresh_dsn):
-            assert migration.poll() is None and time.monotonic() < deadline, \
-                "the migration never waited for the busy table"
+            assert (
+                migration.poll() is None and time.monotonic() < deadline
+            ), "the migration never waited for the busy table"
             time.sleep(0.1)
 
         reader = psycopg2.connect(fresh_dsn)
@@ -457,5 +530,5 @@ def test_upgrade_takes_its_locks_up_front_and_gives_up_after_lock_timeout(
     assert "lock timeout" in output
     assert _revision(fresh_dsn) == "008"
     assert "rfm_score" not in _columns_at(fresh_dsn)["users"]
-    run_alembic(fresh_dsn, "upgrade", "009")           # отчёт закончился — проходит
+    run_alembic(fresh_dsn, "upgrade", "009")  # отчёт закончился — проходит
     assert _revision(fresh_dsn) == "009"

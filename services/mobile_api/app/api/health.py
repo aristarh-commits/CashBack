@@ -7,6 +7,7 @@ without Redis only accepting an offer and the inbox answer 503. Soft
 failures are reported as ``status: degraded`` with HTTP 200 and in the
 ``dependency_up`` gauge (B40).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -25,8 +26,8 @@ router = APIRouter(prefix="/health", tags=["health"])
 HARD = frozenset({"postgres"})
 
 DEPENDENCY_UP = Gauge(
-    "dependency_up", "Dependency state at the last readiness probe (1 — up)",
-    ["component"])
+    "dependency_up", "Dependency state at the last readiness probe (1 — up)", ["component"]
+)
 
 
 @router.get("/live")
@@ -43,8 +44,7 @@ async def _ping_redis(redis: Any) -> None:
     await redis.ping()
 
 
-async def _ping_recommendation_api(http_client: httpx.AsyncClient,
-                                   base_url: str) -> None:
+async def _ping_recommendation_api(http_client: httpx.AsyncClient, base_url: str) -> None:
     resp = await http_client.get(f"{base_url}/health/live", timeout=2.0)
     resp.raise_for_status()
 
@@ -65,10 +65,11 @@ async def ready(request: Request) -> dict[str, Any]:
 
     pairs = await asyncio.gather(
         _check("postgres", _ping_postgres(state.db_engine)),
-        _check("redis",    _ping_redis(state.redis)),
-        _check("recommendation_api",
-               _ping_recommendation_api(state.http_client,
-                                        settings.recommendation_api_url)),
+        _check("redis", _ping_redis(state.redis)),
+        _check(
+            "recommendation_api",
+            _ping_recommendation_api(state.http_client, settings.recommendation_api_url),
+        ),
     )
     checks: dict[str, Any] = dict(pairs)
     checks["kafka"] = getattr(state, "kafka_producer", None) is not None
@@ -79,8 +80,11 @@ async def ready(request: Request) -> dict[str, Any]:
     ready_ = all(checks[k] for k in HARD)
     checks["circuit_breaker"] = state.recommendation_client.breaker.state
     if ready_:
-        return {"status": "degraded" if degraded else "ready",
-                "checks": checks, "degraded": degraded}
+        return {
+            "status": "degraded" if degraded else "ready",
+            "checks": checks,
+            "degraded": degraded,
+        }
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail={"status": "not_ready", "checks": checks},

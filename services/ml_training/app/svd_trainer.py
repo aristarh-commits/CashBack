@@ -7,6 +7,7 @@ sparse matrix is decomposed into ``SVD_FACTORS``-dimensional embeddings
 for users and items; an in-memory FAISS index over the item embeddings
 is then persisted alongside as a retrieval index.
 """
+
 from __future__ import annotations
 
 import logging
@@ -28,13 +29,56 @@ log = structlog.get_logger("ml.svd_trainer")
 
 # Must match infrastructure/clickhouse/migrations/002 + services/etl/app/feature_eng.py
 TOP50_MCC: tuple[str, ...] = (
-    "5411", "5812", "5814", "5541", "5499", "5912", "5311", "5651",
-    "5732", "5942", "5921", "5462", "4111", "4121", "4131", "4814",
-    "4829", "4900", "7832", "7011", "7299", "7211", "7230", "7538",
-    "7995", "8011", "8021", "8062", "8099", "8211", "8398", "8999",
-    "5993", "5995", "5970", "5945", "5947", "5946", "5641", "5611",
-    "5621", "5712", "5722", "5933", "5200", "5599", "5331", "5300",
-    "4511", "5691",
+    "5411",
+    "5812",
+    "5814",
+    "5541",
+    "5499",
+    "5912",
+    "5311",
+    "5651",
+    "5732",
+    "5942",
+    "5921",
+    "5462",
+    "4111",
+    "4121",
+    "4131",
+    "4814",
+    "4829",
+    "4900",
+    "7832",
+    "7011",
+    "7299",
+    "7211",
+    "7230",
+    "7538",
+    "7995",
+    "8011",
+    "8021",
+    "8062",
+    "8099",
+    "8211",
+    "8398",
+    "8999",
+    "5993",
+    "5995",
+    "5970",
+    "5945",
+    "5947",
+    "5946",
+    "5641",
+    "5611",
+    "5621",
+    "5712",
+    "5722",
+    "5933",
+    "5200",
+    "5599",
+    "5331",
+    "5300",
+    "4511",
+    "5691",
 )
 
 
@@ -65,8 +109,7 @@ class SVDPPTrainer:
 
         # Some columns may be missing if migration evolved — restrict to the
         # intersection.
-        codes = [c for c in item_codes
-                 if f"freq_{c}" in df.columns and f"amt_{c}" in df.columns]
+        codes = [c for c in item_codes if f"freq_{c}" in df.columns and f"amt_{c}" in df.columns]
         if not codes:
             raise ValueError("no freq_/amt_ columns found in RFM dataframe")
 
@@ -78,7 +121,7 @@ class SVDPPTrainer:
         data: list[float] = []
         for ii, code in enumerate(codes):
             freq = pd.to_numeric(df[f"freq_{code}"], errors="coerce").fillna(0).to_numpy()
-            amt  = pd.to_numeric(df[f"amt_{code}"],  errors="coerce").fillna(0).to_numpy()
+            amt = pd.to_numeric(df[f"amt_{code}"], errors="coerce").fillna(0).to_numpy()
             confidence = freq * np.log1p(amt)
             for ui in np.nonzero(confidence > 0)[0]:
                 rows.append(int(ui))
@@ -92,7 +135,9 @@ class SVDPPTrainer:
         )
         log.info(
             "matrix_built",
-            users=n_users, items=n_items, nnz=matrix.nnz,
+            users=n_users,
+            items=n_items,
+            nnz=matrix.nnz,
             density=float(matrix.nnz) / max(1, n_users * n_items),
         )
         return matrix, users, codes
@@ -131,8 +176,10 @@ class SVDPPTrainer:
         matrix, users, items = self.build_matrix(rfm_df)
         log.info(
             "training_start",
-            factors=self.factors, iterations=self.iterations,
-            users=len(users), items=len(items),
+            factors=self.factors,
+            iterations=self.iterations,
+            users=len(users),
+            items=len(items),
         )
 
         with mlflow.start_run() as run:
@@ -175,8 +222,8 @@ class SVDPPTrainer:
                 index = self._build_faiss_index(item_emb)
                 faiss.write_index(index, str(index_path))
 
-                mlflow.log_artifact(str(user_path),  "embeddings")
-                mlflow.log_artifact(str(item_path),  "embeddings")
+                mlflow.log_artifact(str(user_path), "embeddings")
+                mlflow.log_artifact(str(item_path), "embeddings")
                 mlflow.log_artifact(str(users_path), "embeddings")
                 mlflow.log_artifact(str(items_path), "embeddings")
                 mlflow.log_artifact(str(index_path), "index")

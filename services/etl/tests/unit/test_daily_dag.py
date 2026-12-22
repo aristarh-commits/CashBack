@@ -5,6 +5,7 @@ The DAG's task code runs through ``tests.dag_runner`` (a recording stand-in
 for ``airflow.decorators`` + an ``all_success`` executor) against in-memory
 Kafka / Schema Registry / ClickHouse fakes.
 """
+
 from __future__ import annotations
 
 import json
@@ -66,12 +67,21 @@ def env(tmp_path, monkeypatch):
 
 def _records(n: int, **overrides) -> list[dict]:
     when = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-    return [{
-        "transaction_id": str(uuid.uuid4()), "user_id": str(uuid.uuid4()),
-        "mcc_code": "5411", "amount": "10.00", "currency": "RUB",
-        "transaction_date": when, "channel": "POS", "merchant_id": None,
-        "metadata": '{"src": "app"}', **overrides,
-    } for _ in range(n)]
+    return [
+        {
+            "transaction_id": str(uuid.uuid4()),
+            "user_id": str(uuid.uuid4()),
+            "mcc_code": "5411",
+            "amount": "10.00",
+            "currency": "RUB",
+            "transaction_date": when,
+            "channel": "POS",
+            "merchant_id": None,
+            "metadata": '{"src": "app"}',
+            **overrides,
+        }
+        for _ in range(n)
+    ]
 
 
 def _jsonl(path: str | Path) -> list[dict]:
@@ -93,7 +103,10 @@ def test_commit_task_depends_on_load_and_extract_manifest(nodes):
     assert nodes["load_to_clickhouse"].upstream() == {"validate_and_cleanse"}
     # The quarantine check runs only once the offsets are committed.
     assert nodes["check_quarantine"].upstream() == {
-        "extract_transactions", "load_to_clickhouse", "commit_kafka_offsets"}
+        "extract_transactions",
+        "load_to_clickhouse",
+        "commit_kafka_offsets",
+    }
 
 
 def test_successful_run_commits_exactly_the_staged_offsets(nodes, env):
@@ -108,8 +121,11 @@ def test_successful_run_commits_exactly_the_staged_offsets(nodes, env):
     assert env.kafka.commits == [{TopicPartition(TOPIC, 0): 3, TopicPartition(TOPIC, 1): 2}]
     assert results["commit_kafka_offsets"] == {"0": 3, "1": 2}
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
-    assert results["load_to_clickhouse"] == {"rows": 5, "quarantined_rows": 0,
-                                             "quarantine_files": []}
+    assert results["load_to_clickhouse"] == {
+        "rows": 5,
+        "quarantined_rows": 0,
+        "quarantine_files": [],
+    }
     assert results["check_quarantine"]["dead_letters"] == 0
     for task_id in ("commit_kafka_offsets", "load_to_clickhouse", "check_quarantine"):
         json.dumps(results[task_id])  # XCom-serialisable
@@ -130,8 +146,7 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
     env.kafka.batches = [_batch(records)]
     _results, failed = _run(nodes, LAG)
     assert failed == set()
-    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2,
-                                         TopicPartition(TOPIC, 1): 2}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2, TopicPartition(TOPIC, 1): 2}
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
 
 
@@ -144,8 +159,7 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"compute_rfm_features", "update_rfm_scores"}
-    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1,
-                                         TopicPartition(TOPIC, 1): 1}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 
 
 def test_dead_letters_are_committed_and_fail_the_run_visibly(nodes, env):
@@ -183,24 +197,26 @@ def test_registry_outage_fails_extract_commits_nothing_and_next_run_loads_all(no
     results, failed = _run(nodes, LAG)
     assert failed == set()
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
-    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2,
-                                         TopicPartition(TOPIC, 1): 2}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2, TopicPartition(TOPIC, 1): 2}
     assert results["check_quarantine"]["dead_letters"] == 0
 
 
 def test_records_the_validator_rejects_go_to_a_file_and_do_not_block(nodes, env):
     """Rows ClickHouse cannot parse (or that crashed the validator) blocked every run."""
     good = _records(4)
-    bad = (_records(1, user_id="user-42") + _records(1, amount="1_000")
-           + _records(1, amount="NaN") + _records(1, amount="-5.00"))
+    bad = (
+        _records(1, user_id="user-42")
+        + _records(1, amount="1_000")
+        + _records(1, amount="NaN")
+        + _records(1, amount="-5.00")
+    )
     env.kafka.batches = [_batch(good + bad)]
 
     results, failed = _run(nodes, LAG)
 
     assert failed == set()  # business-rule rejects are expected, not a red run
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in good)
-    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 4,
-                                         TopicPartition(TOPIC, 1): 4}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 4, TopicPartition(TOPIC, 1): 4}
     [rejected] = env.staging.rglob("rejected_*.jsonl")
     [clean] = results["validate_and_cleanse"]
     assert rejected.parent == Path(clean).parent
@@ -219,10 +235,13 @@ def test_records_the_validator_rejects_go_to_a_file_and_do_not_block(nodes, env)
 def test_mixed_date_shapes_load_as_utc(nodes, env):
     """Mixed ISO-8601 shapes failed StagingWriter (pandas) and then every run."""
     hour_ago = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0)
-    shapes = [hour_ago.isoformat(), hour_ago.isoformat().replace("+00:00", "Z"),
-              hour_ago.replace(microsecond=123456).isoformat(),
-              hour_ago.astimezone(timezone(timedelta(hours=3))).isoformat(),
-              hour_ago.replace(tzinfo=None).isoformat()]
+    shapes = [
+        hour_ago.isoformat(),
+        hour_ago.isoformat().replace("+00:00", "Z"),
+        hour_ago.replace(microsecond=123456).isoformat(),
+        hour_ago.astimezone(timezone(timedelta(hours=3))).isoformat(),
+        hour_ago.replace(tzinfo=None).isoformat(),
+    ]
     records = [{**r, "transaction_date": d} for r, d in zip(_records(5), shapes)]
     env.kafka.batches = [_batch(records)]
 
@@ -243,9 +262,9 @@ def test_rows_clickhouse_rejects_are_quarantined_and_offsets_commit(nodes, env):
     results, failed = run(nodes, LAG)
 
     assert sorted(env.ch.raw_ids()) == sorted(
-        r["transaction_id"] for r in records if r["transaction_id"] != poison)
-    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 3,
-                                         TopicPartition(TOPIC, 1): 3}
+        r["transaction_id"] for r in records if r["transaction_id"] != poison
+    )
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 3, TopicPartition(TOPIC, 1): 3}
     loaded = results["load_to_clickhouse"]
     assert loaded["rows"] == 5 and loaded["quarantined_rows"] == 1
     [entry] = _jsonl(loaded["quarantine_files"][0])
@@ -265,5 +284,8 @@ def test_lag_check_measures_the_etl_group(nodes, env, monkeypatch):
     monkeypatch.setattr(kafka_consumer, "consumer_group_lag", lag)
 
     assert nodes["check_kafka_lag"].fn() == {
-        "topic": TOPIC, "lag": 12, "lag_per_partition": {"0": 5, "1": 7}}
+        "topic": TOPIC,
+        "lag": 12,
+        "lag_per_partition": {"0": 5, "1": 7},
+    }
     assert calls == [(TOPIC, env.cfg.kafka_consumer_group, "kafka:9092")]

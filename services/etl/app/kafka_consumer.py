@@ -13,6 +13,7 @@ schema, or a value that is not a record. Anything else -- Schema Registry
 down, timeouts, 5xx, an unexpected error in the deserializer -- propagates,
 so the extract task fails, Airflow retries it and no offset is committed.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -145,8 +146,9 @@ class StagingWriter:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(manifest.to_json(), encoding="utf-8")
         os.replace(tmp, path)
-        log.info("staged_manifest", path=str(path), files=len(manifest.files),
-                 offsets=manifest.offsets)
+        log.info(
+            "staged_manifest", path=str(path), files=len(manifest.files), offsets=manifest.offsets
+        )
         return path
 
 
@@ -240,7 +242,8 @@ class TransactionConsumer:
             raise UndecodableMessageError(reason) from exc
         if not isinstance(rec, dict):
             raise UndecodableMessageError(
-                f"expected a TransactionEvent record, got {type(rec).__name__}")
+                f"expected a TransactionEvent record, got {type(rec).__name__}"
+            )
         return rec
 
     def _permanent_failure(self, value: Any, exc: Exception) -> Optional[str]:
@@ -259,8 +262,10 @@ class TransactionConsumer:
         if self._registry is None or not isinstance(value, bytes | bytearray):
             return None  # nothing to check the bytes against
         if len(value) <= _HEADER_SIZE or value[0] != _MAGIC_BYTE:
-            return (f"not in Schema Registry wire format (magic byte {_MAGIC_BYTE} + "
-                    f"4-byte schema id): {type(exc).__name__}: {exc}")
+            return (
+                f"not in Schema Registry wire format (magic byte {_MAGIC_BYTE} + "
+                f"4-byte schema id): {type(exc).__name__}: {exc}"
+            )
         schema_id = int.from_bytes(value[1:_HEADER_SIZE], "big")
         try:
             schema = self._registry.get_schema(schema_id)  # Schema Registry down -> raises
@@ -275,15 +280,19 @@ class TransactionConsumer:
         try:
             fastavro.schemaless_reader(io.BytesIO(bytes(value[_HEADER_SIZE:])), writer)
         except Exception as decode_exc:  # noqa: BLE001 -- local decode of the bytes only
-            return (f"Avro payload does not decode with schema id {schema_id}: "
-                    f"{type(decode_exc).__name__}: {decode_exc}")
+            return (
+                f"Avro payload does not decode with schema id {schema_id}: "
+                f"{type(decode_exc).__name__}: {decode_exc}"
+            )
         return None  # the payload is fine: the deserializer failed for another reason
 
     def _dead_letter(self, msg: Any, exc: UndecodableMessageError) -> dict:
         self.dead_letter_count += 1
         log.warning(
             "deserialise_failed",
-            topic=msg.topic, partition=msg.partition, offset=msg.offset,
+            topic=msg.topic,
+            partition=msg.partition,
+            offset=msg.offset,
             error=str(exc),
         )
         return {
@@ -294,8 +303,9 @@ class TransactionConsumer:
             "key": _b64(getattr(msg, "key", None)),
             "value": _b64(msg.value),
             "error": f"{type(exc).__name__}: {exc}",
-            "cause": None if exc.__cause__ is None else (
-                f"{type(exc.__cause__).__name__}: {exc.__cause__}"),
+            "cause": None
+            if exc.__cause__ is None
+            else (f"{type(exc.__cause__).__name__}: {exc.__cause__}"),
         }
 
     def _advance(self, msg: Any) -> None:
@@ -386,8 +396,13 @@ class TransactionConsumer:
             dead_letter_files=[str(p) for p in self.dead_letter_paths],
             dead_letter_count=self.dead_letter_count,
         )
-        log.info("extract_drained", files=len(files), records=records,
-                 dead_letters=self.dead_letter_count, offsets=manifest.offsets)
+        log.info(
+            "extract_drained",
+            files=len(files),
+            records=records,
+            dead_letters=self.dead_letter_count,
+            offsets=manifest.offsets,
+        )
         return manifest
 
     async def stream_batches(
@@ -438,8 +453,12 @@ async def commit_offsets(
         for tp, offset in wanted.items():
             current = await consumer.committed(tp)
             if current is not None and current >= offset:
-                log.info("offset_already_committed", partition=tp.partition,
-                         committed=current, manifest=offset)
+                log.info(
+                    "offset_already_committed",
+                    partition=tp.partition,
+                    committed=current,
+                    manifest=offset,
+                )
                 continue
             to_commit[tp] = offset
         if to_commit:
@@ -472,9 +491,10 @@ async def consumer_group_lag(
     )
     await consumer.start()
     try:
-        await consumer.topics()          # fetches the cluster metadata
-        partitions = [TopicPartition(topic, p)
-                      for p in sorted(consumer.partitions_for_topic(topic) or ())]
+        await consumer.topics()  # fetches the cluster metadata
+        partitions = [
+            TopicPartition(topic, p) for p in sorted(consumer.partitions_for_topic(topic) or ())
+        ]
         if not partitions:
             return {}
         consumer.assign(partitions)

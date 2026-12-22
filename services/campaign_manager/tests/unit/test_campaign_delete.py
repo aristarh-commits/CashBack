@@ -7,6 +7,7 @@ COMPLETED, условие на статус — в самом UPDATE. Тот ж�
 Postgres (FK RESTRICT, журнал начислений цел) —
 tests/integration/test_money_integrity.py.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -24,8 +25,7 @@ HISTORY = "campaign has history — archive it instead"
 
 
 def _campaign(status: str, cid: uuid.UUID | None = None) -> SimpleNamespace:
-    return SimpleNamespace(campaign_id=cid or uuid.uuid4(), status=status,
-                           archived_at=None)
+    return SimpleNamespace(campaign_id=cid or uuid.uuid4(), status=status, archived_at=None)
 
 
 async def _delete(session: ScriptedSession, cid: uuid.UUID) -> None:
@@ -67,7 +67,7 @@ async def test_delete_non_draft_is_409_even_without_history(status):
         await _delete(session, cid)
     assert (exc.value.status_code, exc.value.detail) == (409, HISTORY)
     assert not _deleted(session) and session.commits == 0
-    assert session.rollbacks == 1                  # блокировка отпущена
+    assert session.rollbacks == 1  # блокировка отпущена
 
 
 async def test_delete_draft_with_history_is_409():
@@ -82,8 +82,9 @@ async def test_delete_draft_with_history_is_409():
 async def test_delete_rejected_by_restrict_fk_is_409_not_500():
     """История появилась в обход проверки → FK ON DELETE RESTRICT (009)."""
     cid = uuid.uuid4()
-    fk = IntegrityError("DELETE FROM cashback_campaigns", {},
-                        Exception("violates foreign key constraint"))
+    fk = IntegrityError(
+        "DELETE FROM cashback_campaigns", {}, Exception("violates foreign key constraint")
+    )
     session = ScriptedSession("DRAFT", False, fk, rows={cid: _campaign("DRAFT", cid)})
     with pytest.raises(HTTPException) as exc:
         await _delete(session, cid)
@@ -96,13 +97,26 @@ async def test_delete_rejected_by_restrict_fk_is_409_not_500():
 async def test_archive_paused_or_completed_sets_archived_at(status):
     cid = uuid.uuid4()
     row = SimpleNamespace(
-        campaign_id=cid, name="c", target_segment_ids=[1], cashback_rate=5,
-        min_transaction_amount=None, budget_total=100, budget_spent=0,
-        status=status, start_date="2026-01-01T00:00:00Z",
-        end_date="2026-02-01T00:00:00Z", allowed_channels=[],
-        require_existing_behavior=False, rate_tiers=None, daily_limit=None,
-        auto_pause=True, rfm_min=None, rfm_max=None, created_by=None,
-        archived_at="2026-01-15T00:00:00Z")
+        campaign_id=cid,
+        name="c",
+        target_segment_ids=[1],
+        cashback_rate=5,
+        min_transaction_amount=None,
+        budget_total=100,
+        budget_spent=0,
+        status=status,
+        start_date="2026-01-01T00:00:00Z",
+        end_date="2026-02-01T00:00:00Z",
+        allowed_channels=[],
+        require_existing_behavior=False,
+        rate_tiers=None,
+        daily_limit=None,
+        auto_pause=True,
+        rfm_min=None,
+        rfm_max=None,
+        created_by=None,
+        archived_at="2026-01-15T00:00:00Z",
+    )
     session = ScriptedSession((cid,), [("5411", None)], rows={cid: row})
     resp = await archive_campaign(cid, session=session)
     assert resp.archived_at is not None and resp.mcc_codes == ["5411"]
@@ -113,10 +127,13 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
     assert session.commits == 1
 
 
-@pytest.mark.parametrize(("status", "detail"), [
-    ("ACTIVE", "pause or complete the campaign first"),
-    ("DRAFT", "a DRAFT campaign is not archived — delete it instead"),
-])
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [
+        ("ACTIVE", "pause or complete the campaign first"),
+        ("DRAFT", "a DRAFT campaign is not archived — delete it instead"),
+    ],
+)
 async def test_archive_active_or_draft_is_409(status, detail):
     cid = uuid.uuid4()
     session = ScriptedSession(None, rows={cid: _campaign(status, cid)})

@@ -1,4 +1,5 @@
 """Unit tests for reference dictionaries (фаза 21)."""
+
 from __future__ import annotations
 
 import pytest
@@ -18,6 +19,7 @@ class _FakeResult:
 
 class _FakeSession:
     """Минимальная замена AsyncSession: execute → строки (segment_id, count)."""
+
     def __init__(self, rows):
         self._rows = rows
 
@@ -29,13 +31,23 @@ class _FakeSession:
 @pytest.mark.asyncio
 async def test_load_segments_rolls_deciles_into_buckets():
     # premium=[9,10], mass=[5,6,7,8], young=[3,4], senior=[2], business=[1]
-    rows = [(10, 100), (9, 24), (8, 10), (7, 10), (6, 10), (5, 10),
-            (4, 20), (3, 20), (2, 210), (1, 87)]
+    rows = [
+        (10, 100),
+        (9, 24),
+        (8, 10),
+        (7, 10),
+        (6, 10),
+        (5, 10),
+        (4, 20),
+        (3, 20),
+        (2, 210),
+        (1, 87),
+    ]
     segs = await _load_segments(_FakeSession(rows))
     by_id = {s.id: s for s in segs}
-    assert by_id["premium"].count == 124   # 100 + 24
-    assert by_id["mass"].count == 40       # 10*4
-    assert by_id["young"].count == 40      # 20 + 20
+    assert by_id["premium"].count == 124  # 100 + 24
+    assert by_id["mass"].count == 40  # 10*4
+    assert by_id["young"].count == 40  # 20 + 20
     assert by_id["senior"].count == 210
     assert by_id["business"].count == 87
 
@@ -54,7 +66,7 @@ async def test_load_segments_always_returns_all_buckets_in_order():
 async def test_load_segments_ignores_unknown_deciles():
     segs = await _load_segments(_FakeSession([(0, 5), (11, 7), (10, 3)]))
     by_id = {s.id: s for s in segs}
-    assert by_id["premium"].count == 3     # только валидный дециль 10
+    assert by_id["premium"].count == 3  # только валидный дециль 10
     assert sum(s.count for s in segs) == 3
 
 
@@ -77,8 +89,8 @@ async def test_mcc_categories_catalog():
     cats = await get_mcc_categories()
     assert len(cats) == 12
     codes = [c.code for c in cats]
-    assert len(set(codes)) == 12                     # уникальные коды
-    assert all(len(c.code) == 4 for c in cats)       # MCC — 4 цифры
+    assert len(set(codes)) == 12  # уникальные коды
+    assert all(len(c.code) == 4 for c in cats)  # MCC — 4 цифры
     # иконки заданы именами (Lucide), не emoji
     for c in cats:
         assert c.icon.isascii() and "-" in c.icon or c.icon.isalpha()

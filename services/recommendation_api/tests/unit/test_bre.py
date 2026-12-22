@@ -8,6 +8,7 @@ us out of the Redis / Postgres dependent rules).
 Stage C: R6 judges the campaign row read from ``eligible_campaigns``
 (budget left, daily limit) and never queries Postgres itself.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -43,6 +44,7 @@ class FakeRedis:
 
     ``rival`` — keys a concurrent request writes right before this one's
     claim of the same key (SET NX / INCR): a deterministic race (B28)."""
+
     def __init__(self, rival: set[str] | None = None) -> None:
         self.data: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
@@ -50,7 +52,7 @@ class FakeRedis:
         self.rival = set(rival or ())
 
     def _rival_first(self, key: str, value: str) -> None:
-        if key in self.rival and key not in self.data:   # соперник создал ключ
+        if key in self.rival and key not in self.data:  # соперник создал ключ
             self.rival.discard(key)
             self.data[key] = value
 
@@ -71,7 +73,7 @@ class FakeRedis:
 
     async def incr(self, key: str) -> int:
         self.calls.append(("incr", key))
-        if key in self.rival:      # соперник занял слот перед нами
+        if key in self.rival:  # соперник занял слот перед нами
             self.rival.discard(key)
             self.data[key] = str(int(self.data.get(key, "0")) + 1)
         self.data[key] = str(int(self.data.get(key, "0")) + 1)
@@ -88,8 +90,8 @@ class FakeRedis:
 
 class FakeDBEngine:
     """Recording stub mimicking SQLAlchemy AsyncEngine.begin/connect."""
-    def __init__(self, row: SimpleNamespace | None = None,
-                 raise_exc: Exception | None = None):
+
+    def __init__(self, row: SimpleNamespace | None = None, raise_exc: Exception | None = None):
         self.row = row
         self.raise_exc = raise_exc
         self.calls: list[str] = []
@@ -113,9 +115,14 @@ class FakeDBEngine:
 
         async def execute(self, sql, params):
             self.parent.calls.append("execute")
+
             class _Result:
-                def __init__(self, row): self._row = row
-                def first(self): return self._row
+                def __init__(self, row):
+                    self._row = row
+
+                def first(self):
+                    return self._row
+
             return _Result(self.parent.row)
 
 
@@ -159,48 +166,56 @@ def _ctx(*, redis=None, db=None, settings=None, **overrides) -> RuleContext:
 # ---------------------------------------------------------------------------
 BRE_CASES = [
     # ---- R1 — category exclusion -----------------------------------
-    ("R1_excluded",
-     {"excluded_mccs": frozenset({"5411"})},
-     RuleOutcome.REJECT, "R1_category_exclusion"),
-    ("R1_not_excluded",
-     {"excluded_mccs": frozenset({"7995"})},
-     RuleOutcome.PASS, "R6_budget_reservation"),
-
+    (
+        "R1_excluded",
+        {"excluded_mccs": frozenset({"5411"})},
+        RuleOutcome.REJECT,
+        "R1_category_exclusion",
+    ),
+    (
+        "R1_not_excluded",
+        {"excluded_mccs": frozenset({"7995"})},
+        RuleOutcome.PASS,
+        "R6_budget_reservation",
+    ),
     # ---- R2 — minimum transaction amount ---------------------------
-    ("R2_below_min",
-     {"transaction_amount": 50.0},
-     RuleOutcome.REJECT, "R2_min_transaction"),
-    ("R2_above_min",
-     {"transaction_amount": 5000.0},
-     RuleOutcome.PASS, "R6_budget_reservation"),
-
+    ("R2_below_min", {"transaction_amount": 50.0}, RuleOutcome.REJECT, "R2_min_transaction"),
+    ("R2_above_min", {"transaction_amount": 5000.0}, RuleOutcome.PASS, "R6_budget_reservation"),
     # ---- R5 — channel applicability --------------------------------
-    ("R5_disallowed_channel",
-     {"channel": "ATM"},
-     RuleOutcome.REJECT, "R5_channel_applicability"),
-    ("R5_no_restriction",
-     {"channel": "POS",
-      "campaign": _campaign(allowed_channels=[])},
-     RuleOutcome.PASS, "R6_budget_reservation"),
-
+    ("R5_disallowed_channel", {"channel": "ATM"}, RuleOutcome.REJECT, "R5_channel_applicability"),
+    (
+        "R5_no_restriction",
+        {"channel": "POS", "campaign": _campaign(allowed_channels=[])},
+        RuleOutcome.PASS,
+        "R6_budget_reservation",
+    ),
     # ---- R6 — budget reservation -----------------------------------
-    ("R6_budget_exhausted",
-     {"campaign": _campaign(budget_spent=99_999.5)},
-     RuleOutcome.REJECT, "R6_budget_reservation"),
-    ("R6_status_paused",
-     {"campaign": _campaign(status="PAUSED")},
-     RuleOutcome.REJECT, "R6_budget_reservation"),
-    ("R6_daily_limit_reached",
-     {"campaign": _campaign(daily_limit=300.0, spent_today=300.0)},
-     RuleOutcome.REJECT, "R6_budget_reservation"),
-    ("R6_daily_limit_left",
-     {"campaign": _campaign(daily_limit=300.0, spent_today=299.0)},
-     RuleOutcome.PASS, "R6_budget_reservation"),
-
+    (
+        "R6_budget_exhausted",
+        {"campaign": _campaign(budget_spent=99_999.5)},
+        RuleOutcome.REJECT,
+        "R6_budget_reservation",
+    ),
+    (
+        "R6_status_paused",
+        {"campaign": _campaign(status="PAUSED")},
+        RuleOutcome.REJECT,
+        "R6_budget_reservation",
+    ),
+    (
+        "R6_daily_limit_reached",
+        {"campaign": _campaign(daily_limit=300.0, spent_today=300.0)},
+        RuleOutcome.REJECT,
+        "R6_budget_reservation",
+    ),
+    (
+        "R6_daily_limit_left",
+        {"campaign": _campaign(daily_limit=300.0, spent_today=299.0)},
+        RuleOutcome.PASS,
+        "R6_budget_reservation",
+    ),
     # ---- happy path ------------------------------------------------
-    ("ALL_PASS",
-     {},
-     RuleOutcome.PASS, "R6_budget_reservation"),
+    ("ALL_PASS", {}, RuleOutcome.PASS, "R6_budget_reservation"),
 ]
 
 
@@ -233,9 +248,11 @@ async def test_bre_cases(case_id, overrides, expected_outcome, expected_rule, se
 async def test_anti_fatigue_rejects_when_key_present(settings):
     redis = FakeRedis()
     redis.data["recent_offer:u-1:00000000-0000-0000-0000-000000000001"] = "1"
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
 
     ctx = _ctx(redis=redis, db=db, settings=settings)
     verdict = await BusinessRulesEngine().evaluate(ctx)
@@ -245,9 +262,11 @@ async def test_anti_fatigue_rejects_when_key_present(settings):
 
 async def test_anti_fatigue_marks_key_on_pass(settings):
     redis = FakeRedis()
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
     ctx = _ctx(redis=redis, db=db, settings=settings)
     await BusinessRulesEngine().evaluate(ctx)
     assert "recent_offer:u-1:00000000-0000-0000-0000-000000000001" in redis.data
@@ -256,9 +275,11 @@ async def test_anti_fatigue_marks_key_on_pass(settings):
 async def test_frequency_gate_rejects_at_limit(settings):
     redis = FakeRedis()
     redis.data["rec_count:u-1"] = str(settings.frequency_gate_per_24h)
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
     ctx = _ctx(redis=redis, db=db, settings=settings)
     verdict = await BusinessRulesEngine().evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
@@ -277,8 +298,7 @@ COUNT_KEY = "rec_count:u-1"
     [
         ({"channel": "ATM"}, "R5_channel_applicability"),
         ({"campaign": _campaign(budget_spent=99_999.5)}, "R6_budget_reservation"),
-        ({"campaign": _campaign(daily_limit=300.0, spent_today=300.0)},
-         "R6_budget_reservation"),
+        ({"campaign": _campaign(daily_limit=300.0, spent_today=300.0)}, "R6_budget_reservation"),
     ],
     ids=["R5_channel", "R6_budget", "R6_daily_limit"],
 )
@@ -312,7 +332,7 @@ async def test_channel_reject_does_not_hide_campaign_on_other_channel(settings):
 
 async def test_full_pass_marks_offer_and_counts_it(settings):
     redis = FakeRedis()
-    redis.data[COUNT_KEY], redis.ttls[COUNT_KEY] = "2", 3600   # окно открыто ранее
+    redis.data[COUNT_KEY], redis.ttls[COUNT_KEY] = "2", 3600  # окно открыто ранее
 
     verdict = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
 
@@ -320,7 +340,7 @@ async def test_full_pass_marks_offer_and_counts_it(settings):
     assert redis.data[RECENT_KEY] == "1"
     assert redis.ttls[RECENT_KEY] == 14 * 24 * 3600
     assert redis.data[COUNT_KEY] == "3"
-    assert redis.ttls[COUNT_KEY] == 3600       # показ не продлевает окно 24 ч
+    assert redis.ttls[COUNT_KEY] == 3600  # показ не продлевает окно 24 ч
 
     again = await BusinessRulesEngine().evaluate(_ctx(redis=redis, settings=settings))
     assert again.rule == "R3_anti_fatigue"
@@ -371,8 +391,7 @@ async def test_skipped_rule_sets_no_mark(settings):
 
 async def test_evaluate_verbose_writes_nothing(settings):
     redis = FakeRedis()
-    results = await BusinessRulesEngine().evaluate_verbose(
-        _ctx(redis=redis, settings=settings))
+    results = await BusinessRulesEngine().evaluate_verbose(_ctx(redis=redis, settings=settings))
     assert all(r.outcome is not RuleOutcome.REJECT for r in results)
     assert redis.writes() == []
     assert redis.data == {}
@@ -384,12 +403,16 @@ async def test_evaluate_verbose_writes_nothing(settings):
 async def test_budget_rule_no_redis_call_on_early_reject(settings):
     """An R1 (category exclusion) reject must not touch Redis or the DB."""
     redis = FakeRedis()
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
 
     ctx = _ctx(
-        redis=redis, db=db, settings=settings,
+        redis=redis,
+        db=db,
+        settings=settings,
         excluded_mccs=frozenset({"5411"}),  # forces R1 reject
     )
     verdict = await BusinessRulesEngine().evaluate(ctx)
@@ -398,14 +421,16 @@ async def test_budget_rule_no_redis_call_on_early_reject(settings):
 
     # Critical regression guard — no IO after the early reject.
     assert redis.calls == [], f"unexpected Redis calls: {redis.calls}"
-    assert db.calls == [],    f"unexpected DB calls: {db.calls}"
+    assert db.calls == [], f"unexpected DB calls: {db.calls}"
 
 
 async def test_min_transaction_short_circuits_redis_and_db(settings):
     redis = FakeRedis()
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
     ctx = _ctx(redis=redis, db=db, settings=settings, transaction_amount=10.0)
     verdict = await BusinessRulesEngine().evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
@@ -417,11 +442,15 @@ async def test_min_transaction_short_circuits_redis_and_db(settings):
 async def test_evaluate_verbose_runs_all_rules(settings):
     """Verbose mode must NOT short-circuit."""
     redis = FakeRedis()
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
     ctx = _ctx(
-        redis=redis, db=db, settings=settings,
+        redis=redis,
+        db=db,
+        settings=settings,
         excluded_mccs=frozenset({"5411"}),
     )
     results = await BusinessRulesEngine().evaluate_verbose(ctx)
@@ -452,8 +481,7 @@ async def test_budget_rule_is_read_only(settings):
     assert db.calls == []
 
     exhausted = _campaign(budget_total=1000.0, budget_spent=999.5)
-    verdict = await budget_reservation.evaluate(
-        _ctx(db=db, settings=settings, campaign=exhausted))
+    verdict = await budget_reservation.evaluate(_ctx(db=db, settings=settings, campaign=exhausted))
     assert verdict.outcome is RuleOutcome.REJECT
     assert "budget exhausted" in verdict.reason
     assert db.calls == []
@@ -467,9 +495,9 @@ async def test_budget_rule_skips_without_campaign(settings):
 @pytest.mark.parametrize(
     ("daily_limit", "spent_today", "expected"),
     [
-        (300.0, 300.0, RuleOutcome.REJECT),    # used up exactly
-        (300.0, 300.01, RuleOutcome.REJECT),   # limit lowered after payouts
-        (300.0, 299.99, RuleOutcome.PASS),     # the accrual decides the rest
+        (300.0, 300.0, RuleOutcome.REJECT),  # used up exactly
+        (300.0, 300.01, RuleOutcome.REJECT),  # limit lowered after payouts
+        (300.0, 299.99, RuleOutcome.PASS),  # the accrual decides the rest
         (None, 1_000_000.0, RuleOutcome.PASS),  # no daily limit
     ],
 )
@@ -490,16 +518,20 @@ async def test_budget_rule_daily_limit(settings, daily_limit, spent_today, expec
 async def test_custom_rule_chain_only_runs_supplied_rules(settings):
     async def always_pass(ctx):
         from app.bre.models import RuleResult
+
         return RuleResult.passed_("custom_pass")
 
     async def always_reject(ctx):
         from app.bre.models import RuleResult
+
         return RuleResult.reject("custom_reject", reason="nope")
 
-    engine = BusinessRulesEngine([
-        ("custom_pass", always_pass),
-        ("custom_reject", always_reject),
-    ])
+    engine = BusinessRulesEngine(
+        [
+            ("custom_pass", always_pass),
+            ("custom_reject", always_reject),
+        ]
+    )
     verdict = await engine.evaluate(_ctx(settings=settings))
     assert verdict.rule == "custom_reject"
     assert verdict.outcome is RuleOutcome.REJECT
@@ -510,6 +542,7 @@ async def test_custom_rule_chain_only_runs_supplied_rules(settings):
 # ---------------------------------------------------------------------------
 def _snapshot(global_enabled=True, **buckets) -> str:
     import json
+
     default = {
         "mass": {"min_rate": 1.0, "max_rate": 7.0, "enabled": True},
         "premium": {"min_rate": 3.0, "max_rate": 15.0, "enabled": True},
@@ -534,8 +567,10 @@ class _LimitsDB:
     def __init__(self, rows=(), fail=False):
         from types import SimpleNamespace
 
-        self.rows = [SimpleNamespace(segment_bucket=b, min_rate=mn, max_rate=mx,
-                                     enabled=en) for b, mn, mx, en in rows]
+        self.rows = [
+            SimpleNamespace(segment_bucket=b, min_rate=mn, max_rate=mx, enabled=en)
+            for b, mn, mx, en in rows
+        ]
         self.fail = fail
         self.queries = 0
 
@@ -555,6 +590,7 @@ class _LimitsDB:
                 db.queries += 1
                 assert "FROM ml_limits" in str(clause)
                 from types import SimpleNamespace
+
                 return SimpleNamespace(fetchall=lambda: list(db.rows))
 
         return _Conn()
@@ -565,8 +601,13 @@ async def test_r7_without_snapshot_reads_limits_from_postgres(settings):
     из той же таблицы ml_limits: выключатель и потолки продолжают
     действовать. Postgres — раз в TTL кэша, не на каждого кандидата."""
     db = _LimitsDB(rows=[("__global__", 0, 100, True), ("mass", 1, 7, True)])
-    ctx = _ctx(redis=FakeRedis(), db=db, settings=settings,
-               user_segment_id=5, campaign=_campaign(cashback_rate=9.0))
+    ctx = _ctx(
+        redis=FakeRedis(),
+        db=db,
+        settings=settings,
+        user_segment_id=5,
+        campaign=_campaign(cashback_rate=9.0),
+    )
     verdict = await ml_rate_cap.evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
     assert "above segment cap" in verdict.reason
@@ -584,8 +625,13 @@ async def test_r7_snapshot_wins_over_postgres(settings):
     redis = FakeRedis()
     redis.data["ml_limits:snapshot"] = _snapshot()
     db = _LimitsDB(rows=[("__global__", 0, 100, False)])
-    ctx = _ctx(redis=redis, db=db, settings=settings,
-               user_segment_id=5, campaign=_campaign(cashback_rate=3.0))
+    ctx = _ctx(
+        redis=redis,
+        db=db,
+        settings=settings,
+        user_segment_id=5,
+        campaign=_campaign(cashback_rate=3.0),
+    )
     assert (await ml_rate_cap.evaluate(ctx)).outcome is RuleOutcome.PASS
     assert db.queries == 0
 
@@ -603,8 +649,9 @@ async def test_r7_rejects_rate_above_segment_cap(settings):
     redis = FakeRedis()
     redis.data["ml_limits:snapshot"] = _snapshot()
     # дециль 5 → корзина mass (cap 7%); кампания 9% — выше потолка
-    ctx = _ctx(redis=redis, settings=settings,
-               user_segment_id=5, campaign=_campaign(cashback_rate=9.0))
+    ctx = _ctx(
+        redis=redis, settings=settings, user_segment_id=5, campaign=_campaign(cashback_rate=9.0)
+    )
     verdict = await ml_rate_cap.evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
     assert "above segment cap" in verdict.reason
@@ -615,8 +662,9 @@ async def test_r7_rejects_rate_below_segment_min(settings):
     redis = FakeRedis()
     redis.data["ml_limits:snapshot"] = _snapshot()
     # дециль 9 → premium (min 3%); кампания 2% — ниже интересного порога
-    ctx = _ctx(redis=redis, settings=settings,
-               user_segment_id=9, campaign=_campaign(cashback_rate=2.0))
+    ctx = _ctx(
+        redis=redis, settings=settings, user_segment_id=9, campaign=_campaign(cashback_rate=2.0)
+    )
     verdict = await ml_rate_cap.evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
     assert "below segment minimum" in verdict.reason
@@ -625,8 +673,9 @@ async def test_r7_rejects_rate_below_segment_min(settings):
 async def test_r7_passes_rate_within_limits_and_caches_snapshot(settings):
     redis = FakeRedis()
     redis.data["ml_limits:snapshot"] = _snapshot()
-    ctx = _ctx(redis=redis, settings=settings,
-               user_segment_id=5, campaign=_campaign(cashback_rate=3.0))
+    ctx = _ctx(
+        redis=redis, settings=settings, user_segment_id=5, campaign=_campaign(cashback_rate=3.0)
+    )
 
     first = await ml_rate_cap.evaluate(ctx)
     assert first.outcome is RuleOutcome.PASS
@@ -651,9 +700,11 @@ async def test_r7_in_chain_blocks_before_redis_heavy_rules(settings):
     """Полная цепочка: REJECT на R7 не доходит до R3/R6 (анти-fatigue/бюджет)."""
     redis = FakeRedis()
     redis.data["ml_limits:snapshot"] = _snapshot(global_enabled=False)
-    db = FakeDBEngine(row=SimpleNamespace(
-        budget_total=100_000.0, budget_spent=0.0,
-        status="ACTIVE", cashback_rate=3.0))
+    db = FakeDBEngine(
+        row=SimpleNamespace(
+            budget_total=100_000.0, budget_spent=0.0, status="ACTIVE", cashback_rate=3.0
+        )
+    )
     ctx = _ctx(redis=redis, db=db, settings=settings)
     verdict = await BusinessRulesEngine().evaluate(ctx)
     assert verdict.outcome is RuleOutcome.REJECT
@@ -665,6 +716,7 @@ async def test_trailing_skip_does_not_reject_the_candidate():
     """B42: SKIP «не валит цепочку», но раньше SKIP последнего правила
     становился итоговым вердиктом, и API (пропускает только PASS) отсекал
     кандидата."""
+
     async def ok(ctx):
         return RuleResult.passed_("R_ok")
 

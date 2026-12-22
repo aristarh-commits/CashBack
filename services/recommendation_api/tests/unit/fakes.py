@@ -4,6 +4,7 @@
 генератор кандидатов, Postgres и Kafka. Redis — fakeredis с журналом
 команд: по нему тесты видят любую запись.
 """
+
 from __future__ import annotations
 
 import json
@@ -130,8 +131,13 @@ class _FakeConn:
             self.engine.lookups.append(dict(params or {}))
             if self.engine.lookup_error is not None:
                 raise self.engine.lookup_error
-            return _Result([{**r, "user_segment_id": self.engine.user_segment_id}
-                            for r in rows if r["mcc_code"] in params["mccs"]])
+            return _Result(
+                [
+                    {**r, "user_segment_id": self.engine.user_segment_id}
+                    for r in rows
+                    if r["mcc_code"] in params["mccs"]
+                ]
+            )
         if query.startswith("INSERT INTO recommendations"):
             self.engine.inserted.append(dict(params or {}))
         return _Result([])

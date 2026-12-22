@@ -6,6 +6,7 @@
 пишет ни в Postgres, ни в Kafka, ни в Redis и не берёт блокировок бюджета;
 боевая выдача свои эффекты сохраняет.
 """
+
 from __future__ import annotations
 
 import json
@@ -21,8 +22,10 @@ def _auth(token: str) -> dict[str, str]:
 
 
 def _items(body: dict) -> list[tuple]:
-    return [(it["mcc_code"], it["score"], it["campaign_id"], it["top_factors"],
-             it["feature_values"]) for it in body["recommendations"]]
+    return [
+        (it["mcc_code"], it["score"], it["campaign_id"], it["top_factors"], it["feature_values"])
+        for it in body["recommendations"]
+    ]
 
 
 def _mccs(body: dict) -> list[str]:
@@ -31,7 +34,8 @@ def _mccs(body: dict) -> list[str]:
 
 async def _serve(rec_app, mint, **params):
     return await rec_app.client.get(
-        f"/recommendations/{USER_ID}", params=params,
+        f"/recommendations/{USER_ID}",
+        params=params,
         headers=_auth(mint(iss="mobile-api")),
     )
 
@@ -43,7 +47,8 @@ async def _explain_read_only(rec_app, mint, **params) -> dict:
     n_rows, n_sent = len(rec_app.db.inserted), len(rec_app.producer.sent)
 
     resp = await rec_app.client.get(
-        f"/recommendations/{USER_ID}/explain", params=params,
+        f"/recommendations/{USER_ID}/explain",
+        params=params,
         headers=_auth(mint(iss="campaign-manager")),
     )
     assert resp.status_code == 200, resp.text
@@ -120,7 +125,8 @@ async def test_explain_does_not_warm_the_feature_cache(rec_app, mint):
 
     ch = FakeClickHouse({USER_ID: FEATURES})
     rec_app.app.state.feature_store = FeatureStoreClient(
-        redis_client=rec_app.redis, ch_client=ch,
+        redis_client=rec_app.redis,
+        ch_client=ch,
     )
     await rec_app.redis.delete(f"features:{USER_ID}")
 
@@ -139,7 +145,8 @@ async def test_explain_top_k(rec_app, mint):
     assert _mccs(await _explain_read_only(rec_app, mint, top_k=2)) == RANKED[:2]
     for bad in (0, 21):
         resp = await rec_app.client.get(
-            f"/recommendations/{USER_ID}/explain", params={"top_k": bad},
+            f"/recommendations/{USER_ID}/explain",
+            params={"top_k": bad},
             headers=_auth(mint(iss="campaign-manager")),
         )
         assert resp.status_code == 422
@@ -159,7 +166,10 @@ async def test_explain_budget_rule_is_evaluated_without_lock(rec_app, mint):
     """R6 в explain: исчерпанный бюджет отсекает кандидата — по уже
     прочитанной строке кампании, без SELECT … FOR UPDATE."""
     rec_app.db.campaigns["5411"] = campaign_row(
-        "5411", 2, budget_total=1000.0, budget_spent=999.5,
+        "5411",
+        2,
+        budget_total=1000.0,
+        budget_spent=999.5,
     )
     assert _mccs(await _explain_read_only(rec_app, mint)) == ["5541", "5812"]
     # Боевая выдача отсекает тот же кандидат тем же правилом — тоже без
@@ -172,8 +182,9 @@ async def test_explain_budget_rule_is_evaluated_without_lock(rec_app, mint):
 
 async def test_explain_applies_ml_limits_kill_switch(rec_app, mint):
     """R7 (снапшот ML-лимитов, только чтение) в explain применяется."""
-    await rec_app.redis.set("ml_limits:snapshot",
-                            json.dumps({"global_enabled": False, "buckets": {}}))
+    await rec_app.redis.set(
+        "ml_limits:snapshot", json.dumps({"global_enabled": False, "buckets": {}})
+    )
     assert (await _explain_read_only(rec_app, mint))["recommendations"] == []
 
 

@@ -1,4 +1,5 @@
 """009: колонки, одноразовость оффера и журнал начислений (B45, B24, §1.1–1.4)."""
+
 from __future__ import annotations
 
 from datetime import timedelta
@@ -35,16 +36,22 @@ def test_rfm_score_defaults_to_unknown(pg):
 # ── cashback_campaigns.archived_at ───────────────────────────────────────────
 def test_archived_at_is_nullable_timestamptz_defaulting_to_null(pg):
     campaign_id = pg.campaign()
-    assert pg.value("SELECT archived_at FROM cashback_campaigns WHERE campaign_id = %s",
-                    campaign_id) is None
-    assert pg.rows("SELECT data_type, is_nullable FROM information_schema.columns "
-                   "WHERE table_name = 'cashback_campaigns' "
-                   "AND column_name = 'archived_at'") == [
-        ("timestamp with time zone", "YES")]
-    pg.rows("UPDATE cashback_campaigns SET archived_at = %s WHERE campaign_id = %s",
-            NOW, campaign_id)
-    assert pg.value("SELECT archived_at FROM cashback_campaigns WHERE campaign_id = %s",
-                    campaign_id) == NOW
+    assert (
+        pg.value("SELECT archived_at FROM cashback_campaigns WHERE campaign_id = %s", campaign_id)
+        is None
+    )
+    assert pg.rows(
+        "SELECT data_type, is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'cashback_campaigns' "
+        "AND column_name = 'archived_at'"
+    ) == [("timestamp with time zone", "YES")]
+    pg.rows(
+        "UPDATE cashback_campaigns SET archived_at = %s WHERE campaign_id = %s", NOW, campaign_id
+    )
+    assert (
+        pg.value("SELECT archived_at FROM cashback_campaigns WHERE campaign_id = %s", campaign_id)
+        == NOW
+    )
 
 
 # ── cashback_accruals.recommendation_id: оффер платит один раз ───────────────
@@ -58,8 +65,10 @@ def test_accepted_offer_pays_at_most_once(pg):
     exc = pg.error(pg.ACCRUAL_SQL, user_id, campaign_id, "tx-second", 50, NOW, rec_id)
     assert exc.pgcode == UNIQUE_VIOLATION
     assert exc.diag.constraint_name == "uq_accrual_recommendation"
-    assert pg.value("SELECT count(*) FROM cashback_accruals "
-                    "WHERE recommendation_id = %s", rec_id) == 1
+    assert (
+        pg.value("SELECT count(*) FROM cashback_accruals " "WHERE recommendation_id = %s", rec_id)
+        == 1
+    )
 
 
 def test_duplicate_offer_is_a_conflict_for_on_conflict_do_nothing(pg):
@@ -68,8 +77,15 @@ def test_duplicate_offer_is_a_conflict_for_on_conflict_do_nothing(pg):
     campaign_id = pg.campaign()
     rec_id = pg.recommendation(user_id, campaign_id)
     pg.accrual(user_id, campaign_id, recommendation_id=rec_id)
-    inserted = pg.rows(pg.ACCRUAL_SQL + " ON CONFLICT DO NOTHING RETURNING accrual_id",
-                       user_id, campaign_id, "tx-redelivered", 50, NOW, rec_id)
+    inserted = pg.rows(
+        pg.ACCRUAL_SQL + " ON CONFLICT DO NOTHING RETURNING accrual_id",
+        user_id,
+        campaign_id,
+        "tx-redelivered",
+        50,
+        NOW,
+        rec_id,
+    )
     assert inserted == []
 
 
@@ -88,8 +104,18 @@ def test_purchase_pays_at_most_once_across_campaigns(pg):
     assert exc.pgcode == UNIQUE_VIOLATION
     assert exc.diag.constraint_name == "uq_accrual_transaction"
     # … и для ON CONFLICT DO NOTHING слушателя это тоже конфликт
-    assert pg.rows(pg.ACCRUAL_SQL + " ON CONFLICT DO NOTHING RETURNING accrual_id",
-                   user_id, second_campaign, "tx-once", 50, NOW, second) == []
+    assert (
+        pg.rows(
+            pg.ACCRUAL_SQL + " ON CONFLICT DO NOTHING RETURNING accrual_id",
+            user_id,
+            second_campaign,
+            "tx-once",
+            50,
+            NOW,
+            second,
+        )
+        == []
+    )
 
 
 def test_history_without_offers_may_repeat_a_purchase(pg):
@@ -99,12 +125,16 @@ def test_history_without_offers_may_repeat_a_purchase(pg):
     first_campaign, second_campaign = pg.campaign(), pg.campaign()
     pg.accrual(user_id, first_campaign, transaction_id="tx-legacy")
     pg.accrual(user_id, second_campaign, transaction_id="tx-legacy")
-    assert pg.value("SELECT count(*) FROM cashback_accruals "
-                    "WHERE transaction_id = 'tx-legacy'") == 2
-    assert pg.value("SELECT indexdef FROM pg_indexes "
-                    "WHERE indexname = 'uq_accrual_transaction'") == (
+    assert (
+        pg.value("SELECT count(*) FROM cashback_accruals " "WHERE transaction_id = 'tx-legacy'")
+        == 2
+    )
+    assert pg.value(
+        "SELECT indexdef FROM pg_indexes " "WHERE indexname = 'uq_accrual_transaction'"
+    ) == (
         "CREATE UNIQUE INDEX uq_accrual_transaction ON public.cashback_accruals "
-        "USING btree (transaction_id) WHERE (recommendation_id IS NOT NULL)")
+        "USING btree (transaction_id) WHERE (recommendation_id IS NOT NULL)"
+    )
 
 
 def test_different_offers_and_legacy_rows_coexist(pg):
@@ -117,17 +147,31 @@ def test_different_offers_and_legacy_rows_coexist(pg):
     # старые / сидированные начисления без оффера — сколько угодно
     pg.accrual(user_id, campaign_id)
     pg.accrual(user_id, campaign_id)
-    assert pg.value("SELECT count(*) FROM cashback_accruals WHERE campaign_id = %s",
-                    campaign_id) == 4
-    assert pg.value("SELECT count(*) FROM cashback_accruals WHERE campaign_id = %s "
-                    "AND recommendation_id IS NULL", campaign_id) == 2
+    assert (
+        pg.value("SELECT count(*) FROM cashback_accruals WHERE campaign_id = %s", campaign_id) == 4
+    )
+    assert (
+        pg.value(
+            "SELECT count(*) FROM cashback_accruals WHERE campaign_id = %s "
+            "AND recommendation_id IS NULL",
+            campaign_id,
+        )
+        == 2
+    )
 
 
 def test_accrual_must_reference_an_existing_recommendation(pg):
     user_id = pg.user()
     campaign_id = pg.campaign()
-    exc = pg.error(pg.ACCRUAL_SQL, user_id, campaign_id, "tx-ghost", 50, NOW,
-                   "00000000-0000-0000-0000-000000000001")
+    exc = pg.error(
+        pg.ACCRUAL_SQL,
+        user_id,
+        campaign_id,
+        "tx-ghost",
+        50,
+        NOW,
+        "00000000-0000-0000-0000-000000000001",
+    )
     assert exc.pgcode == FOREIGN_KEY_VIOLATION
     assert exc.diag.constraint_name == "cashback_accruals_recommendation_id_fkey"
 
@@ -142,15 +186,16 @@ def test_paid_recommendation_cannot_be_deleted(pg):
     exc = pg.error("DELETE FROM recommendations WHERE recommendation_id = %s", paid)
     assert exc.pgcode == FOREIGN_KEY_VIOLATION
     pg.rows("DELETE FROM recommendations WHERE recommendation_id = %s", unpaid)
-    assert pg.value("SELECT count(*) FROM recommendations WHERE campaign_id = %s",
-                    campaign_id) == 1
+    assert pg.value("SELECT count(*) FROM recommendations WHERE campaign_id = %s", campaign_id) == 1
 
 
 def test_daily_spend_index_covers_campaign_and_time(pg):
-    assert pg.value("SELECT indexdef FROM pg_indexes "
-                    "WHERE indexname = 'ix_accruals_campaign_day'") == (
+    assert pg.value(
+        "SELECT indexdef FROM pg_indexes " "WHERE indexname = 'ix_accruals_campaign_day'"
+    ) == (
         "CREATE INDEX ix_accruals_campaign_day ON public.cashback_accruals "
-        "USING btree (campaign_id, accrued_at)")
+        "USING btree (campaign_id, accrued_at)"
+    )
 
 
 # ── удаление кампании не стирает историю (B24) ───────────────────────────────
@@ -163,10 +208,14 @@ def test_campaign_with_accruals_cannot_be_deleted_and_ledger_survives(pg):
 
     exc = pg.error("DELETE FROM cashback_campaigns WHERE campaign_id = %s", campaign_id)
     assert exc.pgcode == FOREIGN_KEY_VIOLATION
-    assert pg.rows("SELECT count(*), sum(cashback_amount) FROM cashback_accruals "
-                   "WHERE campaign_id = %s", campaign_id) == [(2, 100)]
-    assert pg.value("SELECT count(*) FROM campaign_categories WHERE campaign_id = %s",
-                    campaign_id) == 1
+    assert pg.rows(
+        "SELECT count(*), sum(cashback_amount) FROM cashback_accruals " "WHERE campaign_id = %s",
+        campaign_id,
+    ) == [(2, 100)]
+    assert (
+        pg.value("SELECT count(*) FROM campaign_categories WHERE campaign_id = %s", campaign_id)
+        == 1
+    )
 
 
 def test_campaign_with_recommendations_cannot_be_deleted(pg):
@@ -181,20 +230,25 @@ def test_campaign_with_recommendations_cannot_be_deleted(pg):
 def test_campaign_without_history_is_deleted_with_its_categories(pg):
     campaign_id = pg.campaign(status="DRAFT", mccs={"5411": None, "5812": 300})
     pg.rows("DELETE FROM cashback_campaigns WHERE campaign_id = %s", campaign_id)
-    assert pg.value("SELECT count(*) FROM campaign_categories WHERE campaign_id = %s",
-                    campaign_id) == 0
+    assert (
+        pg.value("SELECT count(*) FROM campaign_categories WHERE campaign_id = %s", campaign_id)
+        == 0
+    )
 
 
 def test_campaign_foreign_keys_delete_rules(pg):
-    rules = dict(pg.rows(
-        """
+    rules = dict(
+        pg.rows(
+            """
         SELECT conrelid::regclass::text || '.' || a.attname, c.confdeltype::text
           FROM pg_constraint c
           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
          WHERE c.contype = 'f'
            AND c.confrelid IN ('cashback_campaigns'::regclass, 'users'::regclass,
                                'recommendations'::regclass)
-        """))
+        """
+        )
+    )
     assert rules == {
         # r = RESTRICT, c = CASCADE
         "cashback_accruals.campaign_id": "r",
@@ -219,5 +273,4 @@ def test_deleting_a_user_still_cascades_offers_and_accruals(pg):
 
     pg.rows("DELETE FROM users WHERE user_id = %s", user_id)
     assert pg.value("SELECT count(*) FROM recommendations WHERE user_id = %s", user_id) == 0
-    assert pg.value("SELECT count(*) FROM cashback_accruals WHERE user_id = %s",
-                    user_id) == 0
+    assert pg.value("SELECT count(*) FROM cashback_accruals WHERE user_id = %s", user_id) == 0

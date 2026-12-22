@@ -11,6 +11,7 @@ inner product with the user's user-embedding.
 A safe fall-back returns the ``POPULAR_FALLBACK`` MCC list for users not
 seen during SVD++ training.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -29,9 +30,26 @@ log = logging.getLogger(__name__)
 # Default popular MCC fallback — overlaps with the explicit weights in the
 # TX simulator so cold-start users get a reasonable list out of the box.
 POPULAR_FALLBACK: tuple[str, ...] = (
-    "5411", "5812", "5541", "5912", "5732", "5311", "5814", "5651",
-    "5921", "5942", "4111", "4121", "5462", "5499", "7011", "7832",
-    "5611", "5641", "5722", "5712",
+    "5411",
+    "5812",
+    "5541",
+    "5912",
+    "5732",
+    "5311",
+    "5814",
+    "5651",
+    "5921",
+    "5942",
+    "4111",
+    "4121",
+    "5462",
+    "5499",
+    "7011",
+    "7832",
+    "5611",
+    "5641",
+    "5722",
+    "5712",
 )
 
 
@@ -70,18 +88,22 @@ class CandidateGenerator:
     def _read_dir(root: Path) -> dict[str, Any]:
         user_emb = np.load(root / "embeddings" / "user_embeddings.npy")
         item_emb = np.load(root / "embeddings" / "item_embeddings.npy")
-        users = (root / "embeddings" / "user_ids.txt").read_text(
-            encoding="utf-8"
-        ).strip().splitlines()
-        items = (root / "embeddings" / "item_codes.txt").read_text(
-            encoding="utf-8"
-        ).strip().splitlines()
+        users = (
+            (root / "embeddings" / "user_ids.txt").read_text(encoding="utf-8").strip().splitlines()
+        )
+        items = (
+            (root / "embeddings" / "item_codes.txt")
+            .read_text(encoding="utf-8")
+            .strip()
+            .splitlines()
+        )
         index = faiss.read_index(str(root / "index" / "items.index"))
         if len(users) != user_emb.shape[0] or len(items) != index.ntotal:
             raise ValueError(
                 f"inconsistent SVD++ artefacts: {len(users)} user ids vs "
                 f"{user_emb.shape[0]} embeddings, {len(items)} items vs "
-                f"{index.ntotal} indexed")
+                f"{index.ntotal} indexed"
+            )
         return {
             "user_emb": user_emb.astype(np.float32, copy=False),
             "item_emb": item_emb.astype(np.float32, copy=False),
@@ -102,7 +124,9 @@ class CandidateGenerator:
         self._loaded = True
         log.info(
             "candidate_gen_loaded users=%d items=%d dim=%d",
-            len(self._user_to_idx), len(self._items), user_emb.shape[1],
+            len(self._user_to_idx),
+            len(self._items),
+            user_emb.shape[1],
         )
 
     def _load_from_dir(self, root: Path) -> None:
@@ -115,6 +139,7 @@ class CandidateGenerator:
     ) -> None:
         """Download the SVD++ artefacts of ``run_id`` off the event loop and
         swap them in; on any error the current index stays."""
+
         def _download_and_read() -> dict[str, Any]:
             with tempfile.TemporaryDirectory() as tmp:
                 local = Path(mlflow_client.download_artifacts(run_id, "", tmp))
@@ -129,8 +154,7 @@ class CandidateGenerator:
         Returns ``True`` if a new index was swapped in. Errors are logged;
         the current index (or the popular fallback) stays."""
         try:
-            run_id = await asyncio.to_thread(
-                latest_finished_run_id, mlflow_client, experiment)
+            run_id = await asyncio.to_thread(latest_finished_run_id, mlflow_client, experiment)
             if run_id is None or run_id == self._run_id:
                 return False
             await self.load_from_mlflow(mlflow_client, run_id)
@@ -178,9 +202,14 @@ def latest_finished_run_id(mlflow_client: Any, experiment: str) -> str | None:
     return runs[0].info.run_id if runs else None
 
 
-async def watch_retrieval(candidate_gen: CandidateGenerator, mlflow_client: Any,
-                          experiment: str, *, interval: float,
-                          stop: asyncio.Event) -> None:
+async def watch_retrieval(
+    candidate_gen: CandidateGenerator,
+    mlflow_client: Any,
+    experiment: str,
+    *,
+    interval: float,
+    stop: asyncio.Event,
+) -> None:
     """Poll for a newer finished SVD++ run until ``stop`` is set."""
     while not stop.is_set():
         try:

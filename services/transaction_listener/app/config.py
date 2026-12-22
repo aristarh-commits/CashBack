@@ -1,4 +1,5 @@
 """Pydantic-settings configuration for the transaction listener."""
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -53,8 +54,8 @@ class Settings(BaseSettings):
     template_dir: str = "/app/app/notification/templates"
     sent_emails_dir: str = "/tmp/sent_emails"
     fcm_endpoint: str = "https://fcm.googleapis.com/fcm/send"
-    fcm_token: str = ""           # demo deployment uses an empty token
-    sms_endpoint: str = ""        # stub
+    fcm_token: str = ""  # demo deployment uses an empty token
+    sms_endpoint: str = ""  # stub
     notification_default_channels: list[str] = Field(
         default_factory=lambda: ["push", "in_app", "email", "sms"]
     )
@@ -62,7 +63,7 @@ class Settings(BaseSettings):
     # ---- OST -------------------------------------------------------
     ost_key_fmt: str = "ost:{user_id}"
     ost_default_active_hours: list[int] = Field(
-        default_factory=lambda: list(range(8, 22))   # 08:00 — 22:00 local
+        default_factory=lambda: list(range(8, 22))  # 08:00 — 22:00 local
     )
     ost_max_defer_hours: int = 18
     # Clients have no time zone of their own; the bank's one is assumed.

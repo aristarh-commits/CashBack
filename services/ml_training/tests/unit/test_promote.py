@@ -5,6 +5,7 @@ MLflow-реестр подменён in-memory двойником (стадии 
 теги, инъекция сбоев) — проверяется итоговое состояние реестра, а не
 только аргументы вызовов.
 """
+
 from __future__ import annotations
 
 import json
@@ -25,12 +26,16 @@ def _q(sample) -> list[float]:
 
 
 RNG = np.random.default_rng(3)
-STABLE = {"recency_days": _q(RNG.poisson(5, 5000)),
-          "freq_5411": _q(RNG.poisson(0.4, 5000)),           # дискретный, много нулей
-          "amt_5411": _q(np.where(RNG.random(5000) < 0.8, 0, RNG.normal(900, 200, 5000)))}
-SAME = {"recency_days": _q(RNG.poisson(5, 5000)),
-        "freq_5411": _q(RNG.poisson(0.4, 5000)),
-        "amt_5411": _q(np.where(RNG.random(5000) < 0.8, 0, RNG.normal(900, 200, 5000)))}
+STABLE = {
+    "recency_days": _q(RNG.poisson(5, 5000)),
+    "freq_5411": _q(RNG.poisson(0.4, 5000)),  # дискретный, много нулей
+    "amt_5411": _q(np.where(RNG.random(5000) < 0.8, 0, RNG.normal(900, 200, 5000))),
+}
+SAME = {
+    "recency_days": _q(RNG.poisson(5, 5000)),
+    "freq_5411": _q(RNG.poisson(0.4, 5000)),
+    "amt_5411": _q(np.where(RNG.random(5000) < 0.8, 0, RNG.normal(900, 200, 5000))),
+}
 DRIFTED = {**SAME, "recency_days": _q(RNG.poisson(25, 5000))}
 
 
@@ -51,14 +56,23 @@ class FakeRegistry:
         self.versions: list[Version] = []
         self.fail_transition_of: set[str] = set()
         self.fail_search = False
-        self.leave_old_production = False      # сбой: архивирование не сработало
+        self.leave_old_production = False  # сбой: архивирование не сработало
         self.transitions: list[tuple[str, str]] = []
 
     # --- setup ----------------------------------------------------------
-    def add(self, run_id: str, *, auc: float | None, quantiles: dict | None,
-            stage: str = "None", name: str = MODEL) -> Version:
-        self.runs[run_id] = {"metrics": {} if auc is None else {"cv_roc_auc": auc},
-                             "quantiles": quantiles}
+    def add(
+        self,
+        run_id: str,
+        *,
+        auc: float | None,
+        quantiles: dict | None,
+        stage: str = "None",
+        name: str = MODEL,
+    ) -> Version:
+        self.runs[run_id] = {
+            "metrics": {} if auc is None else {"cv_roc_auc": auc},
+            "quantiles": quantiles,
+        }
         v = Version(name, str(len(self.versions) + 1), run_id, stage)
         self.versions.append(v)
         return v
@@ -67,8 +81,9 @@ class FakeRegistry:
         return next(v.current_stage for v in self.versions if v.version == version)
 
     def production(self) -> list[str]:
-        return [v.version for v in self.versions
-                if v.name == MODEL and v.current_stage == "Production"]
+        return [
+            v.version for v in self.versions if v.name == MODEL and v.current_stage == "Production"
+        ]
 
     # --- MlflowClient API ------------------------------------------------
     def get_run(self, run_id: str):
@@ -93,8 +108,7 @@ class FakeRegistry:
     def set_model_version_tag(self, name, version, key, value):
         next(v for v in self.versions if v.version == str(version)).tags[key] = value
 
-    def transition_model_version_stage(self, name, version, stage,
-                                       archive_existing_versions=False):
+    def transition_model_version_stage(self, name, version, stage, archive_existing_versions=False):
         version = str(version)
         self.transitions.append((version, stage))
         if version in self.fail_transition_of and stage == "Production":
@@ -105,8 +119,11 @@ class FakeRegistry:
                 continue
             if v.version == version:
                 v.current_stage = stage
-            elif (archive_existing_versions and v.current_stage == stage
-                  and not self.leave_old_production):
+            elif (
+                archive_existing_versions
+                and v.current_stage == stage
+                and not self.leave_old_production
+            ):
                 v.current_stage = "Archived"
 
 
@@ -154,8 +171,10 @@ def test_identical_discrete_features_do_not_block_promotion(reg):
         (lambda r: r.add("r-new", auc=None, quantiles=SAME), "missing_metric"),
         (lambda r: r.add("r-new", auc=0.49, quantiles=SAME), "below_auc_floor"),
         (lambda r: r.add("r-new", auc=0.8, quantiles=None), "candidate_quantiles_missing"),
-        (lambda r: r.add("r-new", auc=0.8, quantiles=SAME, name="other_model"),
-         "no_registered_version"),
+        (
+            lambda r: r.add("r-new", auc=0.8, quantiles=SAME, name="other_model"),
+            "no_registered_version",
+        ),
     ],
     ids=["no-metric", "auc-floor", "no-quantiles", "other-model-version"],
 )
@@ -171,9 +190,12 @@ def test_candidate_that_cannot_be_validated_is_refused(reg, setup, reason):
 @pytest.mark.parametrize("missing", ["auc", "quantiles"])
 def test_production_without_baseline_is_not_replaced_blindly(reg, missing):
     """Раньше: нет квантилей у Production → PSI-гейт пропускался (fail-open)."""
-    old = reg.add("r-old", auc=None if missing == "auc" else 0.7,
-                  quantiles=None if missing == "quantiles" else STABLE,
-                  stage="Production")
+    old = reg.add(
+        "r-old",
+        auc=None if missing == "auc" else 0.7,
+        quantiles=None if missing == "quantiles" else STABLE,
+        stage="Production",
+    )
     reg.add("r-new", auc=0.9, quantiles=SAME)
     d = pm.evaluate_and_promote("r-new")
     assert (d.promoted, d.reason) == (False, "production_baseline_incomplete")
@@ -237,7 +259,7 @@ def test_two_production_versions_are_collapsed_by_the_next_promotion(reg):
     b = reg.add("r-b", auc=0.72, quantiles=STABLE, stage="Production")
     new = reg.add("r-new", auc=0.80, quantiles=SAME)
     d = pm.evaluate_and_promote("r-new")
-    assert d.promoted and d.previous_version == b.version      # базой — новейшая
+    assert d.promoted and d.previous_version == b.version  # базой — новейшая
     assert reg.production() == [new.version]
 
 

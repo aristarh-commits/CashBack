@@ -1,4 +1,5 @@
 """Unit tests for the recommendation client (retry + circuit breaker)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -54,13 +55,13 @@ async def test_failed_probe_reopens_the_breaker_and_only_one_probe_runs(monkeypa
     for _ in range(2):
         await cb.record_failure()
     now[0] += 11
-    assert await cb.before_call() is True             # проба
-    with pytest.raises(CircuitBreakerOpen):           # вторая — уже нет
+    assert await cb.before_call() is True  # проба
+    with pytest.raises(CircuitBreakerOpen):  # вторая — уже нет
         await cb.before_call()
     await cb.record_failure()
     assert cb.state == "open"
     now[0] += 9
-    with pytest.raises(CircuitBreakerOpen):           # снова весь reset_seconds
+    with pytest.raises(CircuitBreakerOpen):  # снова весь reset_seconds
         await cb.before_call()
     now[0] += 2
     assert await cb.before_call() is True
@@ -146,7 +147,10 @@ async def test_client_opens_breaker_on_repeated_failures():
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
         client = RecommendationClient(
-            "http://x", h, breaker=breaker, max_attempts=1,
+            "http://x",
+            h,
+            breaker=breaker,
+            max_attempts=1,
         )
         for _ in range(2):
             with pytest.raises(Exception):
@@ -167,7 +171,10 @@ async def test_client_breaker_short_circuits_when_open():
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
         client = RecommendationClient(
-            "http://x", h, breaker=breaker, max_attempts=3,
+            "http://x",
+            h,
+            breaker=breaker,
+            max_attempts=3,
         )
         with pytest.raises(CircuitBreakerOpen):
             await client.get_recommendations("u-4")
@@ -190,7 +197,7 @@ async def test_client_4xx_is_not_retried_and_does_not_trip_breaker():
             with pytest.raises(UpstreamClientError) as err:
                 await client.get_recommendations("new-user")
             assert err.value.status_code == 404
-    assert calls["n"] == 100              # один вызов на запрос — без повторов
+    assert calls["n"] == 100  # один вызов на запрос — без повторов
     assert breaker.state == "closed"
 
 
@@ -217,8 +224,7 @@ async def test_client_retries_overload_4xx(code):
 
     async def handler(request: httpx.Request) -> httpx.Response:
         calls["n"] += 1
-        return httpx.Response(code if calls["n"] == 1 else 200,
-                              json={"recommendations": []})
+        return httpx.Response(code if calls["n"] == 1 else 200, json={"recommendations": []})
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport, base_url="http://x") as h:
@@ -245,7 +251,7 @@ async def test_client_does_not_repeat_what_upstream_may_have_done(failure):
         with pytest.raises((UpstreamServerError, httpx.ReadTimeout)):
             await client.get_recommendations("u")
     assert calls["n"] == 1
-    assert breaker._failures == 1                     # но это отказ сервиса
+    assert breaker._failures == 1  # но это отказ сервиса
 
 
 async def test_client_retries_when_the_request_was_not_sent():

@@ -8,6 +8,7 @@
 фейковый sessionmaker кладётся в ``app.state``, откуда его читает боевая
 зависимость.
 """
+
 from __future__ import annotations
 
 import json
@@ -23,13 +24,14 @@ from tests.unit.fakes import FakeSession, fake_sessionmaker
 
 
 def test_login_on_production_app_object_is_401_not_422():
-    prod_app = main_module.app             # ровно то, что запускает uvicorn
+    prod_app = main_module.app  # ровно то, что запускает uvicorn
     assert prod_app.dependency_overrides == {}
     had_sm = hasattr(prod_app.state, "sessionmaker")
     prod_app.state.sessionmaker = fake_sessionmaker(FakeSession())
     try:
         r = TestClient(prod_app).post(
-            "/auth/login", json={"email": "nobody@bank.ru", "password": "wrong"},
+            "/auth/login",
+            json={"email": "nobody@bank.ru", "password": "wrong"},
         )
     finally:
         if not had_sm:
@@ -60,10 +62,14 @@ def test_openapi_has_no_bogus_request_parameter():
 
 # ── CORS (B36) ────────────────────────────────────────────────────────────────
 def _preflight(client: TestClient, origin: str):
-    return client.options("/campaigns", headers={
-        "Origin": origin, "Access-Control-Request-Method": "GET",
-        "Access-Control-Request-Headers": "authorization",
-    })
+    return client.options(
+        "/campaigns",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
 
 
 @pytest.fixture
@@ -75,6 +81,7 @@ def cors_origins(monkeypatch):
             monkeypatch.setenv("CORS_ORIGINS", value)
         get_settings.cache_clear()
         return TestClient(create_app())
+
     yield _set
     get_settings.cache_clear()
 
@@ -104,8 +111,7 @@ def test_cors_allows_credentials_only_for_configured_origins(cors_origins):
 def test_dockerfile_bounds_graceful_shutdown():
     """Открытые SSE-потоки держали остановку uvicorn без ограничения."""
     text = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text()
-    (cmd,) = (line for line in text.replace("\\\n", " ").splitlines()
-              if line.startswith("CMD "))
+    (cmd,) = (line for line in text.replace("\\\n", " ").splitlines() if line.startswith("CMD "))
     argv = json.loads(cmd.removeprefix("CMD "))
     assert argv[:2] == ["uvicorn", "app.main:app"]
     i = argv.index("--timeout-graceful-shutdown")

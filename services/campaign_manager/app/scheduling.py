@@ -17,6 +17,7 @@ There is no daily-limit pause any more (B22): ``daily_limit`` is enforced by
 paying for the rest of the UTC day, its status does not change, so nothing
 has to resume it the next day.
 """
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -104,7 +105,8 @@ async def export_budget_metrics(db_engine: Any) -> int:
         total = float(row.budget_total or 0)
         ratio = float(row.budget_spent or 0) / total if total > 0 else 0.0
         BUDGET_UTILIZATION.labels(
-            campaign_id=row.campaign_id, name=row.name,
+            campaign_id=row.campaign_id,
+            name=row.name,
         ).set(round(ratio, 4))
     return len(rows)
 
@@ -133,8 +135,7 @@ async def export_online_ctr(db_engine: Any) -> int:
     for row in rows:
         if row.ctr is None:
             continue
-        ML_ONLINE_CTR.labels(model_version=str(row.model_version)).set(
-            round(float(row.ctr), 6))
+        ML_ONLINE_CTR.labels(model_version=str(row.model_version)).set(round(float(row.ctr), 6))
         n += 1
     return n
 
@@ -190,29 +191,37 @@ class CampaignScheduler:
         """(имя, задача, интервал) — каждая задача планируется отдельно."""
         every = {"minutes": self._interval}
         return [
-            ("complete-expired-campaigns",
-             lambda: complete_expired_campaigns(self._db), every),
+            ("complete-expired-campaigns", lambda: complete_expired_campaigns(self._db), every),
             ("export-budget-metrics", lambda: export_budget_metrics(self._db), every),
             ("export-online-ctr", lambda: export_online_ctr(self._db), every),
-            ("republish-ml-limits",
-             lambda: republish_ml_limits_snapshot(self._db, self._redis),
-             {"seconds": self._republish}),
+            (
+                "republish-ml-limits",
+                lambda: republish_ml_limits_snapshot(self._db, self._redis),
+                {"seconds": self._republish},
+            ),
         ]
 
     def start(self) -> None:
         scheduler = AsyncIOScheduler(timezone="UTC")
-        now = datetime.now(UTC)          # первый прогон каждой задачи — сразу
+        now = datetime.now(UTC)  # первый прогон каждой задачи — сразу
         for name, job, every in self.jobs():
-            SCHEDULER_JOB_FAILURES.labels(job=name)     # серия с нуля в /metrics
+            SCHEDULER_JOB_FAILURES.labels(job=name)  # серия с нуля в /metrics
             scheduler.add_job(
-                run_job, "interval", args=(name, job), id=name,
-                replace_existing=True, next_run_time=now,
-                max_instances=1, coalesce=True, **every,
+                run_job,
+                "interval",
+                args=(name, job),
+                id=name,
+                replace_existing=True,
+                next_run_time=now,
+                max_instances=1,
+                coalesce=True,
+                **every,
             )
         scheduler.start()
         self._scheduler = scheduler
-        log.info("scheduler_started", interval_minutes=self._interval,
-                 republish_seconds=self._republish)
+        log.info(
+            "scheduler_started", interval_minutes=self._interval, republish_seconds=self._republish
+        )
 
     def shutdown(self) -> None:
         if self._scheduler is not None:

@@ -1,4 +1,5 @@
 """Unit tests for the notification pipeline (listing 3.12)."""
+
 from __future__ import annotations
 
 import json
@@ -33,7 +34,7 @@ class FakeRedis:
         return len(self.hashes[key])
 
     async def ltrim(self, key: str, start: int, stop: int) -> bool:
-        self.hashes[key] = self.hashes.get(key, [])[start:stop + 1]
+        self.hashes[key] = self.hashes.get(key, [])[start : stop + 1]
         return True
 
     async def expire(self, key: str, ttl: int) -> bool:
@@ -49,9 +50,12 @@ class FakeRedis:
 
 def _rec(**overrides) -> Recommendation:
     base = {
-        "user_id": "u-1", "mcc_code": "5411",
-        "score": 0.83, "campaign_id": "c-1",
-        "cashback_rate": 5.0, "campaign_name": "Grocery",
+        "user_id": "u-1",
+        "mcc_code": "5411",
+        "score": 0.83,
+        "campaign_id": "c-1",
+        "cashback_rate": 5.0,
+        "campaign_name": "Grocery",
         "expires_at": datetime(2026, 5, 15, tzinfo=UTC),
         "recommendation_id": "r-1",
     }
@@ -63,7 +67,8 @@ def _prefs(**overrides) -> UserPreferences:
     base = {
         "user_id": "u-1",
         "allowed_channels": ["push", "in_app", "email", "sms"],
-        "email": "user@example.com", "phone": "+79991112233",
+        "email": "user@example.com",
+        "phone": "+79991112233",
         "push_token": "fcm-tok",
     }
     base.update(overrides)
@@ -74,8 +79,7 @@ def _prefs(**overrides) -> UserPreferences:
 # Email adapter renders the template and writes a file
 # ---------------------------------------------------------------------------
 async def test_email_adapter_renders_template(tmp_path: Path):
-    template_dir = (Path(__file__).resolve().parents[2]
-                    / "app" / "notification" / "templates")
+    template_dir = Path(__file__).resolve().parents[2] / "app" / "notification" / "templates"
     out_dir = tmp_path / "sent"
     adapter = EmailAdapter(str(template_dir), str(out_dir))
 
@@ -130,9 +134,11 @@ async def test_push_adapter_stub_mode_when_endpoint_missing():
 async def test_push_adapter_returns_false_on_5xx():
     class _Resp:
         status_code = 503
+
     class _Http:
         async def post(self, *a, **kw):
             return _Resp()
+
     adapter = PushAdapter(http_client=_Http(), endpoint="https://fcm/x", token="t")
     ok = await adapter.deliver(_rec(), _prefs())
     assert ok is False
@@ -141,9 +147,11 @@ async def test_push_adapter_returns_false_on_5xx():
 async def test_push_adapter_returns_true_on_2xx():
     class _Resp:
         status_code = 200
+
     class _Http:
         async def post(self, *a, **kw):
             return _Resp()
+
     adapter = PushAdapter(http_client=_Http(), endpoint="https://fcm/x", token="t")
     ok = await adapter.deliver(_rec(), _prefs())
     assert ok is True
@@ -153,6 +161,7 @@ async def test_push_adapter_returns_false_on_exception():
     class _Http:
         async def post(self, *a, **kw):
             raise RuntimeError("boom")
+
     adapter = PushAdapter(http_client=_Http(), endpoint="https://fcm/x", token="t")
     ok = await adapter.deliver(_rec(), _prefs())
     assert ok is False
@@ -184,6 +193,7 @@ async def test_in_app_adapter_handles_redis_exception():
     class BoomRedis:
         async def lpush(self, key, value):
             raise RuntimeError("boom")
+
         async def ltrim(self, key, start, stop):
             raise AssertionError("unreachable")
 
@@ -226,49 +236,49 @@ class _RecordingAdapter(NotificationAdapter):
 
 
 async def test_chain_picks_first_successful_adapter():
-    a = _RecordingAdapter("push",   succeed=False)
+    a = _RecordingAdapter("push", succeed=False)
     b = _RecordingAdapter("in_app", succeed=True)
-    c = _RecordingAdapter("email",  succeed=True)
+    c = _RecordingAdapter("email", succeed=True)
     chain = ChannelSelector([a, b, c])
-    chosen = await chain.deliver(_rec(),
-                                 _prefs(allowed_channels=["push", "in_app", "email"]))
+    chosen = await chain.deliver(_rec(), _prefs(allowed_channels=["push", "in_app", "email"]))
     assert chosen == "in_app"
     assert a.calls == 1
     assert b.calls == 1
-    assert c.calls == 0   # short-circuit after b
+    assert c.calls == 0  # short-circuit after b
 
 
 async def test_chain_returns_none_when_no_adapter_can_handle():
     a = _RecordingAdapter("push", succeed=True)
     chain = ChannelSelector([a])
-    chosen = await chain.deliver(_rec(),
-                                 _prefs(allowed_channels=["sms"]))
+    chosen = await chain.deliver(_rec(), _prefs(allowed_channels=["sms"]))
     assert chosen is None
-    assert a.calls == 0   # adapter.name 'push' not in allowed_channels
+    assert a.calls == 0  # adapter.name 'push' not in allowed_channels
 
 
 async def test_chain_skips_adapters_that_raise():
     class _Boom(NotificationAdapter):
         name = "in_app"
+
         async def deliver(self, rec, prefs):
             raise RuntimeError("kaboom")
 
     boom = _Boom()
     fallback = _RecordingAdapter("email", succeed=True)
     chain = ChannelSelector([boom, fallback])
-    chosen = await chain.deliver(_rec(),
-                                 _prefs(allowed_channels=["in_app", "email"]))
+    chosen = await chain.deliver(_rec(), _prefs(allowed_channels=["in_app", "email"]))
     assert chosen == "email"
     assert fallback.calls == 1
 
 
 def test_chain_advertises_channel_order():
-    chain = ChannelSelector([
-        _RecordingAdapter("push",   succeed=True),
-        _RecordingAdapter("in_app", succeed=True),
-        _RecordingAdapter("email",  succeed=True),
-        _RecordingAdapter("sms",    succeed=True),
-    ])
+    chain = ChannelSelector(
+        [
+            _RecordingAdapter("push", succeed=True),
+            _RecordingAdapter("in_app", succeed=True),
+            _RecordingAdapter("email", succeed=True),
+            _RecordingAdapter("sms", succeed=True),
+        ]
+    )
     assert chain.chain_names == ["push", "in_app", "email", "sms"]
 
 

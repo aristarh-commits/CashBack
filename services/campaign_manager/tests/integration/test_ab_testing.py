@@ -9,6 +9,7 @@
 * assign: новые участники — только в ACTIVE, параллельные назначения одного
   клиента — без IntegrityError, дубль имени эксперимента — 409.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,14 +28,20 @@ def _payload(*variants, name: str | None = None) -> dict:
     out = []
     for v in variants:
         vname, control = (v, None) if isinstance(v, str) else v
-        item = {"name": vname, "traffic_weight": 1 / len(variants),
-                "strategy_class": f"{vname.title()}Strategy"}
+        item = {
+            "name": vname,
+            "traffic_weight": 1 / len(variants),
+            "strategy_class": f"{vname.title()}Strategy",
+        }
         if control is not None:
             item["is_control"] = control
         out.append(item)
-    return {"name": name or f"exp-{uuid.uuid4().hex[:8]}",
-            "target_metric": "acceptance_rate",
-            "start_date": datetime.now(UTC).isoformat(), "variants": out}
+    return {
+        "name": name or f"exp-{uuid.uuid4().hex[:8]}",
+        "target_metric": "acceptance_rate",
+        "start_date": datetime.now(UTC).isoformat(),
+        "variants": out,
+    }
 
 
 async def _create(stack, *variants, status="ACTIVE", **kw) -> dict:
@@ -42,12 +49,14 @@ async def _create(stack, *variants, status="ACTIVE", **kw) -> dict:
     assert r.status_code == 201, r.text
     exp = r.json()
     if status != "DRAFT":
-        r = await stack.client.patch(f"/experiments/{exp['experiment_id']}/status",
-                                     params={"action": "start"})
+        r = await stack.client.patch(
+            f"/experiments/{exp['experiment_id']}/status", params={"action": "start"}
+        )
         assert r.status_code == 200, r.text
     if status == "STOPPED":
-        r = await stack.client.patch(f"/experiments/{exp['experiment_id']}/status",
-                                     params={"action": "stop"})
+        r = await stack.client.patch(
+            f"/experiments/{exp['experiment_id']}/status", params={"action": "stop"}
+        )
         assert r.status_code == 200, r.text
     return exp
 
@@ -56,11 +65,14 @@ def _variant(exp: dict, name: str) -> str:
     return next(v["variant_id"] for v in exp["variants"] if v["name"] == name)
 
 
-async def _participants(stack, exp: dict, variant: str, n: int, converted: int, *,
-                        conversions_each: int = 1) -> None:
+async def _participants(
+    stack, exp: dict, variant: str, n: int, converted: int, *, conversions_each: int = 1
+) -> None:
     """``n`` назначений варианта (у каждого — показ), у первых ``converted`` —
     по ``conversions_each`` конверсий."""
-    await _sql(stack.engine, """
+    await _sql(
+        stack.engine,
+        """
         WITH a AS (
             INSERT INTO ab_assignments (assignment_id, user_id, experiment_id, variant_id)
             SELECT uuid_generate_v4(), uuid_generate_v4(), CAST(:eid AS uuid),
@@ -77,20 +89,25 @@ async def _participants(stack, exp: dict, variant: str, n: int, converted: int, 
         SELECT uuid_generate_v4(), assignment_id, 'CONVERSION', now()
           FROM numbered CROSS JOIN generate_series(1, CAST(:each AS int))
          WHERE rn <= :conv""",
-               eid=exp["experiment_id"], vid=_variant(exp, variant), n=n,
-               each=conversions_each, conv=converted)
+        eid=exp["experiment_id"],
+        vid=_variant(exp, variant),
+        n=n,
+        each=conversions_each,
+        conv=converted,
+    )
 
 
 async def _results(stack, exp: dict, **params):
-    return await stack.client.get(f"/experiments/{exp['experiment_id']}/results",
-                                  params=params)
+    return await stack.client.get(f"/experiments/{exp['experiment_id']}/results", params=params)
 
 
 # ── контроль — явная роль ────────────────────────────────────────────────────
 async def test_first_variant_is_the_control_even_against_the_alphabet(stack):
     exp = await _create(stack, "morning", "evening")
     assert [(v["name"], v["is_control"]) for v in exp["variants"]] == [
-        ("morning", True), ("evening", False)]
+        ("morning", True),
+        ("evening", False),
+    ]
     await _participants(stack, exp, "morning", 40, 10)
     await _participants(stack, exp, "evening", 40, 4)
     body = (await _results(stack, exp)).json()
@@ -102,16 +119,24 @@ async def test_explicit_control_and_listing_put_control_first(stack):
     exp = await _create(stack, "a-new", ("b-base", True))
     body = (await _results(stack, exp)).json()
     assert (body["control"]["name"], body["treatment"]["name"]) == ("b-base", "a-new")
-    for got in ((await stack.client.get(f"/experiments/{exp['experiment_id']}")).json(),
-                next(e for e in (await stack.client.get("/experiments")).json()
-                     if e["experiment_id"] == exp["experiment_id"])):
+    for got in (
+        (await stack.client.get(f"/experiments/{exp['experiment_id']}")).json(),
+        next(
+            e
+            for e in (await stack.client.get("/experiments")).json()
+            if e["experiment_id"] == exp["experiment_id"]
+        ),
+    ):
         assert [v["name"] for v in got["variants"]] == ["b-base", "a-new"]
 
 
-@pytest.mark.parametrize("variants", [
-    (("a", True), ("b", True)),          # два контроля
-    ("same", "same"),                    # одно имя дважды — раньше 500 (UNIQUE)
-])
+@pytest.mark.parametrize(
+    "variants",
+    [
+        (("a", True), ("b", True)),  # два контроля
+        ("same", "same"),  # одно имя дважды — раньше 500 (UNIQUE)
+    ],
+)
 async def test_ambiguous_variants_are_rejected(stack, variants):
     r = await stack.client.post("/experiments", json=_payload(*variants))
     assert r.status_code == 422, r.text
@@ -138,8 +163,11 @@ async def test_treatment_can_be_chosen_among_several_variants(stack):
 
 async def test_experiment_without_a_control_is_409_not_a_guess(stack):
     exp = await _create(stack, "control", "treatment")
-    await _sql(stack.engine, "UPDATE ab_variants SET is_control = false "
-                             "WHERE experiment_id = :e", e=exp["experiment_id"])
+    await _sql(
+        stack.engine,
+        "UPDATE ab_variants SET is_control = false " "WHERE experiment_id = :e",
+        e=exp["experiment_id"],
+    )
     assert (await _results(stack, exp)).status_code == 409
 
 
@@ -149,7 +177,7 @@ async def test_repeated_conversions_count_one_success_per_assignment(stack):
     await _participants(stack, exp, "control", 4, 3, conversions_each=3)
     await _participants(stack, exp, "treatment", 4, 1, conversions_each=5)
     r = await _results(stack, exp)
-    assert r.status_code == 200, r.text            # раньше: rate > 1 → sqrt → 500
+    assert r.status_code == 200, r.text  # раньше: rate > 1 → sqrt → 500
     body = r.json()
     assert (body["control"]["successes"], body["control"]["rate"]) == (3, 0.75)
     assert (body["treatment"]["successes"], body["treatment"]["rate"]) == (1, 0.25)
@@ -157,7 +185,7 @@ async def test_repeated_conversions_count_one_success_per_assignment(stack):
 
 async def test_significantly_worse_treatment_is_not_a_win(stack):
     exp = await _create(stack, "control", "treatment")
-    await _participants(stack, exp, "control", 150, 75)     # ≥ ab_min_observations
+    await _participants(stack, exp, "control", 150, 75)  # ≥ ab_min_observations
     await _participants(stack, exp, "treatment", 150, 15)
     body = (await _results(stack, exp)).json()
     assert body["significance"] == "significant"
@@ -195,8 +223,9 @@ async def test_assign_only_into_an_active_experiment(stack):
     uid = uuid.uuid4()
     first = await _assign(stack, exp, uid)
     assert first.status_code == 200, first.text
-    await stack.client.patch(f"/experiments/{exp['experiment_id']}/status",
-                             params={"action": "stop"})
+    await stack.client.patch(
+        f"/experiments/{exp['experiment_id']}/status", params={"action": "stop"}
+    )
     # Уже назначенный клиент по-прежнему узнаёт свой вариант; новый — нет.
     again = await _assign(stack, exp, uid)
     assert (again.status_code, again.json()["variant_id"]) == (200, first.json()["variant_id"])
@@ -209,9 +238,12 @@ async def test_concurrent_assign_of_one_user_returns_one_variant(stack):
     answers = await asyncio.gather(*(_assign(stack, exp, uid) for _ in range(8)))
     assert [a.status_code for a in answers] == [200] * 8, [a.text for a in answers]
     assert len({a.json()["variant_id"] for a in answers}) == 1
-    rows = await _sql(stack.engine, "SELECT count(*) FROM ab_assignments "
-                                    "WHERE experiment_id = :e AND user_id = :u",
-                      e=exp["experiment_id"], u=uid)
+    rows = await _sql(
+        stack.engine,
+        "SELECT count(*) FROM ab_assignments " "WHERE experiment_id = :e AND user_id = :u",
+        e=exp["experiment_id"],
+        u=uid,
+    )
     assert rows == [(1,)]
 
 
@@ -222,10 +254,16 @@ async def test_assign_that_loses_the_race_returns_the_winners_variant(stack, mon
 
     exp = await _create(stack, "control", "treatment")
     uid = uuid.uuid4()
-    winner = next(v["variant_id"] for v in exp["variants"]
-                  if v["variant_id"] != _bucketed(exp, uid))
-    await _sql(stack.engine, "INSERT INTO ab_assignments (user_id, experiment_id, variant_id) "
-                             "VALUES (:u, :e, :v)", u=uid, e=exp["experiment_id"], v=winner)
+    winner = next(
+        v["variant_id"] for v in exp["variants"] if v["variant_id"] != _bucketed(exp, uid)
+    )
+    await _sql(
+        stack.engine,
+        "INSERT INTO ab_assignments (user_id, experiment_id, variant_id) " "VALUES (:u, :e, :v)",
+        u=uid,
+        e=exp["experiment_id"],
+        v=winner,
+    )
     real = ab_testing._assignment_of
     calls = 0
 

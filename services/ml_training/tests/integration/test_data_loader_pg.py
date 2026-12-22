@@ -143,8 +143,13 @@ def test_loader_query_returns_terminal_recommendations(pg_dsn, seeded):
     assert dict(zip(ours["recommendation_id"], ours["response_status"])) == seeded["in_window"]
     assert ours["mcc_code"].str.len().eq(4).all()
     # B31: из Postgres — только ключи и метка, ни одного признака.
-    assert list(df.columns) == ["recommendation_id", "user_id", "campaign_id",
-                                "mcc_code", "response_status"]
+    assert list(df.columns) == [
+        "recommendation_id",
+        "user_id",
+        "campaign_id",
+        "mcc_code",
+        "response_status",
+    ]
 
 
 def test_build_pairs_with_sqlalchemy_asyncpg_dsn(pg_dsn, seeded):

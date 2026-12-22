@@ -1,4 +1,5 @@
 """FastAPI entry-point for the Recommendation API."""
+
 from __future__ import annotations
 
 import asyncio
@@ -80,16 +81,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         level=settings.log_level,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
     )
-    log.info("starting", port=settings.api_port,
-             mlflow=settings.mlflow_tracking_uri)
+    log.info("starting", port=settings.api_port, mlflow=settings.mlflow_tracking_uri)
 
     # ---- Redis -------------------------------------------------------
     from redis.asyncio import Redis
     from redis.asyncio.retry import Retry
     from redis.backoff import NoBackoff
     from redis.exceptions import ConnectionError as RedisConnectionError
+
     redis = Redis.from_url(
-        settings.redis_url, decode_responses=True,
+        settings.redis_url,
+        decode_responses=True,
         # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
         # и без него первый запрос каждого из них — ошибка (а паузы повторов по
         # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
@@ -111,7 +113,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # ---- Feature store + BRE + candidate generator ------------------
     feature_store = FeatureStoreClient(
-        redis_client=redis, ch_client=ch_client,
+        redis_client=redis,
+        ch_client=ch_client,
         timeout_ms=settings.feature_store_timeout_ms,
     )
     bre = BusinessRulesEngine()
@@ -134,16 +137,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         import mlflow
         from mlflow.tracking import MlflowClient
+
         mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
         mc = MlflowClient()
         await candidate_gen.refresh(mc, settings.retrieval_experiment)
         if not candidate_gen.loaded:
             log.warning("candidate_gen_running_with_popular_fallback_only")
         retrieval_task = asyncio.create_task(
-            watch_retrieval(candidate_gen, mc, settings.retrieval_experiment,
-                            interval=settings.model_poll_interval_seconds,
-                            stop=retrieval_stop),
-            name="retrieval-watcher")
+            watch_retrieval(
+                candidate_gen,
+                mc,
+                settings.retrieval_experiment,
+                interval=settings.model_poll_interval_seconds,
+                stop=retrieval_stop,
+            ),
+            name="retrieval-watcher",
+        )
     except Exception as exc:  # noqa: BLE001
         log.warning("candidate_gen_init_failed", error=str(exc))
 
@@ -162,6 +171,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Нет Kafka при старте — подключаемся в фоне, пока не получится (B14).
     def _make_producer() -> Any:
         from aiokafka import AIOKafkaProducer
+
         return AIOKafkaProducer(
             bootstrap_servers=settings.kafka_bootstrap_servers,
             compression_type="zstd",
@@ -170,7 +180,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
     producer_connector = ProducerConnector(
-        _make_producer, lambda p: setattr(app.state, "kafka_producer", p))
+        _make_producer, lambda p: setattr(app.state, "kafka_producer", p)
+    )
     await producer_connector.start()
 
     log.info("startup_complete", model_version=model_watcher.version)
@@ -210,7 +221,7 @@ def create_app() -> FastAPI:
         title="Cashback Recommendation API",
         version="0.1.0",
         description="Two-tier (SVD++ retrieval → LightGBM ranking) "
-                    "personalised cashback recommendations.",
+        "personalised cashback recommendations.",
         lifespan=lifespan,
     )
 

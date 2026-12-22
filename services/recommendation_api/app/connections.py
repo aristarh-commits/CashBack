@@ -5,6 +5,7 @@ that started before them kept ``None`` until someone restarted it — no
 feature fallback, no ``recommendations.created`` — and said so in a single
 startup warning.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -48,6 +49,7 @@ def clickhouse_factory(settings: Any) -> Callable[[], Any]:
             connect_timeout=CH_CONNECT_TIMEOUT_S,
             send_receive_timeout=CH_READ_TIMEOUT_S,
         )
+
     return _connect
 
 
@@ -60,8 +62,9 @@ class LazyClickHouse:
     An established client reconnects by itself (HTTP, no session).
     """
 
-    def __init__(self, factory: Callable[[], Any], *,
-                 retry_seconds: float = CH_RETRY_SECONDS) -> None:
+    def __init__(
+        self, factory: Callable[[], Any], *, retry_seconds: float = CH_RETRY_SECONDS
+    ) -> None:
         self._factory = factory
         self._retry = retry_seconds
         self._client: Any | None = None
@@ -107,9 +110,14 @@ class ProducerConnector:
     survives broker restarts by itself. ``on_ready`` receives the producer.
     """
 
-    def __init__(self, factory: Callable[[], Any], on_ready: Callable[[Any], None],
-                 *, min_delay: float = PRODUCER_MIN_DELAY,
-                 max_delay: float = PRODUCER_MAX_DELAY) -> None:
+    def __init__(
+        self,
+        factory: Callable[[], Any],
+        on_ready: Callable[[Any], None],
+        *,
+        min_delay: float = PRODUCER_MIN_DELAY,
+        max_delay: float = PRODUCER_MAX_DELAY,
+    ) -> None:
         self._factory = factory
         self._on_ready = on_ready
         self._min_delay = min_delay

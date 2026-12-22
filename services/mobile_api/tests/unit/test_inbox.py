@@ -5,6 +5,7 @@
 этот тест. Выборка открытых офферов — на настоящем Postgres
 (tests/integration/test_offer_lifecycle.py).
 """
+
 from __future__ import annotations
 
 import ast
@@ -19,18 +20,29 @@ from app.api import mobile
 from tests.conftest import bearer, make_token
 from tests.unit.fakes import build_app
 
-PIPELINE = (Path(__file__).resolve().parents[3]
-            / "transaction_listener" / "app" / "notification" / "pipeline.py")
+PIPELINE = (
+    Path(__file__).resolve().parents[3]
+    / "transaction_listener"
+    / "app"
+    / "notification"
+    / "pipeline.py"
+)
 
 
 def _writer() -> tuple[str, set[str]]:
     """QUEUE_FMT и ключи payload из InAppAdapter.deliver писателя."""
     tree = ast.parse(PIPELINE.read_text(encoding="utf-8"))
     (cls,) = (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "InAppAdapter")
-    fmt = next(n.value.value for n in cls.body if isinstance(n, ast.Assign)
-               and n.targets[0].id == "QUEUE_FMT")
-    payload = next(n.value for n in ast.walk(cls) if isinstance(n, ast.Assign)
-                   and getattr(n.targets[0], "id", None) == "payload")
+    fmt = next(
+        n.value.value
+        for n in cls.body
+        if isinstance(n, ast.Assign) and n.targets[0].id == "QUEUE_FMT"
+    )
+    payload = next(
+        n.value
+        for n in ast.walk(cls)
+        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "payload"
+    )
     return fmt, {k.value for k in payload.keys}
 
 
@@ -50,7 +62,7 @@ class _Redis:
         self.calls.append((key, start, stop))
         if self.fail:
             raise ConnectionError("redis down")
-        return self.items[start:stop + 1]
+        return self.items[start : stop + 1]
 
 
 @pytest.fixture()
@@ -62,8 +74,9 @@ async def inbox():
 
 
 async def _get(client, uid):
-    return await client.get(f"/v1/mobile/notifications/{uid}",
-                            headers=bearer(make_token(sub=str(uid))))
+    return await client.get(
+        f"/v1/mobile/notifications/{uid}", headers=bearer(make_token(sub=str(uid)))
+    )
 
 
 async def test_empty_queue_answers_without_touching_the_db(inbox):

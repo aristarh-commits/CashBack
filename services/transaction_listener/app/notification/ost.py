@@ -11,6 +11,7 @@ There are two collaborators here:
     * :class:`DeliveryScheduler` — used by the live notification
       consumer to decide whether to deliver *now* or defer.
 """
+
 from __future__ import annotations
 
 import json
@@ -42,8 +43,7 @@ class OSTUpdater:
         hours = list(hourly_counts)
         if len(hours) != 24:
             raise ValueError("hourly_counts must have exactly 24 entries")
-        payload = json.dumps({"hours": hours,
-                              "updated_at": datetime.now(UTC).isoformat()})
+        payload = json.dumps({"hours": hours, "updated_at": datetime.now(UTC).isoformat()})
         await self._redis.set(
             self._key_fmt.format(user_id=user_id),
             payload,
@@ -110,9 +110,7 @@ class DeliveryScheduler:
             return now
 
         for offset in range(1, self._max_defer + 1):
-            candidate = (now + timedelta(hours=offset)).replace(
-                minute=0, second=0, microsecond=0
-            )
+            candidate = (now + timedelta(hours=offset)).replace(minute=0, second=0, microsecond=0)
             if candidate.hour in active:
                 return candidate
         # Failed to find a window within the defer budget — send now.
