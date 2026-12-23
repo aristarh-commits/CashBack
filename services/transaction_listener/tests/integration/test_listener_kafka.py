@@ -11,6 +11,8 @@ head. Proves, live:
 * permanent failures (not Avro, unparsable ``transaction_date``) go to the
   DLQ topic with the raw bytes and the error, the partition moves on;
   ``app.dlq`` pays them once the cause is gone, exactly once;
+* a purchase the code always fails on is dead-lettered after a few attempts;
+  meanwhile the other partition is not held up, and nothing behind it is lost;
 * a Postgres outage in the middle of a batch loses nothing: the done prefix
   is committed, the failed offset is re-read with backoff and every
   purchase is paid exactly once after recovery;
@@ -308,6 +310,46 @@ async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeyp
     assert await _dlq(stack, "list") == 0
     assert capsys.readouterr().out == "Отложенных сообщений: 0\n"
     assert len(await seed.accruals(campaign_id=cid)) == 1
+
+
+async def test_purchase_that_always_fails_does_not_hold_up_the_others(stack, capsys):
+    seed = stack.seed
+    topic = f"{stack.settings.transactions_topic}-x2"
+    stack.settings = stack.settings.model_copy(update={"transactions_topic": topic})
+    await create_topic(stack.bootstrap, topic, partitions=2)
+    cid = await seed.campaign()
+    offers = [await seed.accepted_offer(cid) for _ in range(6)]
+    bad, *others = (transaction_event(user_id=o.user_id) for o in offers)
+    order: list[str] = []
+
+    class Buggy:
+        def __init__(self, engine: AccrualEngine) -> None:
+            self.engine = engine
+
+        async def accrue(self, **kwargs):
+            order.append(kwargs["transaction_id"])
+            if kwargs["transaction_id"] == bad["transaction_id"]:
+                raise RuntimeError("ошибка в коде")
+            return await self.engine.accrue(**kwargs)
+
+    await stack.publish(bad, *others[:2], partition=0)
+    await stack.publish(*others[2:], partition=1)
+    await stack.start_listener(wrap=Buggy)
+
+    rows = await _wait_accruals(seed, cid, 5)
+    assert sorted(r.transaction_id for r in rows) == sorted(e["transaction_id"] for e in others)
+    assert await _wait_committed(stack, 6, partitions=2) == 6
+    attempts = [i for i, tx_id in enumerate(order) if tx_id == bad["transaction_id"]]
+    assert len(attempts) == stack.settings.unexpected_error_attempts
+    assert max(order.index(e["transaction_id"]) for e in others[2:]) < attempts[-1]
+    assert min(order.index(e["transaction_id"]) for e in others[:2]) > attempts[-1]
+    [dead] = await read_all(stack.bootstrap, stack.settings.dlq_topic, expect=1)
+    assert "ошибка в коде (unexpected" in dict(dead.headers)["dlq.error"].decode()
+
+    # The bug is fixed: app.dlq has the unwrapped engine.
+    assert await _dlq(stack, "replay", "--all") == 0
+    assert "0:0: обработано — accrued" in capsys.readouterr().out
+    assert len(await seed.accruals(campaign_id=cid)) == 6
 
 
 async def test_dead_letters_do_not_expire(stack):
