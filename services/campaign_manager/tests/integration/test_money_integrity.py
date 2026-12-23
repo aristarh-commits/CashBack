@@ -28,6 +28,7 @@ import socket
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -126,7 +127,7 @@ async def _user(engine, *, segment=5, rfm=3, consents=("GRANTED",)) -> uuid.UUID
     return uid
 
 
-async def _accrual(engine, uid, cid, amount: str, *, at=None, with_offer=True) -> None:
+async def _accrual(engine, uid, cid, amount: str, *, at=None, bought=None, with_offer=True) -> None:
     rid = None
     if with_offer:
         rid = uuid.uuid4()
@@ -145,14 +146,15 @@ async def _accrual(engine, uid, cid, amount: str, *, at=None, with_offer=True) -
         """
         INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
                                        transaction_id, mcc_code, transaction_amount,
-                                       cashback_amount, accrued_at)
-        VALUES (:uid, :cid, :rid, :tx, '5411', 1000, :amount, COALESCE(:at, now()))""",
+                                       cashback_amount, accrued_at, transaction_at)
+        VALUES (:uid, :cid, :rid, :tx, '5411', 1000, :amount, COALESCE(:at, now()), :bought)""",
         uid=uid,
         cid=cid,
         rid=rid,
         tx=f"tx-{uuid.uuid4().hex}",
         amount=Decimal(amount),
         at=at,
+        bought=bought,
     )
 
 
@@ -638,6 +640,75 @@ async def test_ledger_check_and_unpaid_purchases_metrics(stack):
     )
     assert await scheduling.export_unpaid_purchases(e) == before + 1
     assert REGISTRY.get_sample_value("unpaid_purchases_open") == before + 1
+
+
+async def _payouts(engine, uid) -> list[tuple]:
+    rows = await _sql(
+        engine,
+        """
+        SELECT cashback_amount, status::text, paid_at IS NOT NULL FROM cashback_accruals
+         WHERE user_id = :uid ORDER BY cashback_amount""",
+        uid=uid,
+    )
+    return [(str(amount), status, dated) for amount, status, dated in rows]
+
+
+async def test_cashback_is_paid_on_the_first_of_the_month_after_the_purchase(stack):
+    """Считается месяц покупки по Москве, а не начисления; выплата — PAID со
+    временем, пачками. Кампания уже не работает, согласие отозвано —
+    начисленное всё равно выплачивают."""
+    from app import scheduling
+
+    e = stack.engine
+    uid, cid = await _user(e, consents=("GRANTED", "REVOKED")), await _campaign(e, status="PAUSED")
+
+    def msk(*date) -> datetime:
+        return datetime(*date, tzinfo=ZoneInfo("Europe/Moscow"))
+
+    async def _bought(amount: str, at: datetime, *, accrued: datetime | None = None) -> None:
+        await _accrual(e, uid, cid, amount, at=accrued or at, bought=at)
+
+    async def _pay(now: datetime, **kw):
+        return await scheduling.pay_due_cashback(e, tz=ZoneInfo("Europe/Moscow"), now=now, **kw)
+
+    await _bought("1.00", msk(2026, 1, 1))
+    await _bought("2.00", msk(2026, 1, 31, 23, 59, 59))
+    await _bought("3.00", msk(2026, 1, 20), accrued=msk(2026, 2, 3))  # запоздала
+    await _bought("4.00", msk(2026, 2, 1))  # в UTC ещё 31 января
+    await _accrual(e, uid, cid, "5.00", at=msk(2026, 1, 15))  # до 015: покупка неизвестна
+
+    assert await _pay(msk(2026, 1, 31, 23, 59)) == (0, Decimal("0"))  # месяц не кончился
+    assert await _pay(msk(2026, 2, 1), batch=2) == (4, Decimal("11.00"))
+    assert await _payouts(e, uid) == [
+        ("1.00", "PAID", True),
+        ("2.00", "PAID", True),
+        ("3.00", "PAID", True),
+        ("4.00", "PENDING", False),
+        ("5.00", "PAID", True),
+    ]
+    # Повтор ничего не меняет: ни статусы, ни время выплаты.
+    times = "SELECT paid_at FROM cashback_accruals WHERE user_id = :uid ORDER BY cashback_amount"
+    before = await _sql(e, times, uid=uid)
+    assert await _pay(msk(2026, 2, 28, 23, 59)) == (0, Decimal("0"))
+    assert await _sql(e, times, uid=uid) == before
+    assert await _pay(msk(2026, 3, 1)) == (1, Decimal("4.00"))
+
+
+async def test_two_replicas_do_not_wait_for_or_repeat_each_other(stack):
+    from app import scheduling
+
+    e = stack.engine
+    uid, cid = await _user(e), await _campaign(e)
+    for days, amount in ((60, "4.00"), (50, "2.00"), (40, "1.00")):  # всё — прошлые месяцы
+        await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=days))
+    due = {"month_start": _now() - timedelta(days=31), "batch": 1}
+    async with e.connect() as conn:  # другая реплика взяла самое старое и не закончила
+        first = (await conn.execute(scheduling.PAY_DUE_SQL, due)).one()
+        assert (first.n, first.amount) == (1, Decimal("4.00"))
+        second = await asyncio.wait_for(scheduling.pay_due_cashback(e, tz=UTC), timeout=5)
+        assert second == (2, Decimal("3.00"))
+        await conn.commit()
+    assert {status for _, status, _ in await _payouts(e, uid)} == {"PAID"}
 
 
 async def test_kpis_do_not_count_archived_campaigns(stack):

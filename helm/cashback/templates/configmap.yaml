@@ -20,6 +20,7 @@ data:
   RECOMMENDATIONS_TOPIC:     {{ .Values.config.kafkaTopicRecommendations | quote }}
   OFFER_ACCEPTED_TOPIC:      {{ .Values.config.kafkaTopicOfferAccepted | quote }}
   CORS_ORIGINS:              {{ .Values.config.corsOrigins | quote }}
+  CASHBACK_PAYOUT_TIMEZONE:  {{ .Values.config.cashbackPayoutTimezone | quote }}
   FCM_ENDPOINT:              {{ .Values.config.fcmEndpoint | quote }}
   {{- with .Values.config.postgresSslMode }}
   # Read by both drivers: libpq (psycopg2) and asyncpg.

@@ -225,7 +225,7 @@ class Seed:
                             "SELECT accrual_id::text AS accrual_id, user_id::text AS user_id,"
                             " campaign_id::text AS campaign_id,"
                             " recommendation_id::text AS recommendation_id, transaction_id,"
-                            " mcc_code, transaction_amount, cashback_amount, accrued_at"
+                            " mcc_code, transaction_amount, cashback_amount, accrued_at, transaction_at"
                             " FROM cashback_accruals WHERE "
                             + " AND ".join(where)
                             + " ORDER BY accrued_at"

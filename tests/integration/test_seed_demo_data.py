@@ -396,6 +396,20 @@ _RECOMMENDATIONS_OFF_THE_LIVE_PATH = """
             SELECT 1 FROM eligible_campaigns(r.user_id, r.mcc_code, NULL, now()) e
              WHERE e.campaign_id = r.campaign_id)
 """
+# Выплачено (PAID, paid_at) ровно то, что выплатил бы планировщик
+# campaign_manager: 1-го числа следующего за покупкой месяца по Москве. Час
+# запаса — месяц, начавшийся уже после сидера.
+_PAYOUTS_OFF_SCHEDULE = """
+    SELECT count(*)
+      FROM (SELECT *, (date_trunc('month', transaction_at AT TIME ZONE 'Europe/Moscow')
+                       + interval '1 month') AT TIME ZONE 'Europe/Moscow' AS due
+              FROM cashback_accruals) a
+     WHERE transaction_at IS DISTINCT FROM accrued_at
+        OR (status = 'PAID') <> (paid_at IS NOT NULL)
+        OR paid_at <> due
+        OR (status = 'PAID' AND due > now())
+        OR (status = 'PENDING' AND due < now() - interval '1 hour')
+"""
 _BUDGET_MISMATCH = """
     SELECT count(*) FROM cashback_campaigns c
      WHERE c.budget_spent <> (SELECT COALESCE(sum(a.cashback_amount), 0)
@@ -420,6 +434,7 @@ def _assert_ledger_like_the_live_path(env, *, limits_binding: bool = False) -> N
     )
     assert _pg_scalar(env, _ACCRUALS_OFF_THE_LIVE_PATH) == 0
     assert _pg_scalar(env, _BUDGET_MISMATCH) == 0
+    assert _pg_scalar(env, _PAYOUTS_OFF_SCHEDULE) == 0
     if not limits_binding:
         assert _pg_scalar(env, _ACCRUALS_NOT_ELIGIBLE) == 0
         assert _pg_scalar(env, _RECOMMENDATIONS_OFF_THE_LIVE_PATH) == 0
