@@ -233,43 +233,10 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /**
-         * MobileNotification
-         * @description Входящее in-app уведомление об оффере (B52): то, что доставил
-         *     transaction_listener, и только по офферам, на которые ещё можно ответить.
-         */
-        MobileNotification: {
-            /** Campaign Id */
-            campaign_id?: string | null;
-            /** Campaign Name */
-            campaign_name?: string | null;
-            /** Cashback Rate */
-            cashback_rate: string;
-            /** Category Icon Url */
-            category_icon_url: string;
-            /** Category Name */
-            category_name: string;
-            /** Deeplink */
-            deeplink: string;
-            /** Delivered At */
-            delivered_at?: string | null;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /** Mcc Code */
-            mcc_code: string;
-            /**
-             * Recommendation Id
-             * Format: uuid
-             */
-            recommendation_id: string;
-        };
         /** MobileNotificationsResponse */
         MobileNotificationsResponse: {
             /** Notifications */
-            notifications: components["schemas"]["MobileNotification"][];
+            notifications: (components["schemas"]["OfferNotification"] | components["schemas"]["PayoutNotification"])[];
             /**
              * User Id
              * Format: uuid
@@ -321,6 +288,77 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /**
+         * OfferNotification
+         * @description Входящее in-app уведомление об оффере (B52): то, что доставил
+         *     transaction_listener, и только по офферам, на которые ещё можно ответить.
+         */
+        OfferNotification: {
+            /** Campaign Id */
+            campaign_id?: string | null;
+            /** Campaign Name */
+            campaign_name?: string | null;
+            /** Cashback Rate */
+            cashback_rate: string;
+            /** Category Icon Url */
+            category_icon_url: string;
+            /** Category Name */
+            category_name: string;
+            /** Deeplink */
+            deeplink: string;
+            /** Delivered At */
+            delivered_at?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Recommendation Id
+             * Format: uuid
+             */
+            recommendation_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "offer";
+        };
+        /**
+         * PayoutNotification
+         * @description Кэшбэк выплачен: одно сообщение на месяц выплаты, общей суммой.
+         *
+         *     Опоздавшие покупки, выплаченные позже в том же месяце, увеличивают сумму и
+         *     сдвигают ``delivered_at``; само сообщение (``payout_month``) — прежнее.
+         */
+        PayoutNotification: {
+            /** Amount */
+            amount: string;
+            /**
+             * Currency
+             * @default RUB
+             */
+            currency: string;
+            /**
+             * Delivered At
+             * Format: date-time
+             */
+            delivered_at: string;
+            /**
+             * Payout Month
+             * @description Month of the payout, YYYY-MM.
+             */
+            payout_month: string;
+            /** Purchases */
+            purchases: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "cashback_paid";
         };
         /**
          * RespondAction

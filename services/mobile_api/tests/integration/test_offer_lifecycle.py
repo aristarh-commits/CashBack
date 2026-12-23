@@ -393,6 +393,80 @@ async def test_inbox_lists_only_open_own_offers_newest_first(stack):
         assert (await ac.get(f"/v1/mobile/notifications/{uid}")).status_code == 403
 
 
+async def test_inbox_tells_about_a_payout_once_per_month(stack):
+    import json
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import redis.asyncio as aioredis
+
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    prev_month = (this_month - timedelta(days=1)).replace(day=1)
+    minute = timedelta(minutes=1)
+
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812")
+    offer = await _offer(stack, uid, cid, "5812", status="PENDING", snoozed=None)
+
+    async def accrued(user, amount: str, paid_at) -> None:
+        await _sql(
+            stack,
+            """
+            INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, mcc_code,
+                transaction_amount, cashback_amount, status, paid_at)
+            VALUES (:u, :c, :t, '5812', 1000, CAST(:a AS numeric),
+                CAST(:s AS accrual_status), :p)
+        """,
+            {
+                "u": user,
+                "c": uuid.UUID(cid),
+                "t": f"tx-{uuid.uuid4()}",
+                "a": amount,
+                "s": "PAID" if paid_at else "PENDING",
+                "p": paid_at,
+            },
+        )
+
+    await accrued(uid, "25.50", this_month)
+    await accrued(uid, "10.00", this_month + minute)  # опоздавшая: то же сообщение
+    await accrued(uid, "7.00", this_month - minute)  # выплата прошлого месяца
+    await accrued(uid, "3.00", prev_month - minute)  # позапрошлого — уже не показываем
+    await accrued(uid, "99.00", None)  # ещё не выплачено
+    await accrued(other, "500.00", this_month)
+
+    r = aioredis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    delivered = {"recommendation_id": offer, "delivered_at": this_month.isoformat()}
+    key = f"in_app_queue:{uid}"
+    try:
+        await r.lpush(key, json.dumps(delivered))
+        async with _client(stack, uid) as ac:
+            with_offer = await ac.get(f"/v1/mobile/notifications/{uid}")
+            await r.delete(key)  # сброс Redis: сообщения о выплате остаются
+            without_queue = await ac.get(f"/v1/mobile/notifications/{uid}")
+    finally:
+        await r.delete(key)
+        await r.aclose()
+
+    def payout(month, amount: str, purchases: int, at) -> dict:
+        return {
+            "type": "cashback_paid",
+            "payout_month": f"{month:%Y-%m}",
+            "amount": amount,
+            "currency": "RUB",
+            "purchases": purchases,
+            "delivered_at": at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        }
+
+    latest = payout(this_month, "35.50", 2, this_month + minute)
+    previous = payout(prev_month, "7.00", 1, this_month - minute)
+    assert with_offer.status_code == 200, with_offer.text
+    first, middle, last = with_offer.json()["notifications"]  # новые первыми
+    assert (first, last) == (latest, previous)
+    assert (middle["type"], middle["recommendation_id"]) == ("offer", offer)
+    assert without_queue.json()["notifications"] == [latest, previous]
+
+
 # ---------------------------------------------------------------------------
 # Один действующий принятый оффер на категорию клиента (P2, этап F)
 # ---------------------------------------------------------------------------

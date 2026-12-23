@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,10 +78,11 @@ class CashbackHistoryResponse(BaseModel):
     items: list[CashbackHistoryItem]
 
 
-class MobileNotification(BaseModel):
+class OfferNotification(BaseModel):
     """Входящее in-app уведомление об оффере (B52): то, что доставил
     transaction_listener, и только по офферам, на которые ещё можно ответить."""
 
+    type: Literal["offer"] = "offer"
     recommendation_id: uuid.UUID
     mcc_code: str
     category_name: str
@@ -92,6 +93,23 @@ class MobileNotification(BaseModel):
     expires_at: datetime
     delivered_at: datetime | None = None
     deeplink: str
+
+
+class PayoutNotification(BaseModel):
+    """Кэшбэк выплачен: одно сообщение на месяц выплаты, общей суммой.
+
+    Опоздавшие покупки, выплаченные позже в том же месяце, увеличивают сумму и
+    сдвигают ``delivered_at``; само сообщение (``payout_month``) — прежнее."""
+
+    type: Literal["cashback_paid"] = "cashback_paid"
+    payout_month: str = Field(description="Month of the payout, YYYY-MM.")
+    amount: Decimal
+    currency: str = "RUB"
+    purchases: int
+    delivered_at: datetime
+
+
+MobileNotification = Annotated[OfferNotification | PayoutNotification, Field(discriminator="type")]
 
 
 class MobileNotificationsResponse(BaseModel):

@@ -20,6 +20,7 @@ def _settings(monkeypatch, **env: str | None) -> Settings:
         "MOBILE_JWT_ISSUER",
         "JWT_SECRET",
         "CORS_ORIGINS",
+        "CASHBACK_PAYOUT_TIMEZONE",
     ):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -38,6 +39,14 @@ def test_strong_secrets_are_accepted(monkeypatch):
     assert s.service_jwt_secret.get_secret_value() == STRONG_SERVICE
     assert s.mobile_jwt_issuer == "cashback-demo-idp"
     assert s.cors_origins == []
+
+
+def test_payout_timezone_is_checked_at_start(monkeypatch):
+    assert _settings(monkeypatch, **_strong()).cashback_payout_timezone == "Europe/Moscow"
+    omsk = _settings(monkeypatch, **_strong(CASHBACK_PAYOUT_TIMEZONE="Asia/Omsk"))
+    assert omsk.cashback_payout_timezone == "Asia/Omsk"
+    with pytest.raises(ValidationError, match="not an IANA time zone"):
+        _settings(monkeypatch, **_strong(CASHBACK_PAYOUT_TIMEZONE="Moscow"))
 
 
 @pytest.mark.parametrize("missing", ["MOBILE_JWT_SECRET", "SERVICE_JWT_SECRET"])

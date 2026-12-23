@@ -2,8 +2,8 @@
 
 Пишет их transaction_listener (InAppAdapter), читает mobile_api: формат
 ключа и полей записи сверяется с исходником писателя — разъедутся, упадёт
-этот тест. Выборка открытых офферов — на настоящем Postgres
-(tests/integration/test_offer_lifecycle.py).
+этот тест. Сообщения о выплате берутся из журнала начислений. Обе выборки — на
+настоящем Postgres (tests/integration/test_offer_lifecycle.py).
 """
 
 from __future__ import annotations
@@ -11,7 +11,9 @@ from __future__ import annotations
 import ast
 import json
 import uuid
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -79,7 +81,7 @@ async def _get(client, uid):
     )
 
 
-async def test_empty_queue_answers_without_touching_the_db(inbox):
+async def test_queue_without_offers_asks_only_for_own_payouts(inbox):
     built, client = inbox
     me = uuid.uuid4()
     built.app.state.redis = _Redis(items=["{broken", json.dumps({"mcc_code": "5411"})])
@@ -89,7 +91,26 @@ async def test_empty_queue_answers_without_touching_the_db(inbox):
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"user_id": str(me), "notifications": []}
     assert built.app.state.redis.calls == [(f"in_app_queue:{me}", 0, 49)]
-    assert built.db.calls == []
+    [(sql, params)] = built.db.calls
+    assert "FROM cashback_accruals WHERE user_id = :uid" in sql
+    assert params["uid"] == me
+
+
+@pytest.mark.parametrize(
+    ("now", "tz", "this_month", "prev_month"),
+    [
+        # 1 января по Москве наступает в 21:00 UTC 31 декабря.
+        ("2026-12-31T20:59:59+00:00", "Europe/Moscow", "2026-12-01", "2026-11-01"),
+        ("2026-12-31T21:00:00+00:00", "Europe/Moscow", "2027-01-01", "2026-12-01"),
+        ("2026-12-31T14:00:00+00:00", "Asia/Vladivostok", "2027-01-01", "2026-12-01"),
+        ("2027-03-31T12:00:00+00:00", "Europe/Moscow", "2027-03-01", "2027-02-01"),
+    ],
+)
+def test_payout_months_follow_the_payout_calendar(now, tz, this_month, prev_month):
+    zone = ZoneInfo(tz)
+    assert mobile._payout_months(datetime.fromisoformat(now), zone) == tuple(
+        datetime.fromisoformat(day).replace(tzinfo=zone) for day in (this_month, prev_month)
+    )
 
 
 async def test_redis_failure_is_503_not_an_empty_inbox(inbox):
