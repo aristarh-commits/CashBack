@@ -20,7 +20,7 @@ fi
 
 DAG_ID="${1:-cashback_daily_etl}"
 USER="${AIRFLOW_ADMIN_USERNAME:-admin}"
-PASS="${AIRFLOW_ADMIN_PASSWORD:-admin}"
+PASS="${AIRFLOW_ADMIN_PASSWORD:?AIRFLOW_ADMIN_PASSWORD is empty — run make env}"
 HOST="${AIRFLOW_HOST:-http://localhost:8080}"
 RUN_ID="manual__$(date -u +%Y%m%dT%H%M%SZ)"
 

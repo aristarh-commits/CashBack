@@ -132,6 +132,109 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "MobileNotification": {
+        "description": "Входящее in-app уведомление об оффере (B52): то, что доставил\ntransaction_listener, и только по офферам, на которые ещё можно ответить.",
+        "properties": {
+          "campaign_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Id"
+          },
+          "campaign_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Name"
+          },
+          "cashback_rate": {
+            "title": "Cashback Rate",
+            "type": "string"
+          },
+          "category_icon_url": {
+            "title": "Category Icon Url",
+            "type": "string"
+          },
+          "category_name": {
+            "title": "Category Name",
+            "type": "string"
+          },
+          "deeplink": {
+            "title": "Deeplink",
+            "type": "string"
+          },
+          "delivered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivered At"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "recommendation_id": {
+            "format": "uuid",
+            "title": "Recommendation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recommendation_id",
+          "mcc_code",
+          "category_name",
+          "category_icon_url",
+          "cashback_rate",
+          "expires_at",
+          "deeplink"
+        ],
+        "title": "MobileNotification",
+        "type": "object"
+      },
+      "MobileNotificationsResponse": {
+        "properties": {
+          "notifications": {
+            "items": {
+              "$ref": "#/components/schemas/MobileNotification"
+            },
+            "title": "Notifications",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "notifications"
+        ],
+        "title": "MobileNotificationsResponse",
+        "type": "object"
+      },
       "MobileRecommendation": {
         "description": "Mobile-friendly recommendation payload — no model internals.",
         "properties": {
@@ -204,6 +307,11 @@
               }
             ],
             "title": "Recommendation Id"
+          },
+          "resurfaced": {
+            "default": false,
+            "title": "Resurfaced",
+            "type": "boolean"
           },
           "terms_summary": {
             "maxLength": 140,
@@ -601,6 +709,54 @@
           }
         ],
         "summary": "Cashback History",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/v1/mobile/notifications/{user_id}": {
+      "get": {
+        "operationId": "notifications_inbox_v1_mobile_notifications__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileNotificationsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Notifications Inbox",
         "tags": [
           "mobile"
         ]

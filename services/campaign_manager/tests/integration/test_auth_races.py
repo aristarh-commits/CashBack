@@ -9,6 +9,7 @@
 блокируется (``SELECT … FOR UPDATE``): кто бы ни взял её первым, в силе
 пароль админа, а токены из смены пароля не принимаются.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -42,8 +43,9 @@ async def stack(db_dsn):
     app.state.redis = FakeRedis()
     app.state.event_broker = EventBroker()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://cm") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://cm"
+        ) as client:
             yield client
     finally:
         await engine.dispose()
@@ -65,20 +67,31 @@ async def test_admin_reset_wins_over_concurrent_change_password(stack, db_dsn):
 
     for trial in range(TRIALS):
         email = f"victim{trial}@bank.ru"
-        r = await client.post("/auth/users", headers=admin, json={
-            "email": email, "password": VICTIM_PASSWORD,
-            "full_name": "Victim", "role": "MARKETER"})
+        r = await client.post(
+            "/auth/users",
+            headers=admin,
+            json={
+                "email": email,
+                "password": VICTIM_PASSWORD,
+                "full_name": "Victim",
+                "role": "MARKETER",
+            },
+        )
         assert r.status_code == 201, r.text
         victim_id = r.json()["user_id"]
-        r = await _login(client, email, VICTIM_PASSWORD)     # учётка у злоумышленника
+        r = await _login(client, email, VICTIM_PASSWORD)  # учётка у злоумышленника
         assert r.status_code == 200, r.text
         attacker = _bearer(r.json()["access_token"])
 
         change, reset = await asyncio.gather(
-            client.post("/auth/change-password", headers=attacker, json={
-                "current_password": VICTIM_PASSWORD, "new_password": ATTACKER_PASSWORD}),
-            client.patch(f"/auth/users/{victim_id}", headers=admin,
-                         json={"password": RESET_PASSWORD}),
+            client.post(
+                "/auth/change-password",
+                headers=attacker,
+                json={"current_password": VICTIM_PASSWORD, "new_password": ATTACKER_PASSWORD},
+            ),
+            client.patch(
+                f"/auth/users/{victim_id}", headers=admin, json={"password": RESET_PASSWORD}
+            ),
         )
 
         assert reset.status_code == 200, reset.text
@@ -91,8 +104,9 @@ async def test_admin_reset_wins_over_concurrent_change_password(stack, db_dsn):
             pair = change.json()
             me = await client.get("/auth/me", headers=_bearer(pair["access_token"]))
             assert me.status_code == 401, (trial, me.text)
-            again = await client.post("/auth/refresh",
-                                      json={"refresh_token": pair["refresh_token"]})
+            again = await client.post(
+                "/auth/refresh", json={"refresh_token": pair["refresh_token"]}
+            )
             assert again.status_code == 401, (trial, again.text)
         (version,) = _version(db_dsn, victim_id)
         assert version == (2 if change.status_code == 200 else 1), trial
@@ -104,8 +118,7 @@ def _version(dsn: str, user_id: str) -> tuple[int]:
     conn = psycopg2.connect(dsn)
     try:
         with conn, conn.cursor() as cur:
-            cur.execute("SELECT token_version FROM admin_users WHERE user_id = %s",
-                        (user_id,))
+            cur.execute("SELECT token_version FROM admin_users WHERE user_id = %s", (user_id,))
             return cur.fetchone()
     finally:
         conn.close()

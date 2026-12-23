@@ -1,6 +1,6 @@
 """Integration: mobile recommendations → respond ACCEPTED → Redis hot key.
 
-Spins up Postgres + Redis via testcontainers; mocks the upstream
+Postgres (at alembic head) and Redis — conftest.py; mocks the upstream
 Recommendation API with httpx.MockTransport so the test stays hermetic.
 The end-to-end assertion is:
 
@@ -14,6 +14,10 @@ The end-to-end assertion is:
        A snoozed offer can still be answered (once).
     4) A failed activation (Redis reply lost / late) leaves no hot key behind,
        so a retry cannot arm the same offer twice — on real Redis Lua.
+    6) One row per show (B29): the row recommendation_api wrote (its
+       ``recommendation_id``) is reused, mobile writes one itself (with the
+       model version) only when upstream did not; the delivery channel is
+       kept on respond.
     5) Customer authentication (B12): every /v1/mobile call carries the
        customer token of the primed user (demo-IdP claims); no token → 401,
        another user's id → 403, another user's recommendation → 404 with the
@@ -21,13 +25,14 @@ The end-to-end assertion is:
        token recommendation_api accepts (SERVICE_JWT_SECRET, iss mobile-api,
        aud recommendation-api).
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -43,110 +48,25 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
 
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def postgres_container():
-    pytest.importorskip("testcontainers")
-    from testcontainers.postgres import PostgresContainer
-
-    with PostgresContainer("postgres:16-alpine") as pg:
-        yield pg
-
-
-@pytest.fixture(scope="module")
-def redis_container():
-    pytest.importorskip("testcontainers")
-    from testcontainers.redis import RedisContainer
-
-    with RedisContainer("redis:7.2-alpine") as r:
-        yield r
-
-
-# ---------------------------------------------------------------------------
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def primed(postgres_container, redis_container):
+async def primed(pg_dsn, redis_url):
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    pg_dsn = postgres_container.get_connection_url().replace(
-        "postgresql+psycopg2", "postgresql+asyncpg"
-    )
-    redis_url = (
-        f"redis://{redis_container.get_container_host_ip()}"
-        f":{redis_container.get_exposed_port(6379)}/0"
-    )
-
+    pg_dsn = pg_dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
     user_id = uuid.uuid4()
     campaign_id = uuid.uuid4()
 
     engine = create_async_engine(pg_dsn)
     async with engine.begin() as conn:
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";"))
-        for stmt in [
-            """DO $$BEGIN
-                CREATE TYPE campaign_status AS ENUM
-                    ('DRAFT','ACTIVE','PAUSED','COMPLETED');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            """DO $$BEGIN
-                CREATE TYPE accrual_status AS ENUM ('PENDING','PAID');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            """DO $$BEGIN
-                CREATE TYPE recommendation_response_status AS ENUM
-                    ('PENDING','ACCEPTED','DECLINED','EXPIRED','SNOOZE');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-            # миграция 003: канал отклика
-            """DO $$BEGIN
-                CREATE TYPE delivery_channel AS ENUM ('PUSH','SMS','EMAIL','IN_APP');
-               EXCEPTION WHEN duplicate_object THEN null; END$$;""",
-        ]:
-            await conn.execute(text(stmt))
-
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id UUID PRIMARY KEY, external_id VARCHAR(64) UNIQUE,
-                segment_id INT
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS cashback_campaigns (
-                campaign_id UUID PRIMARY KEY,
-                name TEXT NOT NULL,
-                cashback_rate NUMERIC(5,2) NOT NULL,
-                budget_total NUMERIC(15,2) NOT NULL,
-                budget_spent NUMERIC(15,2) DEFAULT 0,
-                status campaign_status DEFAULT 'ACTIVE',
-                start_date TIMESTAMPTZ DEFAULT now(),
-                end_date   TIMESTAMPTZ DEFAULT now() + interval '30 days'
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS recommendations (
-                recommendation_id UUID PRIMARY KEY,
-                user_id UUID, campaign_id UUID,
-                mcc_code CHAR(4), model_score REAL,
-                generated_at TIMESTAMPTZ DEFAULT now(),
-                response_status recommendation_response_status DEFAULT 'PENDING',
-                expires_at TIMESTAMPTZ NOT NULL,
-                responded_at TIMESTAMPTZ,
-                channel delivery_channel
-            )
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS cashback_accruals (
-                accrual_id UUID PRIMARY KEY,
-                user_id UUID, campaign_id UUID,
-                transaction_id VARCHAR(128), mcc_code CHAR(4),
-                transaction_amount NUMERIC(15,2),
-                cashback_amount NUMERIC(15,2),
-                status accrual_status DEFAULT 'PENDING',
-                accrued_at TIMESTAMPTZ DEFAULT now()
-            )
-        """))
         await conn.execute(
-            text("INSERT INTO users (user_id, external_id, segment_id) "
-                 "VALUES (:uid, 'test', 5)"),
+            text(
+                "INSERT INTO users (user_id, external_id, segment_id) " "VALUES (:uid, 'test', 5)"
+            ),
             {"uid": user_id},
         )
-        await conn.execute(text("""
+        await conn.execute(
+            text("""
             INSERT INTO cashback_campaigns (
                 campaign_id, name, cashback_rate, budget_total, status,
                 start_date, end_date
@@ -154,7 +74,9 @@ async def primed(postgres_container, redis_container):
                 :cid, 'Grocery promo', 5.00, 100000, 'ACTIVE',
                 now() - interval '1 day', now() + interval '14 days'
             )
-        """), {"cid": campaign_id})
+        """),
+            {"cid": campaign_id},
+        )
     await engine.dispose()
 
     os.environ["POSTGRES_DSN"] = pg_dsn
@@ -163,6 +85,7 @@ async def primed(postgres_container, redis_container):
     os.environ["KAFKA_BOOTSTRAP_SERVERS"] = "kafka:9092"
 
     from app.config import get_settings
+
     get_settings.cache_clear()
 
     # ---- mock the upstream Recommendation API --------------------
@@ -181,18 +104,29 @@ async def primed(postgres_container, redis_container):
     }
 
     upstream_callers: list[dict] = []
+    # B30: ответ апстрима для клиентов из этого словаря (user_id → status).
+    upstream_status: dict[str, int] = {}
 
     async def mock_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/recommendations/"):
+            forced = upstream_status.get(request.url.path.rsplit("/", 1)[-1])
+            if forced is not None:
+                return httpx.Response(forced, json={"detail": "forced by test"})
             # Как recommendation_api (app/security.py там): боевая выдача —
             # только service-токен издателя mobile-api.
             scheme, _, token = request.headers.get("Authorization", "").partition(" ")
             try:
                 claims = jwt.decode(
-                    token, service_secret(), algorithms=["HS256"],
+                    token,
+                    service_secret(),
+                    algorithms=["HS256"],
                     audience="recommendation-api",
-                    options={"require_exp": True, "require_iat": True,
-                             "require_iss": True, "require_aud": True},
+                    options={
+                        "require_exp": True,
+                        "require_iat": True,
+                        "require_iss": True,
+                        "require_aud": True,
+                    },
                 )
             except JWTError:
                 return httpx.Response(401, json={"detail": "invalid or expired token"})
@@ -219,19 +153,28 @@ async def primed(postgres_container, redis_container):
     # иначе app.state (db_engine, redis, settings) не заполнится.
     # Клиент по умолчанию — подготовленный пользователь с customer-токеном
     # демо-IdP; anon — без токена.
-    async with app.router.lifespan_context(app), AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test",
-        headers=bearer(make_token(sub=str(user_id))),
-    ) as ac, AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test",
-    ) as anon:
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers=bearer(make_token(sub=str(user_id))),
+        ) as ac,
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as anon,
+    ):
         # Lifespan attached state; swap the upstream transport with a mock
         # for hermetic testing — the auth header provider (service token
         # signed in lifespan) stays the real one.
         mock_http = httpx.AsyncClient(transport=transport, base_url="http://up")
         app.state.http_client = mock_http
         app.state.recommendation_client = RecommendationClient(
-            "http://up", mock_http, breaker=CircuitBreaker(), max_attempts=1,
+            "http://up",
+            mock_http,
+            breaker=CircuitBreaker(),
+            max_attempts=1,
             auth_header_provider=app.state.recommendation_client._auth,
         )
         # Disable Kafka producer in this hermetic env.
@@ -244,6 +187,9 @@ async def primed(postgres_container, redis_container):
             "campaign_id": campaign_id,
             "redis_url": redis_url,
             "upstream_callers": upstream_callers,
+            "upstream_payload": upstream_payload,
+            "upstream_status": upstream_status,
+            "pg_dsn": pg_dsn,
         }
         await mock_http.aclose()
 
@@ -306,13 +252,31 @@ async def test_respond_accepted_creates_redis_hot_path_key(primed):
     payload = json.loads(raw)
     assert payload["recommendation_id"] == rec_id
     ttl = await r.ttl(body["accepted_offer_key"])
-    # TTL = expires_at (end_date кампании: now + 14 дней) − now, без пола в 60 с.
-    assert 13 * 86400 < ttl <= 14 * 86400
+    # TTL = expires_at оффера (7 дней, кампания — 14: срок — меньший) − now,
+    # без пола в 60 с.
+    assert 6 * 86400 < ttl <= 7 * 86400
     await r.aclose()
 
 
+async def _expire_accepted(primed) -> None:
+    from sqlalchemy import text
+
+    async with primed["app"].state.db_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE recommendations SET response_status = 'EXPIRED' "
+                "WHERE user_id = :u AND response_status = 'ACCEPTED'"
+            ),
+            {"u": primed["user_id"]},
+        )
+
+
 async def _fresh_rec_id(primed) -> str:
-    """Каждый GET сохраняет новую PENDING-рекомендацию."""
+    """Каждый GET сохраняет новую PENDING-рекомендацию.
+
+    Офферы прошлых тестов закрываются: пока один принят, второй в той же
+    категории не принимается (test_offer_lifecycle.py)."""
+    await _expire_accepted(primed)
     resp = await primed["client"].get(
         f"/v1/mobile/recommendations/{primed['user_id']}?top_k=5",
     )
@@ -322,7 +286,8 @@ async def _fresh_rec_id(primed) -> str:
 
 async def _respond(primed, rec_id: str, action: str) -> httpx.Response:
     return await primed["client"].post(
-        f"/v1/mobile/recommendations/{rec_id}/respond", json={"action": action},
+        f"/v1/mobile/recommendations/{rec_id}/respond",
+        json={"action": action},
     )
 
 
@@ -357,19 +322,27 @@ async def test_respond_to_expired_offer_is_gone(primed):
     rec_id = uuid.uuid4()
     engine = create_async_engine(os.environ["POSTGRES_DSN"])
     async with engine.begin() as conn:
-        await conn.execute(text("""
+        await conn.execute(
+            text("""
             INSERT INTO recommendations (recommendation_id, user_id, campaign_id,
                                          mcc_code, model_score, expires_at)
             VALUES (:rid, :uid, :cid, '5812', 0.5, now() - interval '1 minute')
-        """), {"rid": rec_id, "uid": primed["user_id"], "cid": primed["campaign_id"]})
+        """),
+            {"rid": rec_id, "uid": primed["user_id"], "cid": primed["campaign_id"]},
+        )
 
     resp = await _respond(primed, str(rec_id), "ACCEPTED")
 
     assert resp.status_code == 410, resp.text
     async with engine.connect() as conn:
-        st = (await conn.execute(text(
-            "SELECT response_status::text FROM recommendations WHERE recommendation_id = :rid",
-        ), {"rid": rec_id})).scalar_one()
+        st = (
+            await conn.execute(
+                text(
+                    "SELECT response_status::text FROM recommendations WHERE recommendation_id = :rid",
+                ),
+                {"rid": rec_id},
+            )
+        ).scalar_one()
     await engine.dispose()
     assert st == "PENDING"
     r = aioredis.Redis.from_url(primed["redis_url"], decode_responses=True)
@@ -391,8 +364,9 @@ async def test_concurrent_accepts_exactly_one_wins(primed):
 
 
 async def test_snoozed_offer_can_be_accepted_once(primed):
-    """SNOOZE не терминален (реактивация живёт в памяти процесса), но
-    принять оффер всё равно можно ровно один раз."""
+    """SNOOZE не терминален (оффер можно принять и до повторного показа),
+    но принять его можно ровно один раз. Повторный показ — на настоящих
+    миграциях: test_offer_lifecycle.py."""
     rec_id = await _fresh_rec_id(primed)
     assert (await _respond(primed, rec_id, "SNOOZE")).status_code == 200
 
@@ -452,10 +426,15 @@ async def _row_status(rec_id: str) -> str:
     engine = create_async_engine(os.environ["POSTGRES_DSN"])
     try:
         async with engine.connect() as conn:
-            return (await conn.execute(text(
-                "SELECT response_status::text FROM recommendations"
-                " WHERE recommendation_id = :rid",
-            ), {"rid": rec_id})).scalar_one()
+            return (
+                await conn.execute(
+                    text(
+                        "SELECT response_status::text FROM recommendations"
+                        " WHERE recommendation_id = :rid",
+                    ),
+                    {"rid": rec_id},
+                )
+            ).scalar_one()
     finally:
         await engine.dispose()
 
@@ -575,15 +554,23 @@ async def test_balance_endpoint_aggregates_accruals(primed):
     async with engine.begin() as conn:
         # Two PENDING + one PAID accrual.
         for amount, status in [(10, "PENDING"), (15, "PENDING"), (25, "PAID")]:
-            await conn.execute(text("""
+            await conn.execute(
+                text("""
                 INSERT INTO cashback_accruals
                   (accrual_id, user_id, campaign_id, transaction_id,
                    mcc_code, transaction_amount, cashback_amount, status)
                 VALUES
                   (gen_random_uuid(), :uid, :cid, :tid,
                    '5411', 100, :amt, :st)
-            """), {"uid": user_id, "cid": campaign_id,
-                   "tid": f"tx-{amount}", "amt": amount, "st": status})
+            """),
+                {
+                    "uid": user_id,
+                    "cid": campaign_id,
+                    "tid": f"tx-{amount}",
+                    "amt": amount,
+                    "st": status,
+                },
+            )
     await engine.dispose()
 
     ac = primed["client"]
@@ -627,18 +614,26 @@ async def _recommendation_count(user_id: uuid.UUID) -> int:
     engine = create_async_engine(os.environ["POSTGRES_DSN"])
     try:
         async with engine.connect() as conn:
-            return (await conn.execute(text(
-                "SELECT count(*) FROM recommendations WHERE user_id = :uid",
-            ), {"uid": user_id})).scalar_one()
+            return (
+                await conn.execute(
+                    text(
+                        "SELECT count(*) FROM recommendations WHERE user_id = :uid",
+                    ),
+                    {"uid": user_id},
+                )
+            ).scalar_one()
     finally:
         await engine.dispose()
 
 
-@pytest.mark.parametrize("path", [
-    "/v1/mobile/recommendations/{uid}?top_k=5",
-    "/v1/mobile/cashback/history/{uid}",
-    "/v1/mobile/cashback/balance/{uid}",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/mobile/recommendations/{uid}?top_k=5",
+        "/v1/mobile/cashback/history/{uid}",
+        "/v1/mobile/cashback/balance/{uid}",
+    ],
+)
 async def test_request_without_token_is_401(primed, path):
     before = await _recommendation_count(primed["user_id"])
 
@@ -649,14 +644,18 @@ async def test_request_without_token_is_401(primed, path):
     assert await _recommendation_count(primed["user_id"]) == before
 
 
-@pytest.mark.parametrize("token", [
-    # подпись чужим ключом (service-токен для rec_api) и пустым ключом
-    lambda uid: make_token(sub=str(uid), secret=service_secret()),
-    lambda uid: make_token(sub=str(uid), secret=""),
-    # просроченный и выпущенный не демо-IdP
-    lambda uid: make_token(sub=str(uid), ttl=-1),
-    lambda uid: make_token(sub=str(uid), iss="evil-idp"),
-], ids=["service-secret", "empty-key", "expired", "foreign-issuer"])
+@pytest.mark.parametrize(
+    "token",
+    [
+        # подпись чужим ключом (service-токен для rec_api) и пустым ключом
+        lambda uid: make_token(sub=str(uid), secret=service_secret()),
+        lambda uid: make_token(sub=str(uid), secret=""),
+        # просроченный и выпущенный не демо-IdP
+        lambda uid: make_token(sub=str(uid), ttl=-1),
+        lambda uid: make_token(sub=str(uid), iss="evil-idp"),
+    ],
+    ids=["service-secret", "empty-key", "expired", "foreign-issuer"],
+)
 async def test_forged_or_expired_customer_token_is_401(primed, token):
     resp = await primed["anon"].get(
         f"/v1/mobile/cashback/balance/{primed['user_id']}",
@@ -666,11 +665,14 @@ async def test_forged_or_expired_customer_token_is_401(primed, token):
     assert resp.status_code == 401, resp.text
 
 
-@pytest.mark.parametrize("path", [
-    "/v1/mobile/recommendations/{uid}?top_k=5",
-    "/v1/mobile/cashback/history/{uid}",
-    "/v1/mobile/cashback/balance/{uid}",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/mobile/recommendations/{uid}?top_k=5",
+        "/v1/mobile/cashback/history/{uid}",
+        "/v1/mobile/cashback/balance/{uid}",
+    ],
+)
 async def test_another_users_id_is_403(primed, path):
     """Свой валидный токен, но {user_id} — подготовленного пользователя."""
     intruder = uuid.uuid4()
@@ -700,11 +702,13 @@ async def test_responding_to_another_users_recommendation_is_404(primed, action)
 
     resp = await primed["anon"].post(
         f"/v1/mobile/recommendations/{rec_id}/respond",
-        json={"action": action}, headers=intruder,
+        json={"action": action},
+        headers=intruder,
     )
     unknown = await primed["anon"].post(
         f"/v1/mobile/recommendations/{uuid.uuid4()}/respond",
-        json={"action": action}, headers=intruder,
+        json={"action": action},
+        headers=intruder,
     )
 
     try:
@@ -728,17 +732,25 @@ async def test_foreign_accruals_are_not_counted_in_own_balance(primed):
     from sqlalchemy.ext.asyncio import create_async_engine
 
     other = uuid.uuid4()
-    own_before = (await primed["client"].get(
-        f"/v1/mobile/cashback/balance/{primed['user_id']}")).json()
+    own_before = (
+        await primed["client"].get(f"/v1/mobile/cashback/balance/{primed['user_id']}")
+    ).json()
 
     engine = create_async_engine(os.environ["POSTGRES_DSN"])
     async with engine.begin() as conn:
-        await conn.execute(text("""
+        await conn.execute(
+            text("INSERT INTO users (user_id, external_id) " "VALUES (:uid, 'foreign')"),
+            {"uid": other},
+        )
+        await conn.execute(
+            text("""
             INSERT INTO cashback_accruals
               (accrual_id, user_id, campaign_id, transaction_id,
                mcc_code, transaction_amount, cashback_amount, status)
             VALUES (gen_random_uuid(), :uid, :cid, 'tx-foreign', '5411', 100, 999, 'PAID')
-        """), {"uid": other, "cid": primed["campaign_id"]})
+        """),
+            {"uid": other, "cid": primed["campaign_id"]},
+        )
     await engine.dispose()
 
     own = await primed["client"].get(f"/v1/mobile/cashback/balance/{primed['user_id']}")
@@ -752,3 +764,136 @@ async def test_foreign_accruals_are_not_counted_in_own_balance(primed):
     assert all(item["transaction_id"] != "tx-foreign" for item in history.json()["items"])
     assert theirs.status_code == 200, theirs.text
     assert float(theirs.json()["paid_amount"]) == 999.0
+
+
+# ── B29: одна строка на показ ────────────────────────────────────────────────
+async def _rows(primed, sql: str, **params):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(primed["pg_dsn"])
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql), params)
+            return result.all() if result.returns_rows else None
+    finally:
+        await engine.dispose()
+
+
+async def test_row_written_by_recommendation_api_is_reused(primed, monkeypatch):
+    """Апстрим (как recommendation_api) записал строку показа с версией модели
+    и вернул её id: mobile не пишет вторую, отклик меняет именно её."""
+    rid = uuid.uuid4()
+    expires = datetime.now(UTC) + timedelta(days=3)
+    await _rows(
+        primed,
+        """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, expires_at, model_version, channel)
+        VALUES (:rid, :uid, :cid, '5411', 0.83, :exp, '42', 'IN_APP')""",
+        rid=rid,
+        uid=primed["user_id"],
+        cid=primed["campaign_id"],
+        exp=expires,
+    )
+    item = dict(
+        primed["upstream_payload"]["recommendations"][0],
+        recommendation_id=str(rid),
+        expires_at=expires.isoformat(),
+    )
+    monkeypatch.setitem(primed["upstream_payload"], "recommendations", [item])
+    ((before,),) = await _rows(primed, "SELECT count(*) FROM recommendations")
+
+    resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    assert resp.status_code == 200, resp.text
+    (got,) = resp.json()["recommendations"]
+    assert got["recommendation_id"] == str(rid)
+    assert datetime.fromisoformat(got["expires_at"]) == expires  # срок оффера
+    assert await _rows(primed, "SELECT count(*) FROM recommendations") == [(before,)]
+
+    answer = await primed["client"].post(
+        f"/v1/mobile/recommendations/{rid}/respond", json={"action": "DECLINED", "channel": "PUSH"}
+    )
+    assert answer.status_code == 200, answer.text
+    assert await _rows(
+        primed,
+        "SELECT response_status::text, model_version, channel::text "
+        "FROM recommendations WHERE recommendation_id = :rid",
+        rid=rid,
+    ) == [("DECLINED", "42", "IN_APP")]
+
+
+async def test_mobile_writes_the_row_only_when_upstream_did_not(primed):
+    """Апстрим без recommendation_id (старый rec_api / сбой записи там):
+    ровно одна строка — с версией модели и каналом показа."""
+    ((before,),) = await _rows(primed, "SELECT count(*) FROM recommendations")
+    resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    (got,) = resp.json()["recommendations"]
+    assert await _rows(primed, "SELECT count(*) FROM recommendations") == [(before + 1,)]
+    assert await _rows(
+        primed,
+        "SELECT model_version, channel::text FROM recommendations "
+        "WHERE recommendation_id = :rid",
+        rid=uuid.UUID(got["recommendation_id"]),
+    ) == [("42", "IN_APP")]
+
+
+async def test_respond_sets_channel_only_on_rows_without_one(primed):
+    """Строки до этапа D (канал не записан при показе) получают канал отклика."""
+    rid = uuid.uuid4()
+    await _rows(
+        primed,
+        """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, expires_at)
+        VALUES (:rid, :uid, :cid, '5411', 0.5, now() + interval '1 day')""",
+        rid=rid,
+        uid=primed["user_id"],
+        cid=primed["campaign_id"],
+    )
+    answer = await primed["client"].post(
+        f"/v1/mobile/recommendations/{rid}/respond", json={"action": "DECLINED", "channel": "PUSH"}
+    )
+    assert answer.status_code == 200, answer.text
+    assert await _rows(
+        primed,
+        "SELECT channel::text FROM recommendations " "WHERE recommendation_id = :rid",
+        rid=rid,
+    ) == [("PUSH",)]
+
+
+async def test_upstream_4xx_for_some_clients_does_not_open_breaker(primed):
+    """B30: 404 апстрима (старый recommendation_api — клиент без признаков)
+    раньше повторялся и считался отказом: пять таких клиентов открывали
+    breaker, и 30 с все остальные получали 503. Теперь 4xx — ошибка только
+    этого запроса (502), breaker закрыт, другие клиенты обслуживаются."""
+    app = primed["app"]
+    newcomers = [str(uuid.uuid4()) for _ in range(8)]
+    for uid in newcomers:
+        primed["upstream_status"][uid] = 404
+    for uid in newcomers:
+        resp = await primed["client"].get(
+            f"/v1/mobile/recommendations/{uid}", headers=bearer(make_token(sub=uid))
+        )
+        assert resp.status_code == 502, resp.text
+        assert resp.json()["detail"] == "recommendation service rejected the request"
+    assert app.state.recommendation_client.breaker.state == "closed"
+
+    ok = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+    assert ok.status_code == 200, ok.text
+
+    # 5xx по-прежнему отказ сервиса: после порога breaker открыт → 503.
+    breaker = app.state.recommendation_client.breaker
+    try:
+        for uid in newcomers:
+            primed["upstream_status"][uid] = 500
+        for uid in newcomers[:5]:
+            await primed["client"].get(
+                f"/v1/mobile/recommendations/{uid}", headers=bearer(make_token(sub=uid))
+            )
+        assert breaker.state == "open"
+        resp = await primed["client"].get(f"/v1/mobile/recommendations/{primed['user_id']}")
+        assert resp.status_code == 503
+    finally:  # фикстура общая для модуля — вернуть breaker и апстрим как были
+        primed["upstream_status"].clear()
+        await breaker.record_success()

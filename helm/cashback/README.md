@@ -6,66 +6,125 @@ of all microservices from chapter 3.3 of the dissertation.
 ```text
 helm/cashback/
 ├── Chart.yaml
-├── values.yaml
-├── README.md            ← this file
+├── values.yaml              production defaults (table 27)
+├── values-demo.yaml         one-node cluster with its own datastores
 └── templates/
-    ├── _helpers.tpl
-    ├── configmap.yaml
-    ├── secret.yaml
-    ├── serviceaccount.yaml
-    ├── deployment-{recommendation-api,campaign-manager,mobile-api,
-    │                transaction-listener,etl-worker,frontend}.yaml
-    ├── service-{...}.yaml
-    ├── hpa-{...}.yaml
+    ├── _helpers.tpl         image refs, shared pod settings, datastore addresses
+    ├── configmap.yaml, secret.yaml, serviceaccount.yaml
+    ├── job-migrate.yaml     Postgres (Alembic) + ClickHouse schema
+    ├── deployment-*.yaml, service-*.yaml, hpa-*.yaml
+    ├── deployment-etl-worker.yaml   Airflow scheduler + webserver
     ├── cronjob-ml-retrain.yaml
-    ├── ingress.yaml
-    └── networkpolicy.yaml
+    ├── ingress.yaml, networkpolicy.yaml
+    └── demo-datastores.yaml
 ```
 
-## Prerequisites
+## Try it on a laptop
 
-* Kubernetes 1.27+
-* `helm` 3.13+
-* The subchart archives (Postgres / Redis / Kafka / ClickHouse). Helm needs
-  them to render the chart even while the subcharts are disabled. They come
-  from Bitnami's OCI registry (`oci://registry-1.docker.io/bitnamicharts`),
-  so no `helm repo add` is needed:
+```bash
+make k8s-smoke        # kind + images + ingress-nginx + release, then checks it all
+make k8s-smoke-down
+```
 
-  ```bash
-  helm dependency update helm/cashback
-  ```
-* For the `kafka_consumer_lag` HPA on `transaction-listener`: a working
+Needs docker, kind, kubectl, helm, ~8 GB of memory and
+`pip install -r tests/requirements-integration.txt`. The script installs the
+chart with `values-demo.yaml` and random secrets, seeds demo data, trains the
+first model, runs the e2e money path, upgrades the release and checks the UI,
+the API and the event stream through the ingress. CI runs the same script
+(`.github/workflows/k8s-smoke.yml`).
+
+## Prerequisites (production)
+
+* Kubernetes 1.27+, `helm` 3.13+.
+* **Images.** CI pushes them from the default branch to
+  `ghcr.io/<owner>/<repo>/<component>:<commit sha>`. Pass `image.repository`
+  and `image.tag`; private packages also need `global.imagePullSecrets`.
+* **Postgres 16** with two databases and roles: `config.postgresDb`
+  (`secrets.postgresUser`; the migrations create the extensions `uuid-ossp`
+  and `pgcrypto`, so the role needs `CREATE` on the database) and
+  `config.airflowPostgresDb` (`config.airflowPostgresUser`, owner of its
+  database).
+* **Redis, Kafka, Schema Registry, ClickHouse, MLflow** at the addresses in
+  `config.*`. The clients speak PLAINTEXT Kafka and HTTP ClickHouse: SASL/TLS
+  for these two is not implemented.
+* **An ingress controller that understands `nginx.ingress.kubernetes.io/*`
+  annotations.** The chart is tested with ingress-nginx, which the
+  Kubernetes project **retired in March 2026**: no releases, no security
+  fixes. Fine for a demo cluster; for a public one plan a maintained
+  controller or Gateway API. What a replacement must do is listed under
+  “Routing”.
+* For the `kafka_consumergroup_lag` HPA on `transaction-listener`: a working
   `prometheus-adapter` (or KEDA) exposing the metric to the
   `external.metrics.k8s.io` API.
+
+### Kafka topics
+
+Create them up front unless the broker auto-creates topics:
+`transactions.raw` (partitions = the most listener replicas you want; the
+listener's HPA goes up to 8), `cashback.accrued`, `recommendations.created`
+and `offer.accepted`. The listener creates its dead-letter topic
+`transactions.accrual.dlq` itself.
 
 ## Install
 
 ```bash
 helm install cashback helm/cashback \
   --namespace cashback --create-namespace \
+  --set image.repository=<owner>/<repo> --set image.tag=<commit sha> \
   -f my-values.yaml
 ```
 
-Upgrade:
+**The first install goes without `--wait` / `--atomic`**:
+recommendation-api is Ready only once MLflow has a Production model, and there
+is none yet. Load data, train the first model, then it turns Ready by itself:
 
 ```bash
-helm upgrade --install cashback helm/cashback \
-  --namespace cashback \
+kubectl -n cashback create job --from=cronjob/cashback-cashback-ml-training first-train
+```
+
+Later upgrades can and should be atomic:
+
+```bash
+helm upgrade cashback helm/cashback \
+  --namespace cashback --set image.repository=<owner>/<repo> --set image.tag=<commit sha> \
   -f my-values.yaml --atomic --timeout 10m
 ```
 
-Uninstall:
+Uninstall (keeps the ETL volume with the quarantined records and the demo
+datastores' volumes; delete the PVCs yourself):
 
 ```bash
 helm uninstall cashback --namespace cashback
 ```
 
+## Migrations
+
+Every release revision runs a Job (`<release>-cashback-migrate-<revision>`,
+image `db-migrations`) that brings Postgres to the Alembic head of its image
+and applies the ClickHouse SQL. Pods of the four services hold in an
+initContainer until the schema is not older than their release, so a rolling
+upgrade is: new schema → new pods, while the old pods keep serving. Hence
+migrations must stay compatible with the previous release.
+
+* A rollback does not downgrade the schema: the older image leaves a newer
+  schema alone.
+* Database unreachable or migration failed — the Job retries
+  (`migrations.retries`), the new pods stay in `Init`, `--atomic` rolls back.
+* `migrations.enabled=false` — apply `db_migrations/` before each upgrade
+  yourself.
+
+Airflow's own metadata DB is migrated by the scheduler pod
+(`airflow db migrate`), which also creates the UI user `admin`.
+
 ## Key parameters (table 27)
 
 | Path                                          | Default                  | Notes |
 |-----------------------------------------------|--------------------------|-------|
-| `image.registry`                              | `ghcr.io`                | registry of our images only (subcharts keep `docker.io`); a non-empty `global.imageRegistry` (a mirror) overrides every image, subcharts included |
-| `image.repository`                            | `aristarkhpanin-ctrl/cashback` | image = `{registry}/{repository}/<component>:<appVersion>` |
+| `image.registry`                              | `ghcr.io`                | a non-empty `global.imageRegistry` (a mirror) replaces it |
+| `image.repository`                            | `aristarkhpanin-ctrl/cashback` | image = `{registry}/{repository}/<component>:<tag>`; a fork uses its own |
+| `image.tag`                                   | — (required)             | commit sha; `<component>.image.tag` overrides it |
+| `migrations.enabled`                          | `true`                   | Job + initContainers, see “Migrations” |
+| `demoDatastores.enabled`                      | `false`                  | in-release Postgres, Redis, Kafka, Schema Registry, ClickHouse, MLflow |
 | `recommendationApi.replicas`                  | `2`                      | scale-to-zero is **off** (HPA min = 2) |
 | `recommendationApi.resources.requests.cpu`    | `500m`                   | per pod |
 | `recommendationApi.resources.limits.cpu`      | `1000m`                  | per pod |
@@ -81,37 +140,48 @@ helm uninstall cashback --namespace cashback
 | `webFrontend.hpa.{min,max}Replicas`           | `2 / 6`                  |       |
 | `ingress.host`                                | `cashback.example.com`   | TLS via cert-manager + `cashback-tls` secret |
 | `networkPolicy.enabled`                       | `true`                   | default-deny baseline + scrape allow |
+| `networkPolicy.egress.{cidrs,ports}`          | any address, known ports | narrow the CIDRs to your datastores; add their ports if they differ |
+| `etlWorker.persistence`                       | `5Gi`                    | staging and quarantine of the ETL |
 
 The full list lives in [`values.yaml`](./values.yaml).
 
-## Subcharts
+## Datastores
 
-Stateful systems are off by default — production deployments should use a
-managed Postgres / Redis / Kafka / ClickHouse and point the chart at them
-via the `config.*` block. Set `<chart>.enabled=true` to bundle the Bitnami
-chart for a self-contained dev environment.
+Production points `config.*` at managed or operator-run services.
+`demoDatastores.enabled=true` adds single-replica ones to the release, on the
+images of `docker-compose.yml`: no replication, backups or TLS. Each can be
+switched off separately (`demoDatastores.kafka.enabled=false`), its address
+then comes from `config.*`. The Bitnami subcharts used before are gone: their
+images were moved to the frozen `bitnamilegacy` archive in 2025.
 
-Bitnami deleted the versioned `docker.io/bitnami/*` images in 2025, so
-`values.yaml` points every subchart image at `docker.io/bitnamilegacy/*`:
-the same tags, frozen and unsupported (no security fixes). Use the
-subcharts for dev/demo clusters only.
+Outside the cluster the demo Kafka answers on `localhost:9094`:
+`kubectl -n cashback port-forward svc/cashback-cashback-kafka 9094`.
 
-```yaml
-postgresql: { enabled: true, auth: { username: cashback, database: cashback } }
-redis:      { enabled: true }
-kafka:      { enabled: true, controller: { replicaCount: 1 } }
-clickhouse: { enabled: true, shards: 1, replicaCount: 1 }
-```
+## Routing
+
+One host, three Ingress objects, because annotations apply to a whole object:
+
+| Ingress    | Path | Goes to | Special |
+|------------|------|---------|---------|
+| `…-api`    | `/api/campaigns/*`, `/api/mobile/*` | campaign-manager, mobile-api | prefix cut off; `/metrics`, `/docs`, `/openapi.json` excluded |
+| `…-events` | `/api/campaigns/events/*` | campaign-manager | 1 h read timeout, no buffering, no access log (token in the URL) |
+| `…`        | `/`  | frontend | no rewrite: with one, `/assets/*.js` returned `index.html` |
+
+Excluded paths and `/api/recommendations/` end up in the frontend's nginx,
+which answers 404. recommendation-api is internal on purpose.
 
 ## Secrets
 
 The chart has no built-in secrets (stage B, `docs/adr/0013-auth-hardening.md`).
-`secret.yaml` renders two Secrets:
+`secret.yaml` renders three Secrets:
 
-| Secret              | Keys | Mounted into |
-|---------------------|------|--------------|
-| `<release>-secrets` | `POSTGRES_*`, `REDIS_PASSWORD`, `FCM_SERVER_KEY` | every workload (`envFrom`) |
-| `<release>-auth`    | `JWT_SECRET`, `SERVICE_JWT_SECRET`, `MOBILE_JWT_SECRET`, `ADMIN_BOOTSTRAP_PASSWORD` | key by key (`secretKeyRef`), see below |
+| Secret                       | Keys | Read by |
+|------------------------------|------|---------|
+| `<release>-cashback-secrets` | `POSTGRES_DSN`, `REDIS_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `FCM_TOKEN` | every backend workload (`envFrom`) |
+| `<release>-cashback-auth`    | `JWT_SECRET`, `SERVICE_JWT_SECRET`, `MOBILE_JWT_SECRET`, `ADMIN_BOOTSTRAP_PASSWORD` | key by key (`secretKeyRef`), see below |
+| `<release>-cashback-airflow` | `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`, `AIRFLOW__WEBSERVER__SECRET_KEY`, `AIRFLOW_ADMIN_PASSWORD` | Airflow pods |
+
+Passwords may contain any characters: the chart encodes them for the URLs.
 
 Each Deployment gets only the keys it needs: campaign-manager —
 `JWT_SECRET` + `SERVICE_JWT_SECRET`; recommendation-api —
@@ -122,34 +192,41 @@ or recommendation-api pod therefore cannot sign admin tokens.
 Two modes:
 
 1. **Inline (dev)** — set the values (`--set` or a values file kept out of
-   git). `helm install` fails until `secrets.jwtSecret`,
-   `secrets.serviceJwtSecret`, `secrets.mobileJwtSecret` (each ≥ 32 bytes,
-   all different) and `secrets.adminBootstrapPassword` (≥ 12 characters)
-   are set; known placeholders such as `please-change-me` are refused:
+   git). `helm install` fails until all of them are set; known placeholders
+   such as `please-change-me` are refused:
 
    ```bash
    helm install cashback helm/cashback -n cashback --create-namespace \
+     --set image.repository=<owner>/<repo> --set image.tag=<commit sha> \
      --set secrets.jwtSecret=$(openssl rand -hex 32) \
      --set secrets.serviceJwtSecret=$(openssl rand -hex 32) \
      --set secrets.mobileJwtSecret=$(openssl rand -hex 32) \
-     --set secrets.adminBootstrapPassword=$(openssl rand -base64 18) \
+     --set secrets.adminBootstrapPassword=$(openssl rand -hex 12) \
+     --set secrets.postgresPassword=<…> \
+     --set secrets.airflowPostgresPassword=<…> \
+     --set secrets.airflowSecretKey=$(openssl rand -hex 32) \
+     --set secrets.airflowAdminPassword=$(openssl rand -hex 12) \
      --set campaignManager.forwardedAllowIps=<ingress controller pod CIDR>
    ```
-2. **External-Secrets (prod)** — `externalSecrets.enabled=true` switches
-   the rendering to two `kind: ExternalSecret` resources with the same
-   target names. Provide a `ClusterSecretStore` (e.g. AWS Secrets Manager,
-   Vault) named via `externalSecrets.secretStoreRef` holding
-   `cashback/jwt.secret`, `cashback/service-jwt.secret`,
-   `cashback/mobile-jwt.secret` and `cashback/admin-bootstrap.password`
-   (plus `cashback/postgres`, `cashback/redis`, `cashback/fcm`). The three
-   keys must all differ — the chart checks that only for values it renders
-   itself, and no service holds both `JWT_SECRET` and `MOBILE_JWT_SECRET`.
 
-`ADMIN_BOOTSTRAP_PASSWORD` is read by no Deployment: the chart ships no
-migration Job, and whoever runs `alembic upgrade head` (db_migrations/)
-passes it from `<release>-auth` (e.g. `envFrom`/`secretKeyRef` of a
-one-off Job). The migration that creates `admin@bank.ru` uses it; later
-changes of the value do not touch an existing account.
+   The three JWT keys are ≥ 32 bytes and all different. `etlWorker.enabled=false`
+   makes the Airflow values unnecessary.
+2. **External-Secrets (prod)** — `externalSecrets.enabled=true` renders
+   `kind: ExternalSecret` resources with the same target names and keys; the
+   operator builds the URLs itself. Provide a `ClusterSecretStore` (AWS
+   Secrets Manager, Vault, …) named via `externalSecrets.secretStoreRef`
+   holding `cashback/postgres.password`, `cashback/redis.password` (may be
+   empty), `cashback/clickhouse.password`, `cashback/fcm.token`,
+   `cashback/jwt.secret`, `cashback/service-jwt.secret`,
+   `cashback/mobile-jwt.secret`, `cashback/admin-bootstrap.password` and
+   `cashback/airflow.{db_password,secret_key,admin_password}`. The three keys
+   must all differ — the chart checks that only for values it renders itself,
+   and no service holds both `JWT_SECRET` and `MOBILE_JWT_SECRET`. Pods do
+   not restart by themselves when the store changes a value.
+
+`ADMIN_BOOTSTRAP_PASSWORD` is read by the migration Job only. The migration
+that creates `admin@bank.ru` uses it; later changes of the value do not touch
+an existing account.
 
 Behind the ingress every client reaches campaign-manager from a controller
 pod, so the login throttle (5 failures per e-mail and client IP, 30 attempts
@@ -169,14 +246,14 @@ the UI is same-origin through the ingress; `*` is refused by the services.
 ```bash
 make helm-lint        # helm lint with throwaway random secrets
 make helm-template
-helm template helm/cashback --set externalSecrets.enabled=true \
-  --set campaignManager.forwardedAllowIps=10.244.0.0/16 | grep -A4 "kind: ExternalSecret"
+make k8s-smoke        # the real thing, on kind
+cd tests && python -m pytest integration/test_helm_chart.py -m integration -c pyproject.toml
 ```
 
 Package for distribution:
 
 ```bash
-bash scripts/helm-package.sh                # → cashback-0.1.0.tgz
+APP_VERSION=<commit sha> bash scripts/helm-package.sh   # the sha becomes the default image.tag
 ```
 
 ## Auto-scaling
@@ -186,7 +263,7 @@ bash scripts/helm-package.sh                # → cashback-0.1.0.tgz
 | recommendation-api     | CPU 70 %                                    | 2 → 10 |
 | campaign-manager       | CPU 70 %                                    | 2 → 6  |
 | mobile-api             | CPU 70 %                                    | 2 → 8  |
-| transaction-listener   | CPU 70 % **+** kafka_consumer_lag > 5 000   | 2 → 8  |
+| transaction-listener   | CPU 70 % **+** kafka_consumergroup_lag > 5 000   | 2 → 8  |
 | frontend               | CPU 60 %                                    | 2 → 6  |
 
 Scale-up policy: `Pods=2 / 30 s` (aggressive); scale-down:
@@ -196,6 +273,6 @@ Scale-up policy: `Pods=2 / 30 s` (aggressive); scale-down:
 
 * `kubectl get hpa -n cashback`
 * `kubectl describe networkpolicy -n cashback`
-* `kubectl logs deploy/cashback-recommendation-api -n cashback`
-* MLflow UI: not deployed by this chart (uses managed MLflow); set
-  `config.mlflowTrackingUri` accordingly.
+* `kubectl logs deploy/cashback-cashback-recommendation-api -n cashback`
+* Airflow UI: `kubectl -n cashback port-forward svc/cashback-cashback-etl-webserver 8080`
+* `cashback_daily_etl` is switched on as soon as Airflow starts.

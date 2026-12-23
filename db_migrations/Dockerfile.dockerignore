@@ -1,0 +1,4 @@
+*
+!db_migrations
+!infrastructure/clickhouse/migrations
+**/__pycache__

@@ -1,4 +1,5 @@
 """Unit tests for A/B testing helpers (assignment + z-test)."""
+
 from __future__ import annotations
 
 import pytest
@@ -41,7 +42,7 @@ def test_pick_variant_respects_weights():
             a += 1
         else:
             b += 1
-    assert abs(a - b) < 600   # < 3% drift on 20k samples
+    assert abs(a - b) < 600  # < 3% drift on 20k samples
 
 
 def test_pick_variant_skewed_weights():
@@ -59,14 +60,14 @@ def test_pick_variant_skewed_weights():
 def test_z_test_significant_difference():
     res = two_proportion_z_test(50, 1000, 80, 1000)
     assert res is not None
-    assert res["p_value"] < 0.01
-    assert res["diff"] == pytest.approx(0.03, abs=1e-6)
+    assert res.p_value < 0.01
+    assert res.diff == pytest.approx(0.03, abs=1e-6)
 
 
 def test_z_test_no_difference_returns_high_pvalue():
     res = two_proportion_z_test(50, 1000, 51, 1000)
     assert res is not None
-    assert res["p_value"] > 0.5
+    assert res.p_value > 0.5
 
 
 def test_z_test_zero_observations_returns_none():
@@ -74,19 +75,54 @@ def test_z_test_zero_observations_returns_none():
 
 
 def test_significance_badge():
-    assert _significance_badge(
-        0.001, 1_000, alpha_sig=0.05, alpha_trend=0.20, min_n=200,
-    ) == "significant"
-    assert _significance_badge(
-        0.10, 1_000, alpha_sig=0.05, alpha_trend=0.20, min_n=200,
-    ) == "trending"
-    assert _significance_badge(
-        0.30, 1_000, alpha_sig=0.05, alpha_trend=0.20, min_n=200,
-    ) == "no_data"
+    assert (
+        _significance_badge(
+            0.001,
+            1_000,
+            alpha_sig=0.05,
+            alpha_trend=0.20,
+            min_n=200,
+        )
+        == "significant"
+    )
+    assert (
+        _significance_badge(
+            0.10,
+            1_000,
+            alpha_sig=0.05,
+            alpha_trend=0.20,
+            min_n=200,
+        )
+        == "trending"
+    )
+    assert (
+        _significance_badge(
+            0.30,
+            1_000,
+            alpha_sig=0.05,
+            alpha_trend=0.20,
+            min_n=200,
+        )
+        == "no_data"
+    )
     # Below sample-size floor → no_data regardless of p-value.
-    assert _significance_badge(
-        0.001, 50, alpha_sig=0.05, alpha_trend=0.20, min_n=200,
-    ) == "no_data"
-    assert _significance_badge(
-        None, 1_000, alpha_sig=0.05, alpha_trend=0.20, min_n=200,
-    ) == "no_data"
+    assert (
+        _significance_badge(
+            0.001,
+            50,
+            alpha_sig=0.05,
+            alpha_trend=0.20,
+            min_n=200,
+        )
+        == "no_data"
+    )
+    assert (
+        _significance_badge(
+            None,
+            1_000,
+            alpha_sig=0.05,
+            alpha_trend=0.20,
+            min_n=200,
+        )
+        == "no_data"
+    )

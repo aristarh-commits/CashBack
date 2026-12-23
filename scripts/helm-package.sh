@@ -7,6 +7,9 @@
 #
 # Override the chart path or output directory via env:
 #   CHART_DIR=helm/cashback OUT_DIR=dist bash scripts/helm-package.sh
+#
+# APP_VERSION=<sha коммита> зашивает в пакет тег образов по умолчанию; без
+# него image.tag придётся указывать при каждой установке.
 # =====================================================================
 set -euo pipefail
 
@@ -40,7 +43,12 @@ SMOKE_VALUES=(
     --set "secrets.serviceJwtSecret=$(openssl rand -hex 32)"
     --set "secrets.mobileJwtSecret=$(openssl rand -hex 32)"
     --set "secrets.adminBootstrapPassword=$(openssl rand -hex 12)"
+    --set "secrets.postgresPassword=$(openssl rand -hex 12)"
+    --set "secrets.airflowPostgresPassword=$(openssl rand -hex 12)"
+    --set "secrets.airflowSecretKey=$(openssl rand -hex 32)"
+    --set "secrets.airflowAdminPassword=$(openssl rand -hex 12)"
     --set "campaignManager.forwardedAllowIps=10.244.0.0/16"
+    --set "image.tag=${APP_VERSION:-example}"
 )
 
 log "lint $CHART_DIR"

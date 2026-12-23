@@ -6,6 +6,7 @@ miss, ClickHouse timeout, payload corruption, and warm-up after fallback.
 The ClickHouse fallback uses an in-memory stub — the goal here is to
 validate the *Redis* hot-path semantics without spinning up ClickHouse.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -29,6 +30,7 @@ pytestmark = pytest.mark.integration
 async def redis_client(redis_url):
     pytest.importorskip("redis")
     from redis.asyncio import Redis
+
     client = Redis.from_url(redis_url, decode_responses=True)
     yield client
     # Flush between tests so they don't leak.
@@ -42,17 +44,24 @@ async def redis_client(redis_url):
 @pytest.fixture()
 def feature_store(redis_client):
     from app.feature_store import FeatureStoreClient
+
     return FeatureStoreClient(
-        redis_client=redis_client, ch_client=None, timeout_ms=200,
+        redis_client=redis_client,
+        ch_client=None,
+        timeout_ms=200,
     )
 
 
 def _payload(user_id: str) -> dict[str, Any]:
     return {
-        "user_id": user_id, "segment_id": 5,
-        "recency_days": 1, "frequency_total": 30,
-        "monetary_total": 50000.0, "avg_ticket": 1500.0,
-        "weekend_ratio": 0.4, "evening_ratio": 0.6,
+        "user_id": user_id,
+        "segment_id": 5,
+        "recency_days": 1,
+        "frequency_total": 30,
+        "monetary_total": 50000.0,
+        "avg_ticket": 1500.0,
+        "weekend_ratio": 0.4,
+        "evening_ratio": 0.6,
     }
 
 
@@ -88,7 +97,9 @@ async def test_clickhouse_fallback_warms_redis(redis_client):
             )
 
     fs = FeatureStoreClient(
-        redis_client=redis_client, ch_client=_CHStub(), timeout_ms=500,
+        redis_client=redis_client,
+        ch_client=_CHStub(),
+        timeout_ms=500,
     )
     out = await fs.get("u-fallback")
     assert out is not None
@@ -128,11 +139,14 @@ async def test_clickhouse_timeout_returns_none(redis_client):
     class _SlowCH:
         def query(self, sql, parameters=None):  # noqa: ARG002
             import time
-            time.sleep(1.0)   # exceeds the 100 ms timeout below
+
+            time.sleep(1.0)  # exceeds the 100 ms timeout below
             return SimpleNamespace(column_names=[], result_rows=[])
 
     fs = FeatureStoreClient(
-        redis_client=redis_client, ch_client=_SlowCH(), timeout_ms=100,
+        redis_client=redis_client,
+        ch_client=_SlowCH(),
+        timeout_ms=100,
     )
     out = await asyncio.wait_for(fs.get("u-slow"), timeout=2.0)
     assert out is None

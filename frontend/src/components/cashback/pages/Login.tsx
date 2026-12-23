@@ -1,25 +1,16 @@
-// @ts-nocheck
-/* eslint-disable */
 // Страница входа (фаза 15) — показывается только в live-режиме,
 // когда backend отвечает и требует JWT. Демо-режим работает без логина.
 // Этап B: никаких подсказок с учётными данными — пароль bootstrap-админа
 // задаёт оператор (ADMIN_BOOTSTRAP_PASSWORD) или он печатается один раз.
-import React, { useState } from "react";
+import { useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { httpStatus } from "@/shared/api/client";
-
-export const authInputStyle = {
-  width: "100%", boxSizing: "border-box", padding: "11px 14px",
-  border: "1px solid #e2e8f0", borderRadius: 10, fontSize: 14,
-  fontFamily: "inherit", outline: "none", color: "#0d1929",
-  background: "white",
-};
-
-export const authLabelStyle = {
-  fontSize: 12, fontWeight: 600, color: "#374151", display: "block", margin: "16px 0 6px",
-};
+import { authInputStyle, authLabelStyle, retryAfterText } from "./authForm";
 
 /** Карточка экранов входа и смены пароля. */
-export function AuthCard({ subtitle, onSubmit, children }) {
+export function AuthCard({ subtitle, onSubmit, children }: {
+  subtitle: string; onSubmit: (e: FormEvent) => void; children: ReactNode;
+}) {
   return (
     <div style={{
       minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center",
@@ -53,7 +44,7 @@ export function AuthCard({ subtitle, onSubmit, children }) {
   );
 }
 
-export function AuthError({ children }) {
+export function AuthError({ children }: { children: ReactNode }) {
   return (
     <div role="alert" style={{
       marginTop: 14, padding: "10px 12px", borderRadius: 8, fontSize: 13,
@@ -62,7 +53,9 @@ export function AuthError({ children }) {
   );
 }
 
-export function AuthSubmit({ busy, disabled, children }) {
+export function AuthSubmit({ busy, disabled, children }: {
+  busy: boolean; disabled: boolean; children: ReactNode;
+}) {
   return (
     <button type="submit" disabled={busy || disabled} style={{
       width: "100%", marginTop: 20, padding: "12px 0", borderRadius: 10,
@@ -74,30 +67,21 @@ export function AuthSubmit({ busy, disabled, children }) {
   );
 }
 
-/** «Повторите через N мин» из Retry-After (секунды) ответа 429. */
-export function retryAfterText(err) {
-  const secs = parseInt(err?.response?.headers?.["retry-after"] ?? "", 10);
-  if (!Number.isFinite(secs) || secs <= 0) return "Повторите попытку позже.";
-  return secs < 60
-    ? `Повторите через ${secs} с.`
-    : `Повторите через ${Math.ceil(secs / 60)} мин.`;
-}
-
-function loginErrorText(err) {
+function loginErrorText(err: unknown): string {
   const status = httpStatus(err);
   if (status === 401) return "Неверный email или пароль";
   if (status === 429) return `Слишком много попыток входа. ${retryAfterText(err)}`;
   return "Сервис входа недоступен — попробуйте позже";
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin }: { onLogin: (email: string, password: string) => Promise<void> }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState<string | null>(null);
 
-  async function submit(e) {
-    e?.preventDefault();
+  async function submit(e: FormEvent) {
+    e.preventDefault();
     if (!email || !password || busy) return;
     setBusy(true);
     setError(null);

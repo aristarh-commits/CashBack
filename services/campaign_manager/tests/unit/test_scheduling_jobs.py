@@ -8,6 +8,7 @@ kill switch, не опубликованный при PUT, не публиков
 daily_limit нет совсем (B22): лимит соблюдают eligible_campaigns и
 транзакция начисления, статус кампании не меняется.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +29,12 @@ from prometheus_client import REGISTRY
 
 from tests.unit.fakes import FakeRedis, FakeSession
 
-JOBS = {"complete-expired-campaigns", "export-budget-metrics",
-        "export-online-ctr", "republish-ml-limits"}
+JOBS = {
+    "complete-expired-campaigns",
+    "export-budget-metrics",
+    "export-online-ctr",
+    "republish-ml-limits",
+}
 
 
 def _failures(job: str) -> float:
@@ -43,19 +48,17 @@ async def test_every_job_is_scheduled_on_its_own():
         jobs = {job.id: job for job in sched._scheduler.get_jobs()}
     finally:
         sched.shutdown()
-    assert set(jobs) == JOBS                      # ClickHouse-паузы больше нет
+    assert set(jobs) == JOBS  # ClickHouse-паузы больше нет
     for name, job in jobs.items():
         assert isinstance(job.trigger, IntervalTrigger)
-        expected = (ML_LIMITS_REPUBLISH_SECONDS if name == "republish-ml-limits"
-                    else 15 * 60)
+        expected = ML_LIMITS_REPUBLISH_SECONDS if name == "republish-ml-limits" else 15 * 60
         assert job.trigger.interval.total_seconds() == expected, name
         assert job.func is run_job and job.args[0] == name
-        assert job.next_run_time is not None      # первый прогон — сразу
+        assert job.next_run_time is not None  # первый прогон — сразу
     assert ML_LIMITS_REPUBLISH_SECONDS == 60
     # серии счётчика заведены с нуля — алерт на increase() видит первый сбой
     for name in JOBS:
-        assert REGISTRY.get_sample_value("scheduler_job_failures_total",
-                                         {"job": name}) is not None
+        assert REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": name}) is not None
 
 
 async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
@@ -67,6 +70,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     def _record(name):
         async def _job(*_a):
             ran.append(name)
+
         return _job
 
     monkeypatch.setattr(scheduling, "complete_expired_campaigns", _boom)
@@ -76,7 +80,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     before = {name: _failures(name) for name in JOBS}
 
     sched = CampaignScheduler(object(), redis_client=FakeRedis(), interval_minutes=15)
-    sched.start()                                 # все задачи стартуют сразу
+    sched.start()  # все задачи стартуют сразу
     try:
         for _ in range(50):
             if len(ran) == 3:
@@ -96,7 +100,7 @@ async def test_run_job_swallows_and_counts():
         raise RuntimeError("redis is down")
 
     before = _failures("republish-ml-limits")
-    await run_job("republish-ml-limits", _boom)   # не бросает
+    await run_job("republish-ml-limits", _boom)  # не бросает
     assert _failures("republish-ml-limits") == before + 1
     assert SCHEDULER_JOB_FAILURES._name == "scheduler_job_failures"
 
@@ -107,8 +111,15 @@ async def test_republish_job_publishes_the_db_state(monkeypatch):
     from decimal import Decimal
 
     db = FakeSession()
-    db.put(MlLimit(segment_bucket="mass", min_rate=Decimal("1"), max_rate=Decimal("4"),
-                   daily_budget=Decimal("1"), enabled=False))
+    db.put(
+        MlLimit(
+            segment_bucket="mass",
+            min_rate=Decimal("1"),
+            max_rate=Decimal("4"),
+            daily_budget=Decimal("1"),
+            enabled=False,
+        )
+    )
 
     class _Session:
         def __init__(self, *_a, **_kw):
@@ -121,16 +132,18 @@ async def test_republish_job_publishes_the_db_state(monkeypatch):
             return False
 
     import sqlalchemy.ext.asyncio
+
     monkeypatch.setattr(sqlalchemy.ext.asyncio, "AsyncSession", _Session)
     redis = FakeRedis(fail=True)
     before = _failures("republish-ml-limits")
-    job = dict((n, j) for n, j, _ in
-               CampaignScheduler(object(), redis_client=redis).jobs())["republish-ml-limits"]
+    job = dict((n, j) for n, j, _ in CampaignScheduler(object(), redis_client=redis).jobs())[
+        "republish-ml-limits"
+    ]
 
-    await run_job("republish-ml-limits", job)                  # Redis лежит
+    await run_job("republish-ml-limits", job)  # Redis лежит
     assert _failures("republish-ml-limits") == before + 1 and redis.data == {}
 
-    redis.fail = False                                          # Redis вернулся
+    redis.fail = False  # Redis вернулся
     await run_job("republish-ml-limits", job)
     snap = json.loads(redis.data[SNAPSHOT_KEY][1])
     assert snap["buckets"]["mass"] == {"min_rate": 1.0, "max_rate": 4.0, "enabled": False}
@@ -147,8 +160,9 @@ def test_no_daily_limit_pause_remains(name):
 def test_complete_expired_is_compare_and_set():
     sql = " ".join(str(scheduling.COMPLETE_EXPIRED_SQL).split())
     # архивная кампания статус не меняет — ни через API, ни планировщиком
-    assert ("WHERE status IN ('ACTIVE', 'PAUSED') AND archived_at IS NULL "
-            "AND end_date <= now()") in sql
+    assert (
+        "WHERE status IN ('ACTIVE', 'PAUSED') AND archived_at IS NULL " "AND end_date <= now()"
+    ) in sql
 
 
 class _Result:
@@ -195,8 +209,9 @@ async def test_complete_expired_runs_the_cas_update_in_a_transaction():
 async def test_export_online_ctr_skips_versions_without_responses():
     from types import SimpleNamespace
 
-    engine = _Engine([SimpleNamespace(model_version="7", ctr=0.25),
-                      SimpleNamespace(model_version="8", ctr=None)])
+    engine = _Engine(
+        [SimpleNamespace(model_version="7", ctr=0.25), SimpleNamespace(model_version="8", ctr=None)]
+    )
     assert await scheduling.export_online_ctr(engine) == 1
     assert REGISTRY.get_sample_value("ml_online_ctr", {"model_version": "7"}) == 0.25
     assert REGISTRY.get_sample_value("ml_online_ctr", {"model_version": "8"}) is None

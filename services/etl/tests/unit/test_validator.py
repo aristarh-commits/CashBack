@@ -4,6 +4,7 @@ We use pytest-asyncio because :meth:`DataValidator.validate_batch`
 awaits :meth:`_fetch_recent_ids`. The ClickHouse client is replaced
 with a tiny fake to keep the tests hermetic.
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -37,9 +38,7 @@ def _good_record(**overrides) -> dict:
         "mcc_code": "5411",
         "amount": "1234.56",
         "currency": "RUB",
-        "transaction_date": (
-            datetime.now(UTC) - timedelta(hours=1)
-        ).isoformat(timespec="seconds"),
+        "transaction_date": (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds"),
         "channel": "POS",
         "merchant_id": "MID-1",
         "metadata": None,
@@ -62,8 +61,9 @@ async def test_valid_record_passes_all_rules():
 async def test_known_good_mcc_codes_all_pass():
     v = DataValidator(ch_client=None)
     sample_codes = list(MCC_REGISTRY)[:10]
-    records = [_good_record(transaction_id=f"tx-{i}", mcc_code=c)
-               for i, c in enumerate(sample_codes)]
+    records = [
+        _good_record(transaction_id=f"tx-{i}", mcc_code=c) for i, c in enumerate(sample_codes)
+    ]
     report = await v.validate_batch(records)
     assert len(report.valid) == 10
     assert report.errors == []
@@ -88,11 +88,10 @@ _OLD_TS = (datetime.now(UTC) - timedelta(days=400)).isoformat(timespec="seconds"
         ({"user_id": "{00000000-0000-0000-0000-000000000001}"}, "R1_not_null"),
         ({"user_id": "urn:uuid:00000000-0000-0000-0000-000000000001"}, "R1_not_null"),
         ({"user_id": 42}, "R1_not_null"),
-
         # ---- R2: amount range --------------------------------------
         ({"amount": "0"}, "R2_amount_range"),
         ({"amount": "-50"}, "R2_amount_range"),
-        ({"amount": "20000000"}, "R2_amount_range"),    # > AMOUNT_MAX
+        ({"amount": "20000000"}, "R2_amount_range"),  # > AMOUNT_MAX
         ({"amount": "not-a-number"}, "R2_amount_range"),
         # What Python's Decimal accepts but Decimal(15, 2) cannot hold or
         # ClickHouse cannot parse — and NaN, which used to crash the rule.
@@ -104,22 +103,19 @@ _OLD_TS = (datetime.now(UTC) - timedelta(days=400)).isoformat(timespec="seconds"
         ({"amount": "1e3"}, "R2_amount_range"),
         ({"amount": " 10.00"}, "R2_amount_range"),
         ({"amount": "+10.00"}, "R2_amount_range"),
-        ({"amount": "10.005"}, "R2_amount_range"),       # ClickHouse truncates silently
-        ({"amount": "\u0661\u0660"}, "R2_amount_range"),   # Arabic-Indic digits
+        ({"amount": "10.005"}, "R2_amount_range"),  # ClickHouse truncates silently
+        ({"amount": "\u0661\u0660"}, "R2_amount_range"),  # Arabic-Indic digits
         ({"amount": float("nan")}, "R2_amount_range"),
-
         # ---- R3: MCC ISO 18245 -------------------------------------
-        ({"mcc_code": "999"}, "R3_mcc_iso18245"),       # 3-digit
-        ({"mcc_code": "ABCD"}, "R3_mcc_iso18245"),      # non-digit
-        ({"mcc_code": "0000"}, "R3_mcc_iso18245"),      # not in registry
-
+        ({"mcc_code": "999"}, "R3_mcc_iso18245"),  # 3-digit
+        ({"mcc_code": "ABCD"}, "R3_mcc_iso18245"),  # non-digit
+        ({"mcc_code": "0000"}, "R3_mcc_iso18245"),  # not in registry
         # ---- R4: timestamp -----------------------------------------
         ({"transaction_date": "yesterday"}, "R4_timestamp"),  # not ISO
         ({"transaction_date": _FUTURE_TS}, "R4_timestamp"),
         ({"transaction_date": _OLD_TS}, "R4_timestamp"),
         ({"transaction_date": "2026-13-01T00:00:00"}, "R4_timestamp"),
         ({"transaction_date": 1760000000}, "R4_timestamp"),
-
         # ---- R6: ISO 4217 currency ---------------------------------
         ({"currency": "FOO"}, "R6_iso4217_currency"),
         ({"currency": "RUBL"}, "R6_iso4217_currency"),  # length != 3
@@ -149,16 +145,17 @@ async def test_uuid_case_is_irrelevant():
 async def test_iso8601_shapes_pass_and_cleanse_to_utc():
     hour_ago = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0)
     shapes = [
-        hour_ago.isoformat(),                                         # +00:00
+        hour_ago.isoformat(),  # +00:00
         hour_ago.isoformat().replace("+00:00", "Z"),
-        hour_ago.replace(microsecond=5).isoformat(),                  # fraction
+        hour_ago.replace(microsecond=5).isoformat(),  # fraction
         hour_ago.astimezone(timezone(timedelta(hours=3))).isoformat(),
-        hour_ago.replace(tzinfo=None).isoformat(),                    # naive = UTC
-        hour_ago.strftime("%Y%m%dT%H%M%S"),                           # basic format
-        hour_ago,                                                     # already parsed
+        hour_ago.replace(tzinfo=None).isoformat(),  # naive = UTC
+        hour_ago.strftime("%Y%m%dT%H%M%S"),  # basic format
+        hour_ago,  # already parsed
     ]
-    records = [_good_record(transaction_id=f"tx-{i}", transaction_date=d)
-               for i, d in enumerate(shapes)]
+    records = [
+        _good_record(transaction_id=f"tx-{i}", transaction_date=d) for i, d in enumerate(shapes)
+    ]
     report = await DataValidator(ch_client=None).validate_batch(records)
     assert report.errors == []
     cleansed = [cleanse(r)["transaction_date"] for r in report.valid]
@@ -273,10 +270,10 @@ def test_is_valid_mcc_helper():
     assert is_valid_mcc(next(iter(MCC_REGISTRY))) is True
     assert is_valid_mcc(None) is False
     assert is_valid_mcc("") is False
-    assert is_valid_mcc("12345") is False     # wrong length
-    assert is_valid_mcc("ABCD") is False      # non-digit
-    assert is_valid_mcc(5411) is False        # not a string
-    assert is_valid_mcc("0001") is False      # not in registry
+    assert is_valid_mcc("12345") is False  # wrong length
+    assert is_valid_mcc("ABCD") is False  # non-digit
+    assert is_valid_mcc(5411) is False  # not a string
+    assert is_valid_mcc("0001") is False  # not in registry
 
 
 def test_rules_are_six():
@@ -290,3 +287,32 @@ def test_rules_are_six():
         "R5_deduplication",
         "R6_iso4217_currency",
     ]
+
+
+async def test_deduplication_across_files_of_one_run():
+    """Файлы пачки проверяются до загрузки: в ClickHouse первого ещё нет."""
+    v = DataValidator(ch_client=FakeCHClient())
+    first = await v.validate_batch([_good_record(transaction_id="tx-1")])
+    second = await v.validate_batch(
+        [_good_record(transaction_id="tx-1"), _good_record(transaction_id="tx-2")]
+    )
+    assert len(first.valid) == 1
+    assert [r["transaction_id"] for r in second.valid] == ["tx-2"]
+    assert second.errors[0].rule == "R5_deduplication"
+
+
+async def test_a_rejected_record_does_not_claim_the_id():
+    v = DataValidator(ch_client=None)
+    report = await v.validate_batch(
+        [_good_record(transaction_id="tx-1", currency="???"), _good_record(transaction_id="tx-1")]
+    )
+    assert [e.rule for e in report.errors] == ["R6_iso4217_currency"]
+    assert len(report.valid) == 1
+
+
+def test_registry_covers_the_feature_codes():
+    """Код признака вне реестра — столбец, который всегда пуст (было с 7538)."""
+    from app.feature_eng import TOP50_MCC
+    from app.mcc_registry import MCC_REGISTRY
+
+    assert set(TOP50_MCC) - MCC_REGISTRY == set()

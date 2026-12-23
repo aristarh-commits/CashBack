@@ -117,7 +117,7 @@ Engine с шестью бизнес-правилами и оптимизиров
 | Orchestration      | Kubernetes + Helm                   | 1.27 / 3.13 | `helm/cashback/` |
 | CI/CD              | GitHub Actions + GHCR               | -         | `.github/workflows/` |
 | Observability      | Prometheus + OpenTelemetry          | -         | `services/*/app/main.py` |
-| Lint / Format      | ruff + mypy + prettier              | 0.6 / 1.11 / 3.3 | `ruff.toml`, `.pre-commit-config.yaml` |
+| Lint / Format      | ruff + mypy + prettier              | 0.6 / 1.11 / 3.3 | `ruff.toml`, `mypy.ini`, `.pre-commit-config.yaml` |
 
 ---
 
@@ -263,7 +263,7 @@ CashBack/
 │   └── CODEOWNERS
 ├── db_migrations/                # Alembic OLTP schema (chapter 2.2)
 │   ├── alembic.ini
-│   ├── migrations/versions/      # 001_init_oltp.py … 009_money_integrity.py
+│   ├── migrations/versions/      # 001_init_oltp.py … 010_ab_control_variant.py
 │   └── tests/                    # SQL money rules of 009 on a real Postgres
 ├── docs/
 │   ├── architecture/             # PlantUML diagrams (rendered to PNG)
@@ -293,6 +293,7 @@ CashBack/
 │   ├── seed_recommendations.py   # binomial accept_rate by segment
 │   ├── run_load_test.sh          # Locust headless
 │   ├── helm-package.sh           # build dist/cashback-X.Y.Z.tgz
+│   ├── k8s-smoke.sh              # чарт на kind: установка, модель, e2e, ingress
 │   └── generate-api-types.sh     # openapi-typescript
 ├── services/
 │   ├── recommendation_api/       # listing 3.9 — 3-stage pipeline + BRE
@@ -328,8 +329,8 @@ CashBack/
 
 | Слой           | Где                              | Метрика                                             |
 |----------------|----------------------------------|-----------------------------------------------------|
-| **Unit**       | `services/*/tests/unit/`         | **>= 85 %** coverage gates на каждый сервис, 7/7 проходят |
-| **Integration**| `tests/integration/`             | **99 тестов** в 10 модулях (Kafka loader, FeatureStore, Campaigns CRUD, BRE, Notifications, Recommendation flow, Avro → listener → начисление, демо-сидер, секреты стека, Helm) |
+| **Unit**       | `services/*/tests/unit/`         | покрытие **>= 85 %** всего `app/` каждого сервиса, без исключений (tx_simulator — 55 %) |
+| **Integration**| `tests/integration/`             | **119 тестов** в 10 модулях (Kafka loader, FeatureStore, Campaigns CRUD, BRE, Notifications, Recommendation flow, Avro → listener → начисление, демо-сидер, секреты стека, Helm) |
 | **Integration (сервисы)** | `services/*/tests/integration/`, `db_migrations/tests/` | CI-джоб `service-integration`: mobile_api, ml_training, etl, recommendation_api, campaign_manager, transaction_listener (одноразовый оффер, retry/DLQ, сбой Postgres посреди пачки) и тесты миграции 009 (`db_migrations/tests/`) — каждое денежное правило в SQL |
 | **E2E (stack)**| `tests/e2e/`                     | 9-шаговый «Полный цикл персонализированного кэшбэка» + шаг 10 этапа C: покупка ниже минимума категории и вторая покупка по тому же офферу не оплачиваются |
 | **E2E (UI)**   | `frontend/e2e/`                  | **26 Playwright-тестов**: продакшен-бандл в демо- и live-режимах (логин, CRUD, SHAP, A/B, 0 console-ошибок) |
@@ -384,15 +385,18 @@ make migrate
 ### Kubernetes (Helm)
 
 ```bash
-helm dependency build helm/cashback    # сабчарты Bitnami из OCI, без `helm repo add`
+make k8s-smoke      # чарт целиком на локальном kind: установка, модель, e2e
+
 helm install cashback helm/cashback \
     --namespace cashback --create-namespace \
-    -f my-values.yaml --atomic --timeout 10m
+    --set image.repository=<owner>/<repo> --set image.tag=<sha коммита> \
+    -f my-values.yaml
 ```
 
-Чарт не рендерится без `secrets.jwtSecret`, `secrets.serviceJwtSecret`,
-`secrets.mobileJwtSecret` (≥ 32 байт, все разные) и
-`secrets.adminBootstrapPassword` — либо `externalSecrets.enabled=true`.
+Образы собирает и публикует CI с тегом-sha; `image.tag` обязателен. Миграции
+накатывает Job чарта, поды сервисов ждут свою схему. Чарт не рендерится без
+секретов (ключи сервисов, пароли Postgres, bootstrap-админа и Airflow) —
+либо `externalSecrets.enabled=true`.
 См. [`helm/cashback/README.md`](helm/cashback/README.md) — таблица всех
 параметров `values.yaml` (replicas / resources / HPA), описание
 NetworkPolicy, варианты secrets (inline vs `external-secrets-operator`) и
@@ -423,7 +427,7 @@ make down-obs
 |-----------|-----|--------------|
 | Prometheus | http://localhost:9090 | вкладка **Alerts** — 5 правил (lag, p95, бюджет, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
-| Grafana | http://localhost:3001 (`admin`/`admin`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
+| Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
 Правила алертинга — `infrastructure/prometheus/alerts.yml`:
 

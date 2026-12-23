@@ -1,15 +1,14 @@
-// @ts-nocheck
 // Layout / AppShell / Sidebar / TopBar — ported from Cashback2.zip
-/* eslint-disable */
-import React, { useState, useContext, createContext } from "react";
-import { USERS, ROLE_LABELS, PERMISSIONS } from "@/data/mockData";
-
-// ── App Context ──────────────────────────────────────────────────────────────
-export const AppContext = createContext<any>(null);
-export function useApp() { return useContext(AppContext); }
+import { useState } from "react";
+import type { ReactNode } from "react";
+import { USERS, ROLE_LABELS, type UserRecord } from "@/data/mockData";
+import type { UiCampaign } from "@/shared/api/adapters";
+import type { CurrentUser } from "@/shared/model";
 
 // ── SVG Icons ─────────────────────────────────────────────────────────────────
-function NavIconDashboard({ active }) {
+interface NavIconProps { active: boolean }
+
+function NavIconDashboard({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <rect x="1" y="1" width="7" height="7" rx="1.5" fill={active ? "oklch(0.65 0.18 230)" : "currentColor"} opacity={active ? 1 : 0.5}/>
@@ -19,7 +18,7 @@ function NavIconDashboard({ active }) {
     </svg>
   );
 }
-function NavIconCampaigns({ active }) {
+function NavIconCampaigns({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <path d="M2 4h14M2 9h10M2 14h7" stroke={active ? "oklch(0.65 0.18 230)" : "currentColor"} strokeWidth="1.8" strokeLinecap="round" opacity={active ? 1 : 0.5}/>
@@ -28,7 +27,7 @@ function NavIconCampaigns({ active }) {
     </svg>
   );
 }
-function NavIconAnalytics({ active }) {
+function NavIconAnalytics({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <rect x="2" y="10" width="3" height="6" rx="1" fill={active ? "oklch(0.65 0.18 230)" : "currentColor"} opacity={active ? 1 : 0.5}/>
@@ -37,7 +36,7 @@ function NavIconAnalytics({ active }) {
     </svg>
   );
 }
-function NavIconExplanations({ active }) {
+function NavIconExplanations({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <circle cx="9" cy="9" r="7" stroke={active ? "#fff" : "currentColor"} strokeWidth="1.5" opacity={active ? 1 : 0.6}/>
@@ -47,7 +46,7 @@ function NavIconExplanations({ active }) {
     </svg>
   );
 }
-function NavIconMlLimits({ active }) {
+function NavIconMlLimits({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <path d="M9 1.5 L15 4 V9 C15 12.5 12.5 15 9 16.5 C5.5 15 3 12.5 3 9 V4 Z" stroke={active ? "#fff" : "currentColor"} strokeWidth="1.5" fill={active ? "rgba(255,255,255,0.15)" : "none"} opacity={active ? 1 : 0.6}/>
@@ -55,7 +54,7 @@ function NavIconMlLimits({ active }) {
     </svg>
   );
 }
-function NavIconUsers({ active }) {
+function NavIconUsers({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <circle cx="7" cy="6" r="3" fill={active ? "oklch(0.65 0.18 230)" : "currentColor"} opacity={active ? 1 : 0.5}/>
@@ -66,7 +65,7 @@ function NavIconUsers({ active }) {
   );
 }
 
-function NavIconExperiments({ active }) {
+function NavIconExperiments({ active }: NavIconProps) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
       <path d="M9 2v6M9 8l-4.5 7a1 1 0 0 0 .9 1.5h7.2a1 1 0 0 0 .9-1.5L9 8z"
@@ -80,20 +79,27 @@ function NavIconExperiments({ active }) {
 
 // ── Nav items by role ─────────────────────────────────────────────────────────
 const NAV_ITEMS = [
-  { id: "dashboard",      label: "Дашборд",        icon: NavIconDashboard,    perm: "dashboard" },
-  { id: "campaigns",      label: "Кампании",        icon: NavIconCampaigns,    perm: "campaigns_view" },
-  { id: "analytics",      label: "Аналитика",       icon: NavIconAnalytics,    perm: "analytics" },
-  { id: "experiments",    label: "Эксперименты",    icon: NavIconExperiments,  perm: "analytics" },
-  { id: "explanations",   label: "ML-объяснения",   icon: NavIconExplanations, perm: "analytics" },
+  { id: "dashboard",      label: "Дашборд",        icon: NavIconDashboard,    perms: ["dashboard"] },
+  { id: "campaigns",      label: "Кампании",        icon: NavIconCampaigns,    perms: ["campaigns_view"] },
+  { id: "analytics",      label: "Аналитика",       icon: NavIconAnalytics,    perms: ["analytics"] },
+  { id: "experiments",    label: "Эксперименты",    icon: NavIconExperiments,  perms: ["analytics"] },
+  { id: "explanations",   label: "ML-объяснения",   icon: NavIconExplanations, perms: ["analytics"] },
   // Чтение лимитов — право analytics (этап B), страница — для управляющих (users).
-  { id: "ml_limits",      label: "ML-лимиты",       icon: NavIconMlLimits,     perm: ["users", "analytics"] },
-  { id: "users",          label: "Пользователи",    icon: NavIconUsers,        perm: "users" },
+  { id: "ml_limits",      label: "ML-лимиты",       icon: NavIconMlLimits,     perms: ["users", "analytics"] },
+  { id: "users",          label: "Пользователи",    icon: NavIconUsers,        perms: ["users"] },
 ];
 
 // ── Sidebar ───────────────────────────────────────────────────────────────────
-export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }) {
-  const perms = PERMISSIONS[currentUser.role];
-  const activeCampaignsCount = (campaigns || []).filter((c: any) => c.status === "active").length;
+interface SidebarProps {
+  currentPage: string;
+  onNavigate: (page: string) => void;
+  currentUser: CurrentUser;
+  campaigns: UiCampaign[];
+}
+
+export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }: SidebarProps) {
+  const { perms } = currentUser;
+  const activeCampaignsCount = campaigns.filter(c => c.status === "active").length;
 
   return (
     <aside style={{
@@ -127,7 +133,7 @@ export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }) {
       {/* Nav */}
       <nav style={{ flex: 1, padding: "12px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
         {NAV_ITEMS.map(item => {
-          if (![].concat(item.perm).every(p => perms[p])) return null;
+          if (!item.perms.every(p => perms[p])) return null;
           const active = currentPage === item.id;
           const Icon = item.icon;
           return (
@@ -142,8 +148,8 @@ export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }) {
               transition: "all 0.15s",
               width: "100%",
             }}
-            onMouseEnter={e => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = "rgba(255,255,255,0.06)"; }}
-            onMouseLeave={e => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = "transparent"; }}
+            onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.06)"; }}
+            onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
             >
               <Icon active={active} />
               <span>{item.label}</span>
@@ -183,7 +189,21 @@ export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }) {
 }
 
 // ── TopBar ─────────────────────────────────────────────────────────────────────
-export function TopBar({ title, subtitle, action, currentUser, onUserSwitch, onLogout }) {
+interface TopBarProps {
+  title: string;
+  subtitle: string;
+  action: ReactNode;
+}
+
+interface UserMenuProps {
+  currentUser: CurrentUser;
+  /** Демо: смена роли из меню. */
+  onUserSwitch: (user: UserRecord) => void;
+  /** Live: выход; null — демо-режим. */
+  onLogout: (() => void) | null;
+}
+
+export function TopBar({ title, subtitle, action, currentUser, onUserSwitch, onLogout }: TopBarProps & UserMenuProps) {
   const [showMenu, setShowMenu] = useState(false);
   return (
     <header style={{
@@ -279,7 +299,8 @@ export function TopBar({ title, subtitle, action, currentUser, onUserSwitch, onL
 }
 
 // ── Main Layout Shell ─────────────────────────────────────────────────────────
-export function AppShell({ children, currentPage, onNavigate, topBarProps, currentUser, onUserSwitch, onLogout, campaigns }) {
+export function AppShell({ children, currentPage, onNavigate, topBarProps, currentUser, onUserSwitch, onLogout, campaigns }:
+  { children: ReactNode; topBarProps: TopBarProps } & SidebarProps & UserMenuProps) {
   return (
     <div style={{ display: "flex", height: "100vh", fontFamily: "'Inter', sans-serif", background: "#f1f5f9" }}>
       <Sidebar currentPage={currentPage} onNavigate={onNavigate} currentUser={currentUser} campaigns={campaigns} />

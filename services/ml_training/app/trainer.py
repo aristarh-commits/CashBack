@@ -3,6 +3,7 @@
 Cross-validated LightGBM ranker training with MLflow tracking and
 SHAP-based feature attribution.
 """
+
 from __future__ import annotations
 
 import json
@@ -86,16 +87,15 @@ class LGBMTrainer:
         y: pd.Series,
         params: dict[str, Any],
     ) -> list[float]:
-        skf = StratifiedKFold(
-            n_splits=self.CV_FOLDS, shuffle=True, random_state=42
-        )
+        skf = StratifiedKFold(n_splits=self.CV_FOLDS, shuffle=True, random_state=42)
         aucs: list[float] = []
         for fold, (tr_idx, va_idx) in enumerate(skf.split(X, y), start=1):
             X_tr, X_va = X.iloc[tr_idx], X.iloc[va_idx]
             y_tr, y_va = y.iloc[tr_idx], y.iloc[va_idx]
             model = LGBMClassifier(**params)
             model.fit(
-                X_tr, y_tr,
+                X_tr,
+                y_tr,
                 eval_set=[(X_va, y_va)],
                 eval_metric="auc",
                 callbacks=[lgb.early_stopping(self.EARLY_STOPPING_ROUNDS, verbose=False)],
@@ -108,7 +108,9 @@ class LGBMTrainer:
 
     # ------------------------------------------------------------------
     def _shap_top_features(
-        self, model: LGBMClassifier, X: pd.DataFrame,
+        self,
+        model: LGBMClassifier,
+        X: pd.DataFrame,
     ) -> dict[str, float]:
         sample_n = min(self.SHAP_SAMPLE_SIZE, len(X))
         sample = X.sample(sample_n, random_state=0)

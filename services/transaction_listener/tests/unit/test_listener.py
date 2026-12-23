@@ -4,6 +4,7 @@ A fake consumer with real seek/position semantics stands in for Kafka: what
 it re-delivers after a seek is exactly what aiokafka would. The live
 counterpart is tests/integration/test_listener_kafka.py.
 """
+
 from __future__ import annotations
 
 import json
@@ -55,10 +56,17 @@ class Msg:
 
 
 def event(**over: Any) -> dict:
-    evt = {"transaction_id": f"tx-{uuid.uuid4().hex[:8]}", "user_id": USER,
-           "mcc_code": "5411", "amount": "1500.00", "currency": "RUB",
-           "transaction_date": "2026-10-17T15:00:00+03:00", "channel": "POS",
-           "merchant_id": None, "metadata": None}
+    evt = {
+        "transaction_id": f"tx-{uuid.uuid4().hex[:8]}",
+        "user_id": USER,
+        "mcc_code": "5411",
+        "amount": "1500.00",
+        "currency": "RUB",
+        "transaction_date": "2026-10-17T15:00:00+03:00",
+        "channel": "POS",
+        "merchant_id": None,
+        "metadata": None,
+    }
     evt.update(over)
     return evt
 
@@ -67,7 +75,7 @@ def msg(partition: int, offset: int, value: Any = None, **kw: Any) -> Msg:
     if value is None:
         value = event()
     if isinstance(value, dict):
-        value = json.dumps(value).encode()   # FakeDeserializer: JSON stands for Avro
+        value = json.dumps(value).encode()  # FakeDeserializer: JSON stands for Avro
     return Msg(partition, offset, value, **kw)
 
 
@@ -132,10 +140,20 @@ class FakeConsumer:
 
 class FakeRedis:
     def __init__(self, offers: Optional[dict[str, Any]] = None) -> None:
-        self.offers = offers if offers is not None else {
-            f"accepted_offers:{USER}:5411": json.dumps(
-                {"campaign_id": CAMPAIGN, "recommendation_id": REC,
-                 "accepted_at": "2026-10-17T11:00:00+00:00", "activation_id": "a"})}
+        self.offers = (
+            offers
+            if offers is not None
+            else {
+                f"accepted_offers:{USER}:5411": json.dumps(
+                    {
+                        "campaign_id": CAMPAIGN,
+                        "recommendation_id": REC,
+                        "accepted_at": "2026-10-17T11:00:00+00:00",
+                        "activation_id": "a",
+                    }
+                )
+            }
+        )
         self.error: Optional[Exception] = None
 
     async def get(self, key: str) -> Any:
@@ -146,7 +164,7 @@ class FakeRedis:
 
 @dataclass
 class FakeEngine:
-    outcomes: list[Any] = field(default_factory=list)   # exceptions or results
+    outcomes: list[Any] = field(default_factory=list)  # exceptions or results
     calls: list[dict] = field(default_factory=list)
 
     async def accrue(self, **kwargs: Any) -> AccrualResult:
@@ -171,23 +189,30 @@ class FakeProducer:
     async def stop(self) -> None:
         self.stopped = True
 
-    async def send_and_wait(self, topic: str, value: Any = None, key: Any = None,
-                            headers: Any = None) -> None:
+    async def send_and_wait(
+        self, topic: str, value: Any = None, key: Any = None, headers: Any = None
+    ) -> None:
         if self.fail is not None:
             raise self.fail
-        self.sent.append({"topic": topic, "value": value, "key": key,
-                          "headers": dict(headers)})
+        self.sent.append({"topic": topic, "value": value, "key": key, "headers": dict(headers)})
 
 
 def settings(**over: Any) -> Settings:
-    return Settings(transactions_topic=TOPIC, retry_backoff_initial_s=1.0,
-                    retry_backoff_max_s=30.0, **over)
+    return Settings(
+        transactions_topic=TOPIC, retry_backoff_initial_s=1.0, retry_backoff_max_s=30.0, **over
+    )
 
 
-def make(records: list[Msg], *, engine: Optional[FakeEngine] = None,
-         redis: Optional[FakeRedis] = None, dlq: Optional[FakeProducer] = None):
-    lst = TransactionListener(settings(), engine or FakeEngine(), redis or FakeRedis(),
-                              dlq_producer=dlq or FakeProducer())
+def make(
+    records: list[Msg],
+    *,
+    engine: Optional[FakeEngine] = None,
+    redis: Optional[FakeRedis] = None,
+    dlq: Optional[FakeProducer] = None,
+):
+    lst = TransactionListener(
+        settings(), engine or FakeEngine(), redis or FakeRedis(), dlq_producer=dlq or FakeProducer()
+    )
     consumer = FakeConsumer(records, on_drained=lst._stop.set)
     lst._consumer = consumer
     lst._deserializer = FakeDeserializer()
@@ -247,24 +272,43 @@ async def test_purchase_with_an_accepted_offer_is_accrued_at_the_transaction_tim
 
     [call] = engine.calls
     assert call == {
-        "user_id": USER, "campaign_id": CAMPAIGN, "recommendation_id": REC,
-        "transaction_id": "tx-a", "mcc": "5411", "amount": Decimal("1500.00"),
+        "user_id": USER,
+        "campaign_id": CAMPAIGN,
+        "recommendation_id": REC,
+        "transaction_id": "tx-a",
+        "mcc": "5411",
+        "amount": Decimal("1500.00"),
         "transaction_at": datetime(2026, 10, 17, 12, 0, tzinfo=UTC),
     }
     assert consumer.commits == [{TP0: 8}]
 
 
-@pytest.mark.parametrize("offers,outcome", [
-    ({}, "no_offer"),
-    ({f"accepted_offers:{USER}:5411": json.dumps({"campaign_id": CAMPAIGN})},
-     "legacy_offer"),
-    ({f"accepted_offers:{USER}:5411": "{not json"}, "bad_offer"),
-    ({f"accepted_offers:{USER}:5411": "[1, 2]"}, "bad_offer"),
-    ({f"accepted_offers:{USER}:5411": json.dumps(
-        {"campaign_id": CAMPAIGN, "recommendation_id": "nope"})}, "bad_offer"),
-    ({f"accepted_offers:{USER}:5411": json.dumps(
-        {"campaign_id": "nope", "recommendation_id": REC})}, "bad_offer"),
-], ids=["no-key", "legacy", "not-json", "not-object", "bad-rid", "bad-campaign"])
+@pytest.mark.parametrize(
+    "offers,outcome",
+    [
+        ({}, "no_offer"),
+        ({f"accepted_offers:{USER}:5411": json.dumps({"campaign_id": CAMPAIGN})}, "legacy_offer"),
+        ({f"accepted_offers:{USER}:5411": "{not json"}, "bad_offer"),
+        ({f"accepted_offers:{USER}:5411": "[1, 2]"}, "bad_offer"),
+        (
+            {
+                f"accepted_offers:{USER}:5411": json.dumps(
+                    {"campaign_id": CAMPAIGN, "recommendation_id": "nope"}
+                )
+            },
+            "bad_offer",
+        ),
+        (
+            {
+                f"accepted_offers:{USER}:5411": json.dumps(
+                    {"campaign_id": "nope", "recommendation_id": REC}
+                )
+            },
+            "bad_offer",
+        ),
+    ],
+    ids=["no-key", "legacy", "not-json", "not-object", "bad-rid", "bad-campaign"],
+)
 async def test_purchase_without_a_usable_offer_is_not_accrued(offers, outcome):
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0)], engine=engine, redis=FakeRedis(offers))
@@ -291,19 +335,22 @@ async def test_retryable_failure_commits_the_prefix_and_seeks_back():
 
     assert await one_batch(lst, consumer) is False
 
-    assert consumer.commits == [{TP0: 11}]                # offset 10 done, 11 failed
-    assert consumer.seeks == [(TP0, 11), (TP1, 5)]        # nothing skipped
-    assert len(engine.calls) == 2                         # 12, 5, 6 not touched
+    assert consumer.commits == [{TP0: 11}]  # offset 10 done, 11 failed
+    assert consumer.seeks == [(TP0, 11), (TP1, 5)]  # nothing skipped
+    assert len(engine.calls) == 2  # 12, 5, 6 not touched
     # the next poll re-delivers exactly the unprocessed records
     again = await consumer.getmany()
-    assert {tp: [m.offset for m in ms] for tp, ms in again.items()} == {
-        TP0: [11, 12], TP1: [5, 6]}
+    assert {tp: [m.offset for m in ms] for tp, ms in again.items()} == {TP0: [11, 12], TP1: [5, 6]}
 
 
 async def test_failure_in_a_later_partition_keeps_the_earlier_ones_committed():
-    engine = FakeEngine([AccrualResult(accrual_id=uuid.uuid4()),
-                         AccrualResult(accrual_id=uuid.uuid4()),
-                         ConnectionRefusedError("pg down")])
+    engine = FakeEngine(
+        [
+            AccrualResult(accrual_id=uuid.uuid4()),
+            AccrualResult(accrual_id=uuid.uuid4()),
+            ConnectionRefusedError("pg down"),
+        ]
+    )
     lst, consumer = make([msg(0, 3), msg(0, 4), msg(1, 9)], engine=engine)
 
     assert await one_batch(lst, consumer) is False
@@ -341,16 +388,17 @@ async def test_run_backs_off_exponentially_and_recovers_without_losing_a_message
         pauses.append(seconds)
 
     lst._pause = pause
-    lst.start = _noop                                      # consumer injected
+    lst.start = _noop  # consumer injected
 
     await lst.run()
 
     assert pauses == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]
     assert [c["transaction_id"] for c in engine.calls[-2:]] == [
         json.loads(consumer.records[TP0][0].value)["transaction_id"],
-        json.loads(consumer.records[TP0][1].value)["transaction_id"]]
+        json.loads(consumer.records[TP0][1].value)["transaction_id"],
+    ]
     assert consumer.commits[-1] == {TP0: 2}
-    assert lst._retry_delay == 1.0                         # reset after success
+    assert lst._retry_delay == 1.0  # reset after success
     assert consumer.stopped
 
 
@@ -361,23 +409,41 @@ async def _noop() -> None:
 # ---------------------------------------------------------------------------
 # permanent failures — DLQ, then committed
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("value,error", [
-    (b"garbage", "wire format"),
-    (event(transaction_date="yesterday"), "transaction_date"),
-    (event(transaction_date=""), "transaction_date"),
-    ({k: v for k, v in event().items() if k != "transaction_date"}, "transaction_date"),
-    (event(user_id=""), "user_id"),
-    (event(amount="12,50"), "amount"),
-    (event(amount="NaN"), "amount"),
-    (event(user_id="not-a-uuid"), "user_id"),
-    ([1, 2, 3], "TransactionEvent record"),
-], ids=["undecodable", "bad-date", "empty-date", "no-date", "no-user", "bad-amount",
-        "nan-amount", "user-not-uuid", "not-a-record"])
+@pytest.mark.parametrize(
+    "value,error",
+    [
+        (b"garbage", "wire format"),
+        (event(transaction_date="yesterday"), "transaction_date"),
+        (event(transaction_date=""), "transaction_date"),
+        ({k: v for k, v in event().items() if k != "transaction_date"}, "transaction_date"),
+        (event(user_id=""), "user_id"),
+        (event(amount="12,50"), "amount"),
+        (event(amount="NaN"), "amount"),
+        (event(user_id="not-a-uuid"), "user_id"),
+        ([1, 2, 3], "TransactionEvent record"),
+    ],
+    ids=[
+        "undecodable",
+        "bad-date",
+        "empty-date",
+        "no-date",
+        "no-user",
+        "bad-amount",
+        "nan-amount",
+        "user-not-uuid",
+        "not-a-record",
+    ],
+)
 async def test_permanent_failure_goes_to_the_dlq_and_is_committed(value, error):
     dlq = FakeProducer()
     if isinstance(value, dict) and value.get("user_id") == "not-a-uuid":
-        redis = FakeRedis({"accepted_offers:not-a-uuid:5411": json.dumps(
-            {"campaign_id": CAMPAIGN, "recommendation_id": REC})})
+        redis = FakeRedis(
+            {
+                "accepted_offers:not-a-uuid:5411": json.dumps(
+                    {"campaign_id": CAMPAIGN, "recommendation_id": REC}
+                )
+            }
+        )
     else:
         redis = FakeRedis()
     raw = value if isinstance(value, bytes) else json.dumps(value).encode()
@@ -409,8 +475,9 @@ async def test_data_error_from_postgres_is_dead_lettered():
 
 
 async def test_failed_dlq_publish_is_retried_not_committed():
-    lst, consumer = make([msg(0, 0, b"junk"), msg(0, 1)],
-                         dlq=FakeProducer(fail=KafkaConnectionError()))
+    lst, consumer = make(
+        [msg(0, 0, b"junk"), msg(0, 1)], dlq=FakeProducer(fail=KafkaConnectionError())
+    )
 
     assert await one_batch(lst, consumer) is False
     assert consumer.commits == []
@@ -429,8 +496,8 @@ async def test_commit_failure_is_logged_and_the_loop_goes_on():
     assert mod.COMMIT_FAILURES._value.get() == before + 1
 
     lst.start = _noop
-    consumer.position[TP0] = 0                              # more to read
-    await lst.run()                                         # does not raise
+    consumer.position[TP0] = 0  # more to read
+    await lst.run()  # does not raise
     assert consumer.stopped
 
 
@@ -471,7 +538,7 @@ async def test_crashed_run_closes_the_consumer_but_can_be_restarted(monkeypatch)
     with pytest.raises(KafkaConnectionError):
         await lst.run()
     assert consumer.stopped
-    assert not lst._stop.is_set()          # the supervisor may run it again
+    assert not lst._stop.is_set()  # the supervisor may run it again
 
 
 async def test_injected_dlq_producer_is_not_closed_by_the_listener():
@@ -485,8 +552,7 @@ async def test_injected_dlq_producer_is_not_closed_by_the_listener():
 # DLQ topic on demand
 # ---------------------------------------------------------------------------
 class FakeAdmin:
-    def __init__(self, errors: list[tuple] | None = None,
-                 fail: Optional[Exception] = None) -> None:
+    def __init__(self, errors: list[tuple] | None = None, fail: Optional[Exception] = None) -> None:
         self.errors = errors or []
         self.fail = fail
         self.created: list[Any] = []
@@ -508,20 +574,25 @@ class FakeAdmin:
 async def test_dlq_topic_is_created_on_demand(monkeypatch, code, ready):
     admin = FakeAdmin([("transactions.accrual.dlq", code, None)])
     monkeypatch.setattr(mod, "AIOKafkaAdminClient", lambda **kw: admin)
-    lst = TransactionListener(settings(dlq_replication_factor=3), FakeEngine(),
-                              FakeRedis(), dlq_producer=FakeProducer())
+    lst = TransactionListener(
+        settings(dlq_replication_factor=3), FakeEngine(), FakeRedis(), dlq_producer=FakeProducer()
+    )
 
     await lst._dlq()
 
     [topic] = admin.created
     assert (topic.name, topic.num_partitions, topic.replication_factor) == (
-        "transactions.accrual.dlq", 1, 3)
+        "transactions.accrual.dlq",
+        1,
+        3,
+    )
     assert lst._dlq_topic_ready is ready and admin.closed
 
 
 async def test_dlq_publish_is_attempted_when_the_topic_cannot_be_created(monkeypatch):
-    monkeypatch.setattr(mod, "AIOKafkaAdminClient",
-                        lambda **kw: FakeAdmin(fail=KafkaConnectionError()))
+    monkeypatch.setattr(
+        mod, "AIOKafkaAdminClient", lambda **kw: FakeAdmin(fail=KafkaConnectionError())
+    )
     dlq = FakeProducer()
     lst, consumer = make([msg(0, 0, b"junk")], dlq=dlq)
     lst._dlq_topic_ready = False
@@ -533,25 +604,29 @@ async def test_dlq_publish_is_attempted_when_the_topic_cannot_be_created(monkeyp
 # ---------------------------------------------------------------------------
 # error classification
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("exc,retry", [
-    (PermanentMessageError("bad"), False),
-    (OperationalError("q", {}, _PgError("40P01")), True),     # deadlock
-    (OperationalError("q", {}, _PgError("40001")), True),     # serialization failure
-    (OperationalError("q", {}, _PgError("08006")), True),     # connection failure
-    (DBAPIError("q", {}, _PgError("55000")), True),           # db not accepting conns
-    (DBAPIError("q", {}, _PgError("57P01")), True),           # admin shutdown
-    (DBAPIError("q", {}, _PgError("42883")), True),           # function missing: deploy
-    (DBAPIError("q", {}, _PgError("22P02")), False),          # invalid text
-    (DBAPIError("q", {}, _PgError("23503")), False),          # FK violation
-    (ConnectionRefusedError(), True),
-    (TimeoutError(), True),
-    (redis_exc.ConnectionError(), True),
-    (redis_exc.TimeoutError(), True),
-    (redis_exc.ReadOnlyError("READONLY replica"), True),
-    (redis_exc.ResponseError("WRONGTYPE Operation against a key"), False),
-    (KafkaConnectionError(), True),
-    (RuntimeError("unexpected"), True),
-], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else str(v))
+@pytest.mark.parametrize(
+    "exc,retry",
+    [
+        (PermanentMessageError("bad"), False),
+        (OperationalError("q", {}, _PgError("40P01")), True),  # deadlock
+        (OperationalError("q", {}, _PgError("40001")), True),  # serialization failure
+        (OperationalError("q", {}, _PgError("08006")), True),  # connection failure
+        (DBAPIError("q", {}, _PgError("55000")), True),  # db not accepting conns
+        (DBAPIError("q", {}, _PgError("57P01")), True),  # admin shutdown
+        (DBAPIError("q", {}, _PgError("42883")), True),  # function missing: deploy
+        (DBAPIError("q", {}, _PgError("22P02")), False),  # invalid text
+        (DBAPIError("q", {}, _PgError("23503")), False),  # FK violation
+        (ConnectionRefusedError(), True),
+        (TimeoutError(), True),
+        (redis_exc.ConnectionError(), True),
+        (redis_exc.TimeoutError(), True),
+        (redis_exc.ReadOnlyError("READONLY replica"), True),
+        (redis_exc.ResponseError("WRONGTYPE Operation against a key"), False),
+        (KafkaConnectionError(), True),
+        (RuntimeError("unexpected"), True),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else str(v),
+)
 def test_only_failures_about_the_message_itself_are_permanent(exc, retry):
     assert is_retryable(exc) is retry
 
@@ -578,6 +653,7 @@ def _wire(schema_id: int, body: bytes) -> bytes:
 
 def _avro(record: dict) -> bytes:
     import io
+
     buf = io.BytesIO()
     fastavro.schemaless_writer(buf, fastavro.parse_schema(_SCHEMA), record)
     return buf.getvalue()
@@ -591,8 +667,7 @@ class FakeRegistry:
     def get_schema(self, schema_id: int):
         if self.error is not None:
             raise self.error
-        return type("S", (), {"schema_str": json.dumps(_SCHEMA),
-                              "references": self.references})()
+        return type("S", (), {"schema_str": json.dumps(_SCHEMA), "references": self.references})()
 
 
 def _decoder(error: Exception, registry: Optional[FakeRegistry] = None):
@@ -613,22 +688,45 @@ class HttpxLikeError(Exception):
 HttpxLikeError.__module__ = "httpx._exceptions"
 
 
-@pytest.mark.parametrize("value,error,registry,permanent", [
-    (b"{json}", SerializationError("bad magic"), None, "wire format"),
-    (b"\x00\x00", SerializationError("short"), None, "wire format"),
-    ("text", SerializationError("not bytes"), None, "not bytes"),
-    (_wire(7, b"\xff\xff\xff"), SerializationError("eof"), None, "does not decode"),
-    (_wire(7, _avro({"a": "x"})), SerializationError("??"), None, None),
-    (_wire(7, b""), SchemaRegistryError(404, 40403, "Schema not found"), None,
-     "unknown schema id"),
-    (_wire(7, b""), SchemaRegistryError(500, 50001, "boom"), None, None),
-    (_wire(7, b""), ConnectionError("down"), None, None),
-    (_wire(7, b""), HttpxLikeError("connect timeout"), None, None),
-    (_wire(7, b"\xff"), SerializationError("x"),
-     FakeRegistry(SchemaRegistryError(404, 40403, "nf")), "unknown schema id"),
-    (_wire(7, b"\xff"), SerializationError("x"), FakeRegistry(references=["r"]), None),
-], ids=["json", "short", "not-bytes", "garbage-body", "decodable", "sr-404",
-        "sr-500", "network", "httpx", "lookup-404", "references"])
+@pytest.mark.parametrize(
+    "value,error,registry,permanent",
+    [
+        (b"{json}", SerializationError("bad magic"), None, "wire format"),
+        (b"\x00\x00", SerializationError("short"), None, "wire format"),
+        ("text", SerializationError("not bytes"), None, "not bytes"),
+        (_wire(7, b"\xff\xff\xff"), SerializationError("eof"), None, "does not decode"),
+        (_wire(7, _avro({"a": "x"})), SerializationError("??"), None, None),
+        (
+            _wire(7, b""),
+            SchemaRegistryError(404, 40403, "Schema not found"),
+            None,
+            "unknown schema id",
+        ),
+        (_wire(7, b""), SchemaRegistryError(500, 50001, "boom"), None, None),
+        (_wire(7, b""), ConnectionError("down"), None, None),
+        (_wire(7, b""), HttpxLikeError("connect timeout"), None, None),
+        (
+            _wire(7, b"\xff"),
+            SerializationError("x"),
+            FakeRegistry(SchemaRegistryError(404, 40403, "nf")),
+            "unknown schema id",
+        ),
+        (_wire(7, b"\xff"), SerializationError("x"), FakeRegistry(references=["r"]), None),
+    ],
+    ids=[
+        "json",
+        "short",
+        "not-bytes",
+        "garbage-body",
+        "decodable",
+        "sr-404",
+        "sr-500",
+        "network",
+        "httpx",
+        "lookup-404",
+        "references",
+    ],
+)
 def test_decode_failure_classification(value, error, registry, permanent):
     lst = _decoder(error, registry)
     if permanent is None:
@@ -640,8 +738,9 @@ def test_decode_failure_classification(value, error, registry, permanent):
 
 
 def test_registry_outage_during_the_check_is_transient():
-    lst = _decoder(SerializationError("x"),
-                   FakeRegistry(SchemaRegistryError(503, 50003, "unavailable")))
+    lst = _decoder(
+        SerializationError("x"), FakeRegistry(SchemaRegistryError(503, 50003, "unavailable"))
+    )
     with pytest.raises(SchemaRegistryError):
         lst._decode(_wire(7, b"\xff"))
 
@@ -656,16 +755,19 @@ def test_decoded_value_must_be_a_record():
 # ---------------------------------------------------------------------------
 # parsing
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("raw,expected", [
-    ("2026-10-17T12:00:00Z", datetime(2026, 10, 17, 12, tzinfo=UTC)),
-    ("2026-10-17T15:00:00+03:00", datetime(2026, 10, 17, 12, tzinfo=UTC)),
-    ("2026-10-17T12:00:00", datetime(2026, 10, 17, 12, tzinfo=UTC)),   # naive = UTC
-    (" 2026-10-17 12:00:00+00:00 ", datetime(2026, 10, 17, 12, tzinfo=UTC)),
-    ("yesterday", None),
-    ("0001-01-01T00:00:00+01:00", None),                              # overflow
-    (1760702400, None),
-    (None, None),
-])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("2026-10-17T12:00:00Z", datetime(2026, 10, 17, 12, tzinfo=UTC)),
+        ("2026-10-17T15:00:00+03:00", datetime(2026, 10, 17, 12, tzinfo=UTC)),
+        ("2026-10-17T12:00:00", datetime(2026, 10, 17, 12, tzinfo=UTC)),  # naive = UTC
+        (" 2026-10-17 12:00:00+00:00 ", datetime(2026, 10, 17, 12, tzinfo=UTC)),
+        ("yesterday", None),
+        ("0001-01-01T00:00:00+01:00", None),  # overflow
+        (1760702400, None),
+        (None, None),
+    ],
+)
 def test_transaction_date_parsing(raw, expected):
     parsed = parse_transaction_date(raw)
     assert parsed == expected
@@ -674,10 +776,15 @@ def test_transaction_date_parsing(raw, expected):
 
 
 def test_parse_transaction_strips_and_converts():
-    tx = parse_transaction(event(transaction_id=" tx-1 ", user_id=f" {USER} ",
-                                 mcc_code="5411 ", amount="99.90"))
+    tx = parse_transaction(
+        event(transaction_id=" tx-1 ", user_id=f" {USER} ", mcc_code="5411 ", amount="99.90")
+    )
     assert (tx.transaction_id, tx.user_id, tx.mcc, tx.amount) == (
-        "tx-1", USER, "5411", Decimal("99.90"))
+        "tx-1",
+        USER,
+        "5411",
+        Decimal("99.90"),
+    )
 
 
 @pytest.mark.parametrize("field_name", mod.REQUIRED_FIELDS)

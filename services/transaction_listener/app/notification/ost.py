@@ -11,12 +11,14 @@ There are two collaborators here:
     * :class:`DeliveryScheduler` — used by the live notification
       consumer to decide whether to deliver *now* or defer.
 """
+
 from __future__ import annotations
 
 import json
 import logging
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
+from zoneinfo import ZoneInfo
 
 import structlog
 
@@ -41,8 +43,7 @@ class OSTUpdater:
         hours = list(hourly_counts)
         if len(hours) != 24:
             raise ValueError("hourly_counts must have exactly 24 entries")
-        payload = json.dumps({"hours": hours,
-                              "updated_at": datetime.now(UTC).isoformat()})
+        payload = json.dumps({"hours": hours, "updated_at": datetime.now(UTC).isoformat()})
         await self._redis.set(
             self._key_fmt.format(user_id=user_id),
             payload,
@@ -52,7 +53,11 @@ class OSTUpdater:
 
 
 class DeliveryScheduler:
-    """Decides when to deliver a notification given the user's OST."""
+    """Decides when to deliver a notification given the user's OST.
+
+    Hours — of the histogram and the default window — are local to ``tz``;
+    a UTC hour would shift the 8–22 window to 11–01 for Moscow.
+    """
 
     def __init__(
         self,
@@ -61,11 +66,16 @@ class DeliveryScheduler:
         key_fmt: str = "ost:{user_id}",
         default_active_hours: Iterable[int] = tuple(range(8, 22)),
         max_defer_hours: int = 18,
+        tz: str = "UTC",
     ) -> None:
         self._redis = redis_client
         self._key_fmt = key_fmt
         self._default_hours = set(int(h) for h in default_active_hours)
         self._max_defer = max(1, int(max_defer_hours))
+        self._tz = ZoneInfo(tz)
+
+    def _local(self, now: Optional[datetime]) -> datetime:
+        return (now or datetime.now(UTC)).astimezone(self._tz)
 
     async def _load_active_hours(self, user_id: str) -> set[int]:
         try:
@@ -94,15 +104,13 @@ class DeliveryScheduler:
         *,
         now: Optional[datetime] = None,
     ) -> datetime:
-        now = now or datetime.now(UTC)
+        now = self._local(now)
         active = await self._load_active_hours(user_id)
         if not active or now.hour in active:
             return now
 
         for offset in range(1, self._max_defer + 1):
-            candidate = (now + timedelta(hours=offset)).replace(
-                minute=0, second=0, microsecond=0
-            )
+            candidate = (now + timedelta(hours=offset)).replace(minute=0, second=0, microsecond=0)
             if candidate.hour in active:
                 return candidate
         # Failed to find a window within the defer budget — send now.
@@ -114,6 +122,6 @@ class DeliveryScheduler:
         *,
         now: Optional[datetime] = None,
     ) -> bool:
-        now = now or datetime.now(UTC)
+        now = self._local(now)
         active = await self._load_active_hours(user_id)
         return not active or now.hour in active

@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# =====================================================================
+# scripts/k8s-smoke.sh — чарт helm/cashback на настоящем Kubernetes (kind).
+#
+#   scripts/k8s-smoke.sh            # up, затем test; кластер остаётся
+#   scripts/k8s-smoke.sh up         # кластер, образы, ingress-nginx, релиз
+#   scripts/k8s-smoke.sh test       # данные, модель, e2e, upgrade, ingress, ETL
+#   scripts/k8s-smoke.sh down       # удалить кластер и каталог с секретами
+#
+# Нужны docker, kind, kubectl, helm, python3; для test — ещё
+# `pip install -r tests/requirements-integration.txt`. Около 8 ГБ памяти.
+# ~/.kube/config не трогается: kubeconfig и случайные секреты прогона
+# лежат в $K8S_SMOKE_DIR (по умолчанию — во временном каталоге).
+#
+# Переменные окружения:
+#   K8S_SMOKE_DIR        каталог состояния
+#   K8S_SMOKE_CLUSTER    имя кластера kind          (cashback-smoke)
+#   K8S_SMOKE_IMAGE_TAG  готовый тег образов: сборка и загрузка пропускаются
+#   K8S_SMOKE_VALUES     ещё один values-файл для helm (например, зеркала)
+#   K8S_SMOKE_INGRESS    манифест ingress-nginx: URL или файл
+# =====================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+CLUSTER="${K8S_SMOKE_CLUSTER:-cashback-smoke}"
+STATE="${K8S_SMOKE_DIR:-${TMPDIR:-/tmp}/cashback-k8s-smoke}"
+INGRESS_MANIFEST="${K8S_SMOKE_INGRESS:-https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.1/deploy/static/provider/kind/deploy.yaml}"
+NS=cashback
+RELEASE=cashback
+FULL=cashback-cashback            # <release>-<chart>, как в _helpers.tpl
+HOST=cashback.localhost           # ingress.host из values-demo.yaml
+export KUBECONFIG="$STATE/kubeconfig"
+
+log() { printf '\033[1;36m>>\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; exit 1; }
+k() { kubectl -n "$NS" "$@"; }
+
+# --- образы -----------------------------------------------------------
+# <компонент> <контекст> [Dockerfile]
+IMAGES="recommendation-api services/recommendation_api
+campaign-manager services/campaign_manager
+mobile-api services/mobile_api
+transaction-listener services/transaction_listener
+ml-training services/ml_training
+etl services/etl
+frontend frontend
+db-migrations . db_migrations/Dockerfile"
+
+build_images() {
+    local tag="$1"
+    log "сборка образов :$tag"
+    # По две сборки сразу; лог каждой — в своём файле, при ошибке — в вывод.
+    echo "$IMAGES" | xargs -P 2 -L 1 bash -c '
+        state=$0 tag=$1 name=$2 context=$3 dockerfile=${4:-$3/Dockerfile}
+        if docker build -t "localhost/cashback/$name:$tag" -f "$dockerfile" "$context" \
+            >"$state/build-$name.log" 2>&1; then
+            echo "   $name"
+        else
+            tail -40 "$state/build-$name.log"; echo "!! сборка $name" >&2; exit 255
+        fi' "$STATE" "$tag"
+    log "загрузка образов в кластер"
+    while read -r name _; do
+        kind load docker-image --name "$CLUSTER" "localhost/cashback/$name:$tag" >/dev/null
+    done <<<"$IMAGES"
+}
+
+# --- секреты прогона --------------------------------------------------
+# Пароли — со знаками, которые ломают URL без кодирования.
+write_secrets() {
+    [ -f "$STATE/secrets.yaml" ] && return
+    local key
+    key() { openssl rand -hex 32; }
+    cat >"$STATE/secrets.yaml" <<YAML
+secrets:
+  postgresPassword: "pg @/%:#?+$(openssl rand -hex 8)"
+  redisPassword: "rd @/%:#?+$(openssl rand -hex 8)"
+  clickhousePassword: "ch @/%:#?+$(openssl rand -hex 8)"
+  airflowPostgresPassword: "af @/%:#?+$(openssl rand -hex 8)"
+  jwtSecret: $(key)
+  serviceJwtSecret: $(key)
+  mobileJwtSecret: $(key)
+  adminBootstrapPassword: Admin-$(openssl rand -hex 12)
+  airflowSecretKey: $(key)
+  airflowAdminPassword: Airflow-$(openssl rand -hex 12)
+YAML
+}
+
+# secret <суффикс Secret'а> <ключ> — значение, как его видят поды.
+secret() { k get secret "$FULL-$1" -o "jsonpath={.data.$2}" | base64 -d; }
+
+helm_release() {
+    local args=(-n "$NS" -f helm/cashback/values-demo.yaml -f "$STATE/secrets.yaml"
+        -f "$STATE/images.yaml")
+    [ -n "${K8S_SMOKE_VALUES:-}" ] && args+=(-f "$K8S_SMOKE_VALUES")
+    helm upgrade --install "$RELEASE" helm/cashback "${args[@]}" "$@" >/dev/null
+}
+
+# wait_job <имя> <секунды>: ждёт и успеха, и провала (kubectl wait — только одного).
+wait_job() {
+    local status
+    for ((i = 0; i < $2; i += 3)); do
+        status=$(k get job "$1" -o 'jsonpath={.status.conditions[?(@.status=="True")].type}')
+        case "$status" in
+            *Complete*) return 0 ;;
+            *Failed*) k logs "job/$1" --tail=60; die "Job $1 завершился ошибкой" ;;
+        esac
+        sleep 3
+    done
+    k logs "job/$1" --tail=60 || true
+    die "Job $1: не дождались за $2 с"
+}
+
+wait_migrations() {
+    local revision
+    revision=$(helm -n "$NS" history "$RELEASE" --max 1 -o json |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["revision"])')
+    wait_job "$FULL-migrate-$revision" 600
+    log "миграции ревизии $revision накатаны"
+}
+
+# --- up ---------------------------------------------------------------
+up() {
+    mkdir -p "$STATE" && chmod 700 "$STATE"
+    if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+        log "кластер kind $CLUSTER"
+        kind create cluster --name "$CLUSTER" --wait 120s
+    fi
+    kind export kubeconfig --name "$CLUSTER" 2>/dev/null
+    kubectl label node --all ingress-ready=true --overwrite >/dev/null
+
+    # Новый тег на каждый up: иначе поды остались бы на старом образе.
+    local tag="${K8S_SMOKE_IMAGE_TAG:-smoke-$(date +%s)}"
+    [ -n "${K8S_SMOKE_IMAGE_TAG:-}" ] || build_images "$tag"
+    echo "image: { registry: localhost, repository: cashback, tag: \"$tag\" }" >"$STATE/images.yaml"
+
+    log "ingress-nginx"
+    kubectl apply -f "$INGRESS_MANIFEST" >/dev/null
+    kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s
+
+    write_secrets
+    kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    log "helm upgrade --install $RELEASE"
+    # Первая установка — без --wait: recommendation-api не готов, пока в
+    # MLflow нет Production-модели (её обучает test).
+    helm_release
+    wait_migrations
+    local workload
+    for workload in $(k get statefulset,deployment -o name); do
+        [ "$workload" = "deployment.apps/$FULL-recommendation-api" ] && continue
+        k rollout status "$workload" --timeout=300s
+    done
+}
+
+# --- test -------------------------------------------------------------
+# forward <namespace> <service> <локальный порт>:<порт сервиса>
+forward() {
+    kubectl -n "$1" port-forward "svc/$2" "$3" >>"$STATE/port-forward.log" 2>&1 &
+    FORWARDS+=($!)
+    for _ in $(seq 1 30); do
+        (exec 3<>"/dev/tcp/127.0.0.1/${3%%:*}") 2>/dev/null && return
+        sleep 0.5
+    done
+    die "port-forward $2 $3 не открылся: $(tail -3 "$STATE/port-forward.log")"
+}
+stop_forwards() {
+    [ ${#FORWARDS[@]} -eq 0 ] || kill "${FORWARDS[@]}" 2>/dev/null || true
+    FORWARDS=()
+}
+FORWARDS=()
+
+seed_and_train() {
+    log "демо-данные"
+    python3 scripts/seed_demo_data.py --users 200 --tx-per-user 20
+    local job
+    job="train-$(date +%s)"
+    log "обучение модели (Job $job из CronJob)"
+    k create job --from="cronjob/$FULL-ml-training" "$job" >/dev/null
+    wait_job "$job" 900
+    # На повторном прогоне кандидат может и не обойти действующую модель.
+    k logs "job/$job" | grep -E '"promoted": (true|false)' || die "в логе $job нет вердикта промоушена"
+    k rollout status "deploy/$FULL-recommendation-api" --timeout=300s
+}
+
+BASE="http://$HOST:18080"
+web() { curl -sS -m 20 --resolve "$HOST:18080:127.0.0.1" "$@"; }
+expect() { # expect <код> <curl args…>; URL — последним
+    local code
+    code=$(web -o /dev/null -w '%{http_code}' "${@:2}")
+    [ "$code" = "$1" ] || die "ожидался HTTP $1, пришёл $code: ${*: -1}"
+    printf '   %s %s\n' "$code" "${*: -1}"
+}
+
+check_ingress() {
+    log "UI и API через ingress"
+    local index asset token stream leaked started
+    index=$(web "$BASE/")
+    grep -q '<div id="root">' <<<"$index" || die "/ — не index.html"
+    asset=$(grep -oE '/assets/[^"]+\.js' <<<"$index" | head -1)
+    # С rewrite на весь хост ассеты отдавались как index.html.
+    [[ $(web -o /dev/null -w '%{content_type}' "$BASE$asset") == *javascript* ]] ||
+        die "$asset — не JavaScript"
+    expect 200 "$BASE/campaigns/new"
+    # Снаружи этих путей нет.
+    for path in /api/campaigns/metrics /api/campaigns/docs /api/campaigns/openapi.json \
+        /api/mobile/metrics /api/recommendations/health/live; do
+        expect 404 "$BASE$path"
+    done
+    expect 200 "$BASE/api/campaigns/health/live"
+    expect 200 "$BASE/api/mobile/health/live"
+    expect 401 "$BASE/api/campaigns/campaigns"
+    expect 401 "$BASE/api/mobile/v1/mobile/recommendations/00000000-0000-4000-8000-000000000000"
+    token=$(printf '{"email":"admin@bank.ru","password":"%s"}' "$(secret auth ADMIN_BOOTSTRAP_PASSWORD)" |
+        web -H 'Content-Type: application/json' -d @- "$BASE/api/campaigns/auth/login" |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+    expect 200 -H "Authorization: Bearer $token" "$BASE/api/campaigns/campaigns"
+    expect 200 -H "Authorization: Bearer $token" "$BASE/api/campaigns/analytics/funnel?period=30"
+
+    # SSE: первый heartbeat — через 15 с; буферизация задержала бы поток.
+    expect 401 "$BASE/api/campaigns/events/stream"
+    token=$(web -X POST -H "Authorization: Bearer $token" "$BASE/api/campaigns/events/token" |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    stream=$(web -N -m 20 "$BASE/api/campaigns/events/stream?token=$token" 2>/dev/null || true)
+    [ -n "$stream" ] || die "SSE: за 20 с не пришло ни байта"
+    log "SSE: $(head -1 <<<"$stream")"
+    # Строка появляется в логе, когда поток закрыт.
+    sleep 3
+    leaked=$(kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since-time="$started" |
+        grep -c "events/stream?token=" || true)
+    [ "$leaked" = 0 ] || die "SSE-токен попал в access-лог ingress"
+}
+
+# Под из чужого namespace: до сервисов релиза напрямую не достаёт, а через
+# ingress campaign-manager видит его адрес, а не адрес контроллера (по нему
+# считается троттлинг логина).
+check_network() {
+    local ns=cashback-smoke-probe image server output client counted
+    log "NetworkPolicy и адрес клиента"
+    image=$(k get deploy "$FULL-mobile-api" -o 'jsonpath={.spec.template.spec.initContainers[0].image}')
+    kubectl delete namespace "$ns" --ignore-not-found >/dev/null
+    kubectl create namespace "$ns" >/dev/null
+    # Контроль: под за политикой «запретить всё». Открыт он — значит, CNI
+    # политики не применяет, и о политике релиза проверка ничего не скажет.
+    kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: deny-all }
+spec: { podSelector: { matchLabels: { app: control } }, policyTypes: [Ingress] }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: control, labels: { app: control } }
+spec:
+  containers:
+    - { name: http, image: "$image", command: [python, -m, http.server, "8000"] }
+YAML
+    kubectl -n "$ns" wait pod/control --for=condition=Ready --timeout=60s >/dev/null
+    server=$(kubectl -n "$ns" get pod control -o 'jsonpath={.status.podIP}')
+    kubectl -n "$ns" run client --image="$image" --restart=Never --command -- python -c '
+import socket, sys, urllib.error, urllib.request
+host, *targets = sys.argv[1:]
+for target in targets:
+    name, _, port = target.rpartition(":")
+    try:
+        socket.create_connection((name, int(port)), timeout=3).close()
+        print("open", target)
+    except OSError:
+        print("closed", target)
+request = urllib.request.Request(
+    "http://ingress-nginx-controller.ingress-nginx.svc/api/campaigns/auth/login",
+    data=b"""{"email": "probe@bank.ru", "password": "wrong-password"}""",
+    headers={"Host": host, "Content-Type": "application/json"},
+)
+try:
+    urllib.request.urlopen(request, timeout=10)
+except urllib.error.HTTPError as exc:
+    print("ingress", exc.code)
+' "$HOST" "$server:8000" "$FULL-postgres.$NS.svc:5432" "$FULL-redis.$NS.svc:6379" \
+        "$FULL-recommendation-api.$NS.svc:8001" "$FULL-campaign-manager.$NS.svc:8002" >/dev/null
+    kubectl -n "$ns" wait pod/client --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null
+    output=$(kubectl -n "$ns" logs client)
+    client=$(kubectl -n "$ns" get pod client -o 'jsonpath={.status.podIP}')
+    kubectl delete namespace "$ns" --wait=false >/dev/null
+    # shellcheck disable=SC2001
+    sed 's/^/   /' <<<"$output"
+
+    if grep -q "^open $server:8000" <<<"$output"; then
+        [ -z "${CI:-}" ] || die "CNI кластера не применяет NetworkPolicy"
+        log "CNI кластера не применяет NetworkPolicy — политика релиза не проверена"
+    elif grep -q '^open ' <<<"$output"; then
+        die "под из чужого namespace достаёт до сервисов релиза"
+    fi
+    grep -q '^ingress 401' <<<"$output" || die "ingress недоступен из кластера"
+    # Счётчик попыток входа с этого адреса (app/api/auth.py).
+    counted=$(k exec "$FULL-redis-0" -- sh -c \
+        "REDISCLI_AUTH=\"\$REDIS_PASSWORD\" redis-cli EXISTS auth:login_ip:$client")
+    [ "$counted" = 1 ] ||
+        die "campaign-manager не видит адрес клиента $client: проверьте forwardedAllowIps"
+}
+
+check_etl() {
+    local run state
+    run="smoke-$(date +%s)"
+    airflow() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- airflow "$@" 2>/dev/null; }
+    log "Airflow: cashback_daily_etl ($run)"
+    [ "$(airflow dags list-import-errors -o json | tail -1)" = "[]" ] || die "DAG'и не импортируются"
+    airflow dags trigger cashback_daily_etl -r "$run" >/dev/null
+    for _ in $(seq 1 60); do
+        state=$(airflow dags list-runs -d cashback_daily_etl -o json | tail -1 |
+            RUN="$run" python3 -c 'import json,os,sys
+print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.environ["RUN"]), "?"))')
+        case "$state" in
+            success) return 0 ;;
+            failed) die "запуск $run провалился" ;;
+        esac
+        sleep 5
+    done
+    die "запуск $run не закончился: $state"
+}
+
+run_tests() {
+    [ -f "$STATE/secrets.yaml" ] || die "сначала: $0 up"
+    trap stop_forwards EXIT
+    # Адреса — из Secret'а релиза: заодно проверяется кодирование паролей.
+    local pg redis
+    pg=$(secret secrets POSTGRES_DSN | sed -E 's#^postgresql\+asyncpg#postgresql#; s#@[^@/]+/#@127.0.0.1:15432/#')
+    redis=$(secret secrets REDIS_URL | sed -E 's#@[^@/]+/#@127.0.0.1:16379/#')
+    local ch_user ch_password
+    ch_user=$(secret secrets CLICKHOUSE_USER)
+    ch_password=$(secret secrets CLICKHOUSE_PASSWORD)
+    export DEMO_PG_DSN="$pg" DEMO_REDIS_URL="$redis" DEMO_CH_URL=http://127.0.0.1:18123 \
+        DEMO_CH_USER="$ch_user" DEMO_CH_PASS="$ch_password" \
+        E2E_POSTGRES_DSN="$pg" E2E_REDIS_URL="$redis" E2E_CLICKHOUSE_URL=http://127.0.0.1:18123 \
+        E2E_CLICKHOUSE_USER="$ch_user" E2E_CLICKHOUSE_PASSWORD="$ch_password" \
+        E2E_CAMPAIGN_API=http://127.0.0.1:18002 E2E_RECO_API=http://127.0.0.1:18001 \
+        E2E_MOBILE_API=http://127.0.0.1:18003 E2E_SCHEMA_REGISTRY_URL=http://127.0.0.1:18081 \
+        E2E_KAFKA_BS=localhost:9094
+    DEMO_USERS_PASSWORD="Demo-$(openssl rand -hex 12)"
+    E2E_ADMIN_PASSWORD=$(secret auth ADMIN_BOOTSTRAP_PASSWORD)
+    MOBILE_JWT_SECRET=$(secret auth MOBILE_JWT_SECRET)
+    export DEMO_USERS_PASSWORD E2E_ADMIN_PASSWORD MOBILE_JWT_SECRET
+
+    forward "$NS" "$FULL-postgres" 15432:5432
+    forward "$NS" "$FULL-redis" 16379:6379
+    forward "$NS" "$FULL-clickhouse" 18123:8123
+    seed_and_train
+
+    forward "$NS" "$FULL-kafka" 9094:9094
+    forward "$NS" "$FULL-schema-registry" 18081:8081
+    forward "$NS" "$FULL-recommendation-api" 18001:8001
+    forward "$NS" "$FULL-campaign-manager" 18002:8002
+    forward "$NS" "$FULL-mobile-api" 18003:8003
+    log "e2e денежного пути"
+    (cd tests && python3 -m pytest e2e -q -m e2e -c pyproject.toml --tb=short -rs -s \
+        --junitxml="$STATE/e2e-junit.xml")
+    python3 - "$STATE/e2e-junit.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+suites = list(ET.parse(sys.argv[1]).getroot().iter("testsuite"))
+total = sum(int(s.get("tests", 0)) for s in suites)
+skipped = sum(int(s.get("skipped", 0)) for s in suites)
+if not total or skipped:
+    sys.exit(f"!! e2e: tests={total}, skipped={skipped} — пропуск здесь тоже провал")
+PY
+    stop_forwards
+
+    log "helm upgrade --atomic: повторный выкат рабочего релиза"
+    helm_release --atomic --timeout 10m
+    wait_migrations
+
+    forward ingress-nginx ingress-nginx-controller 18080:80
+    check_ingress
+    check_network
+    check_etl
+    log "готово: чарт работает"
+}
+
+down() {
+    kind delete cluster --name "$CLUSTER"
+    rm -rf "$STATE"
+}
+
+case "${1:-all}" in
+    up) up ;;
+    test) run_tests ;;
+    all) up && run_tests ;;
+    down) down ;;
+    *) die "использование: $0 [up|test|down]" ;;
+esac

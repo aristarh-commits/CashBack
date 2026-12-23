@@ -235,8 +235,7 @@ endpoint mints customer tokens.
 * **Open SSE streams** are re-checked every 60 s (plus up to one 15 s
   heartbeat): a deactivated or demoted user keeps receiving events for at
   most that long. The SSE token still travels in the query string (single
-  use, 60 s); the ingress controller in Helm logs it, but a logged token is
-  already spent.
+  use, 60 s); the chart's Ingress for the stream has its access log off.
 * **Access tokens outlive logout.** Logout and refresh-reuse detection revoke
   the refresh family only (contract §3): the family's access token stays
   valid until it expires (≤ 15 min), its SSE stream until the next re-check.

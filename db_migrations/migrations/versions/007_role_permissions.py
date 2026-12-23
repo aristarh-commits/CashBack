@@ -12,6 +12,7 @@ Create Date: 2026-07-19
 """
 from __future__ import annotations
 
+import json
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -45,16 +46,14 @@ def upgrade() -> None:
                   server_default=sa.text("now()"), nullable=False),
         sa.Column("updated_by", sa.String(255), nullable=True),
     )
-    rp = sa.table(
-        "role_permissions",
-        sa.column("role", sa.String),
-        sa.column("permissions", postgresql.JSONB),
-    )
-    op.bulk_insert(rp, [
-        {"role": "ADMIN", "permissions": _ALL},
-        {"role": "MARKETER", "permissions": _MARKETER},
-        {"role": "ANALYST", "permissions": _ANALYST},
-    ])
+    # Текстом, а не bulk_insert: у JSONB нет литерального вида, и
+    # `alembic upgrade --sql` на этой ревизии падал.
+    for role, permissions in (("ADMIN", _ALL), ("MARKETER", _MARKETER),
+                              ("ANALYST", _ANALYST)):
+        op.execute(sa.text(
+            "INSERT INTO role_permissions (role, permissions) "
+            "VALUES (:role, CAST(:permissions AS jsonb))"
+        ).bindparams(role=role, permissions=json.dumps(permissions)))
 
 
 def downgrade() -> None:

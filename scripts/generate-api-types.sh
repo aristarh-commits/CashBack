@@ -44,8 +44,8 @@ generate() {
     rm -f "$out.tmp"
 }
 
-generate "Recommendation API" "$REC_HOST" "$OUT_DIR/recommendation.ts"
-generate "Campaign Manager"   "$CMP_HOST" "$OUT_DIR/campaign.ts"
-generate "Mobile BFF"         "$MOB_HOST" "$OUT_DIR/mobile.ts"
+generate "Recommendation API" "$REC_HOST" "$OUT_DIR/recommendation-api.ts"
+generate "Campaign Manager"   "$CMP_HOST" "$OUT_DIR/campaign-manager.ts"
+generate "Mobile BFF"         "$MOB_HOST" "$OUT_DIR/mobile-api.ts"
 
 log "done"

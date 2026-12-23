@@ -14,6 +14,7 @@ Run from the host once Postgres is up and the ETL has populated users::
 
     python3 scripts/seed_recommendations.py --count 5
 """
+
 from __future__ import annotations
 
 import argparse
@@ -32,26 +33,36 @@ DEFAULT_DSN = "postgresql://cashback:cashback@localhost:5432/cashback"
 
 # (mcc_code, name, cashback_rate, channels)
 DEMO_CAMPAIGNS = [
-    ("5411", "Grocery boost",       3.0, ["ONLINE", "POS", "MOBILE"]),
-    ("5812", "Restaurant Friday",   5.0, ["POS", "MOBILE"]),
-    ("5541", "Fuel club",           2.5, ["POS"]),
-    ("5912", "Pharmacy care",       4.0, ["POS", "ONLINE", "MOBILE"]),
+    ("5411", "Grocery boost", 3.0, ["ONLINE", "POS", "MOBILE"]),
+    ("5812", "Restaurant Friday", 5.0, ["POS", "MOBILE"]),
+    ("5541", "Fuel club", 2.5, ["POS"]),
+    ("5912", "Pharmacy care", 4.0, ["POS", "ONLINE", "MOBILE"]),
     ("5732", "Electronics quarter", 7.5, ["ONLINE", "POS"]),
-    ("4111", "Transport monthly",   2.0, ["MOBILE", "ONLINE"]),
-    ("7011", "Hotel weekend",       6.0, ["ONLINE", "MOBILE"]),
+    ("4111", "Transport monthly", 2.0, ["MOBILE", "ONLINE"]),
+    ("7011", "Hotel weekend", 6.0, ["ONLINE", "MOBILE"]),
 ]
 
 # Segment-level base accept rates (5–15%).
 ACCEPT_RATE_BY_SEGMENT = {
-    1: 0.05, 2: 0.06, 3: 0.07, 4: 0.08, 5: 0.10,
-    6: 0.10, 7: 0.11, 8: 0.13, 9: 0.14, 10: 0.15,
+    1: 0.05,
+    2: 0.06,
+    3: 0.07,
+    4: 0.08,
+    5: 0.10,
+    6: 0.10,
+    7: 0.11,
+    8: 0.13,
+    9: 0.14,
+    10: 0.15,
 }
 
 
 def ensure_campaigns(cur, rng: random.Random) -> list[tuple[str, str]]:
-    cur.execute("SELECT campaign_id::text, mcc_code FROM cashback_campaigns "
-                "JOIN campaign_categories USING (campaign_id) "
-                "LIMIT 500")
+    cur.execute(
+        "SELECT campaign_id::text, mcc_code FROM cashback_campaigns "
+        "JOIN campaign_categories USING (campaign_id) "
+        "LIMIT 500"
+    )
     existing = cur.fetchall()
     if existing:
         return existing
@@ -73,15 +84,18 @@ def ensure_campaigns(cur, rng: random.Random) -> list[tuple[str, str]]:
             )
             """,
             (
-                campaign_id, name,
+                campaign_id,
+                name,
                 rng.sample(range(1, 11), 4),  # target segments
-                rate, 100.0, 1_000_000.0,
+                rate,
+                100.0,
+                1_000_000.0,
                 now - timedelta(days=30),
                 now + timedelta(days=60),
                 channels,
                 json.dumps(
                     [
-                        {"min_amount": 0,    "max_amount": 5000,  "rate": rate},
+                        {"min_amount": 0, "max_amount": 5000, "rate": rate},
                         {"min_amount": 5000, "max_amount": 20000, "rate": rate + 1.0},
                         {"min_amount": 20000, "max_amount": None, "rate": rate + 2.0},
                     ]
@@ -160,7 +174,8 @@ def make_recommendation_rows(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Seed synthetic recommendations")
     parser.add_argument(
-        "--dsn", default=os.getenv("POSTGRES_DSN_LOCAL", DEFAULT_DSN),
+        "--dsn",
+        default=os.getenv("POSTGRES_DSN_LOCAL", DEFAULT_DSN),
         help="Postgres DSN (default: localhost)",
     )
     parser.add_argument("--user-limit", type=int, default=10_000)
@@ -179,13 +194,13 @@ def main() -> int:
 
         users = fetch_users(cur, args.user_limit)
         if not users:
-            print("!! users table is empty — run `make seed-users` first",
-                  file=sys.stderr)
+            print("!! users table is empty — run `make seed-users` first", file=sys.stderr)
             return 1
         print(f"   loaded {len(users)} users + {len(campaigns)} campaigns")
 
         rows = make_recommendation_rows(
-            users, campaigns,
+            users,
+            campaigns,
             per_user_min=args.count_min,
             per_user_max=args.count_max,
             rng=rng,
@@ -208,8 +223,7 @@ def main() -> int:
         conn.commit()
 
     accepted = sum(1 for r in rows if r[6] == "ACCEPTED")
-    print(f"   done — {accepted} ACCEPTED, "
-          f"{len(rows) - accepted} non-ACCEPTED")
+    print(f"   done — {accepted} ACCEPTED, " f"{len(rows) - accepted} non-ACCEPTED")
     return 0
 
 

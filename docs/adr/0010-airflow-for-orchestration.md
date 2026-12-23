@@ -13,6 +13,7 @@ The platform has two scheduled multi-step workflows:
 * `ml_retrain_pipeline` — weekly Mondays 03:00 UTC,
   `export_training_data → train_model → validate_model →
   promote_if_better` with a `rollback_on_failure` trigger-rule task.
+  **Removed (B44, see the amendment below).**
 
 Both workflows need: retries, exponential back-off, alerting on
 failure, structured logging, observability via UI.
@@ -40,8 +41,7 @@ DAGs live in `services/etl/dags/`:
 * `cashback_daily_etl.py` — listing 3.3 verbatim. `schedule="0 2 * * *"`,
   `catchup=False`, `max_active_runs=1`, `retries=3`, `retry_delay=5min`,
   `on_failure_callback` per task.
-* `ml_retrain_pipeline.py` — listing 3.3 sibling for ML, weekly,
-  `rollback_on_failure` task with `trigger_rule="one_failed"`.
+* ~~`ml_retrain_pipeline.py`~~ — removed in B44 (amendment below).
 
 Airflow uses Postgres as its metastore (separate database `airflow`
 provisioned by `infrastructure/postgres/init/01-init-databases.sh`).
@@ -65,10 +65,27 @@ PYTHONPATH dance.
 * − Cold-start of a DAG run is a few seconds (parsing). All DAGs
   finish in well under their schedule's slot.
 
+## Amendment (B44): retraining is not an Airflow DAG
+
+`ml_retrain_pipeline` called an HTTP service `ml-training:8004` that never
+existed (the ML image is a one-shot CLI), treated an unreachable
+validation as «passed» and, on any upstream failure including the data
+export, rolled back a healthy Production model. It also ran at the same
+time as the Helm CronJob, so the cluster had two retraining schedules.
+
+The Airflow image deliberately carries no ML dependencies (LightGBM,
+MLflow, SHAP clash with the Airflow constraints), so the DAG cannot run
+the training code itself. Retraining has one executor:
+`python -m app.cli train-all` in the `ml-training` image — the Helm
+CronJob `cronjob-ml-retrain.yaml` (Mondays 03:00 UTC, after the 02:00
+daily ETL; `concurrencyPolicy: Forbid`) and `make train-models` locally.
+Validation is fail-closed and rollback happens only after a failed
+promotion (`services/ml_training/app/promote_model.py`).
+
 ## References
 
 * `services/etl/dags/cashback_daily_etl.py`
-* `services/etl/dags/ml_retrain_pipeline.py`
+* `helm/cashback/templates/cronjob-ml-retrain.yaml` — retraining (B44)
 * `scripts/trigger_etl.sh`
 * `services/etl/Dockerfile`
 * `helm/cashback/templates/deployment-etl-worker.yaml`

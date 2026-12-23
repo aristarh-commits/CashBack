@@ -91,11 +91,6 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
-      "/api/recommendations": {
-        target: process.env.RECOMMENDATION_API_TARGET ?? "http://localhost:8001",
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/api\/recommendations/, ""),
-      },
       "/api/campaigns": {
         target: process.env.CAMPAIGN_API_TARGET ?? "http://localhost:8002",
         changeOrigin: true,

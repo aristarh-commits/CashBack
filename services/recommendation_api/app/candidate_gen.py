@@ -1,16 +1,20 @@
 """CandidateGenerator — FAISS-backed retrieval over the SVD++ artifacts.
 
 Loads ``user_embeddings.npy``, ``item_embeddings.npy``, ``user_ids.txt``,
-``item_codes.txt`` and ``items.index`` from the latest SVD++ MLflow run
-during application startup.  At inference time, ``retrieve(user_id, k)``
+``item_codes.txt`` and ``items.index`` from the latest *finished* SVD++
+MLflow run at startup and then on every poll (B41: before, the latest run
+of any status, once — a running or failed training was picked, and a new
+one was never seen without a restart).  At inference time, ``retrieve(user_id, k)``
 returns the top-``k`` MCC codes whose item-embedding has the highest
 inner product with the user's user-embedding.
 
 A safe fall-back returns the ``POPULAR_FALLBACK`` MCC list for users not
 seen during SVD++ training.
 """
+
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import tempfile
@@ -26,9 +30,26 @@ log = logging.getLogger(__name__)
 # Default popular MCC fallback — overlaps with the explicit weights in the
 # TX simulator so cold-start users get a reasonable list out of the box.
 POPULAR_FALLBACK: tuple[str, ...] = (
-    "5411", "5812", "5541", "5912", "5732", "5311", "5814", "5651",
-    "5921", "5942", "4111", "4121", "5462", "5499", "7011", "7832",
-    "5611", "5641", "5722", "5712",
+    "5411",
+    "5812",
+    "5541",
+    "5912",
+    "5732",
+    "5311",
+    "5814",
+    "5651",
+    "5921",
+    "5942",
+    "4111",
+    "4121",
+    "5462",
+    "5499",
+    "7011",
+    "7832",
+    "5611",
+    "5641",
+    "5722",
+    "5712",
 )
 
 
@@ -43,11 +64,16 @@ class CandidateGenerator:
         self._items: list[str] = []
         self._popular: tuple[str, ...] = popular
         self._loaded: bool = False
+        self._run_id: str | None = None
 
     # ------------------------------------------------------------------
     @property
     def loaded(self) -> bool:
         return self._loaded
+
+    @property
+    def run_id(self) -> str | None:
+        return self._run_id
 
     @property
     def n_users(self) -> int:
@@ -58,39 +84,90 @@ class CandidateGenerator:
         return len(self._items)
 
     # ------------------------------------------------------------------
-    def _load_from_dir(self, root: Path) -> None:
+    @staticmethod
+    def _read_dir(root: Path) -> dict[str, Any]:
         user_emb = np.load(root / "embeddings" / "user_embeddings.npy")
         item_emb = np.load(root / "embeddings" / "item_embeddings.npy")
-        users = (root / "embeddings" / "user_ids.txt").read_text(
-            encoding="utf-8"
-        ).strip().splitlines()
-        items = (root / "embeddings" / "item_codes.txt").read_text(
-            encoding="utf-8"
-        ).strip().splitlines()
+        users = (
+            (root / "embeddings" / "user_ids.txt").read_text(encoding="utf-8").strip().splitlines()
+        )
+        items = (
+            (root / "embeddings" / "item_codes.txt")
+            .read_text(encoding="utf-8")
+            .strip()
+            .splitlines()
+        )
         index = faiss.read_index(str(root / "index" / "items.index"))
+        if len(users) != user_emb.shape[0] or len(items) != index.ntotal:
+            raise ValueError(
+                f"inconsistent SVD++ artefacts: {len(users)} user ids vs "
+                f"{user_emb.shape[0]} embeddings, {len(items)} items vs "
+                f"{index.ntotal} indexed"
+            )
+        return {
+            "user_emb": user_emb.astype(np.float32, copy=False),
+            "item_emb": item_emb.astype(np.float32, copy=False),
+            "index": index,
+            "user_to_idx": {u: i for i, u in enumerate(users)},
+            "items": items,
+        }
 
-        self._user_emb = user_emb.astype(np.float32, copy=False)
-        self._item_emb = item_emb.astype(np.float32, copy=False)
-        self._index = index
-        self._user_to_idx = {u: i for i, u in enumerate(users)}
-        self._items = items
+    def _swap(self, parts: dict[str, Any], run_id: str | None) -> None:
+        """Replace every piece at once (no await in between)."""
+        user_emb: np.ndarray = parts["user_emb"]
+        self._user_emb = user_emb
+        self._item_emb = parts["item_emb"]
+        self._index = parts["index"]
+        self._user_to_idx = parts["user_to_idx"]
+        self._items = parts["items"]
+        self._run_id = run_id
         self._loaded = True
         log.info(
             "candidate_gen_loaded users=%d items=%d dim=%d",
-            len(self._user_to_idx), len(self._items), self._user_emb.shape[1],
+            len(self._user_to_idx),
+            len(self._items),
+            user_emb.shape[1],
         )
+
+    def _load_from_dir(self, root: Path) -> None:
+        self._swap(self._read_dir(root), self._run_id)
 
     async def load_from_mlflow(
         self,
         mlflow_client: Any,
         run_id: str,
     ) -> None:
-        """Download the SVD++ artefacts of ``run_id`` and warm the index."""
-        with tempfile.TemporaryDirectory() as tmp:
-            local = Path(mlflow_client.download_artifacts(run_id, "", tmp))
-            self._load_from_dir(local)
+        """Download the SVD++ artefacts of ``run_id`` off the event loop and
+        swap them in; on any error the current index stays."""
+
+        def _download_and_read() -> dict[str, Any]:
+            with tempfile.TemporaryDirectory() as tmp:
+                local = Path(mlflow_client.download_artifacts(run_id, "", tmp))
+                return self._read_dir(local)
+
+        parts = await asyncio.to_thread(_download_and_read)
+        self._swap(parts, run_id)
+
+    async def refresh(self, mlflow_client: Any, experiment: str) -> bool:
+        """Load the latest finished run if it is not the current one.
+
+        Returns ``True`` if a new index was swapped in. Errors are logged;
+        the current index (or the popular fallback) stays."""
+        try:
+            run_id = await asyncio.to_thread(latest_finished_run_id, mlflow_client, experiment)
+            if run_id is None or run_id == self._run_id:
+                return False
+            await self.load_from_mlflow(mlflow_client, run_id)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("candidate_gen_refresh_failed: %s", exc)
+            return False
 
     # ------------------------------------------------------------------
+    def popular(self, k: int = 20) -> list[str]:
+        """Popular MCCs, most popular first — the cold-start list (B30)."""
+        return list(self._popular[:k])
+
     def retrieve(self, user_id: str, k: int = 20) -> list[str]:
         """Return the top-``k`` candidate MCC codes for ``user_id``.
 
@@ -109,3 +186,35 @@ class CandidateGenerator:
         n = min(k, self._index.ntotal)
         _scores, ids = self._index.search(vec, n)
         return [self._items[i] for i in ids[0] if 0 <= i < len(self._items)]
+
+
+def latest_finished_run_id(mlflow_client: Any, experiment: str) -> str | None:
+    """Newest FINISHED run of ``experiment`` (B41: not RUNNING/FAILED)."""
+    exp = mlflow_client.get_experiment_by_name(experiment)
+    if exp is None:
+        return None
+    runs = mlflow_client.search_runs(
+        [exp.experiment_id],
+        filter_string="attributes.status = 'FINISHED'",
+        order_by=["attributes.start_time DESC"],
+        max_results=1,
+    )
+    return runs[0].info.run_id if runs else None
+
+
+async def watch_retrieval(
+    candidate_gen: CandidateGenerator,
+    mlflow_client: Any,
+    experiment: str,
+    *,
+    interval: float,
+    stop: asyncio.Event,
+) -> None:
+    """Poll for a newer finished SVD++ run until ``stop`` is set."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            pass
+        await candidate_gen.refresh(mlflow_client, experiment)

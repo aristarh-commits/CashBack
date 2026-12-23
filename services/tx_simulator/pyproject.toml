@@ -39,16 +39,14 @@ addopts = "-q"
 testpaths = ["tests"]
 
 [tool.coverage.run]
+# Весь сервис без исключений (B48). Порог ниже остальных: это генератор
+# демо-транзакций, непокрыт цикл отправки в Kafka.
 source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "app/__init__.py",
-    "app/__main__.py",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
-fail_under = 40
+fail_under = 55
 show_missing = true
 skip_empty = true
 exclude_lines = [

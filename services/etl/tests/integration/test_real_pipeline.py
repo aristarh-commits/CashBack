@@ -12,6 +12,7 @@ Every test gets its own ClickHouse database (with
 ``infrastructure/clickhouse/migrations`` applied) and its own Kafka topic /
 consumer group, so runs do not interfere with each other.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -22,12 +23,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
-from app import feature_eng
+from app import feature_eng, rfm_score
 from app import settings as settings_mod
 from app.ch_loader import ClickHouseLoader, SchemaMismatchError
 from app.kafka_consumer import ExtractManifest, StagingWriter
@@ -46,6 +48,8 @@ CH_USER = os.getenv("ETL_IT_CLICKHOUSE_USER", "cashback")
 CH_PASSWORD = os.getenv("ETL_IT_CLICKHOUSE_PASSWORD", "cashback")
 KAFKA = os.getenv("ETL_IT_KAFKA_BOOTSTRAP")
 SCHEMA_REGISTRY = os.getenv("ETL_IT_SCHEMA_REGISTRY_URL")
+
+POSTGRES = os.getenv("ETL_IT_POSTGRES_DSN")
 
 needs_clickhouse = pytest.mark.skipif(not CH_PORT, reason="ETL_IT_CLICKHOUSE_PORT is not set")
 needs_kafka = pytest.mark.skipif(
@@ -72,11 +76,13 @@ def ch():
     import clickhouse_connect
 
     admin = clickhouse_connect.get_client(
-        host=CH_HOST, port=int(CH_PORT), username=CH_USER, password=CH_PASSWORD)
+        host=CH_HOST, port=int(CH_PORT), username=CH_USER, password=CH_PASSWORD
+    )
     db = f"etl_it_{uuid.uuid4().hex[:10]}"
     admin.command(f"CREATE DATABASE {db}")
     client = clickhouse_connect.get_client(
-        host=CH_HOST, port=int(CH_PORT), username=CH_USER, password=CH_PASSWORD, database=db)
+        host=CH_HOST, port=int(CH_PORT), username=CH_USER, password=CH_PASSWORD, database=db
+    )
     try:
         for path in sorted(MIGRATIONS.glob("*.sql")):
             _apply_migration(client, path)
@@ -109,7 +115,9 @@ def _stage_like_dag(tmp_path: Path, records: list[dict]) -> Path:
 
 
 def _count(client, table: str = "transactions_raw") -> tuple[int, int]:
-    rows, ids = client.query(f"SELECT count(), uniqExact(transaction_id) FROM {table}").result_rows[0]
+    rows, ids = client.query(f"SELECT count(), uniqExact(transaction_id) FROM {table}").result_rows[
+        0
+    ]
     return rows, ids
 
 
@@ -155,18 +163,27 @@ def test_loader_lands_avro_records_and_reload_does_not_duplicate(ch, tmp_path):
 def test_loader_quarantines_rows_clickhouse_rejects(ch, tmp_path):
     """Rows the server cannot parse are set aside; the rest of the file lands."""
     good = [_record(i) for i in range(20)]
-    bad = [_record(90, user_id="user-42"), _record(91, user_id=f"{{{uuid.uuid4()}}}"),
-           _record(92, amount="1_000"), _record(93, mcc_code="54111")]
+    bad = [
+        _record(90, user_id="user-42"),
+        _record(91, user_id=f"{{{uuid.uuid4()}}}"),
+        _record(92, amount="1_000"),
+        _record(93, mcc_code="54111"),
+    ]
     path = _stage_like_dag(tmp_path, good[:7] + bad[:2] + good[7:15] + bad[2:] + good[15:])
 
     loader = ClickHouseLoader(ch)
     assert loader.load_paths([path]) == 20
     assert _count(ch) == (20, 20)
     assert loader.quarantined_rows == 4
-    entries = [json.loads(line) for line in Path(loader.quarantine_files[0]).read_text().splitlines()]
+    entries = [
+        json.loads(line) for line in Path(loader.quarantine_files[0]).read_text().splitlines()
+    ]
     assert {e["record"]["transaction_id"]: e["code"] for e in entries} == {
-        bad[0]["transaction_id"]: 376, bad[1]["transaction_id"]: 6,
-        bad[2]["transaction_id"]: 6, bad[3]["transaction_id"]: 131}
+        bad[0]["transaction_id"]: 376,
+        bad[1]["transaction_id"]: 6,
+        bad[2]["transaction_id"]: 6,
+        bad[3]["transaction_id"]: 131,
+    }
     # A re-run of the load does not duplicate rows and quarantines the same ones.
     again = ClickHouseLoader(ch)
     assert again.load_paths([path]) == 0 and again.quarantined_rows == 4
@@ -184,6 +201,105 @@ def test_loader_rejects_file_without_required_column(ch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# RFM: признаки ушедших клиентов и users.rfm_score (этап F)
+# ---------------------------------------------------------------------------
+class _NullRedis:
+    def pipeline(self):
+        return self
+
+    def set(self, *_a, **_kw) -> None: ...
+
+    def execute(self) -> None: ...
+
+
+def _features(client) -> dict[str, tuple[int, int, Decimal]]:
+    return {row[0]: row[1:] for row in client.query(rfm_score.FEATURES_SQL).result_rows}
+
+
+@needs_clickhouse
+def test_inactive_client_features_go_to_zero_and_the_rest_do_not(ch):
+    """Клиент без покупок в окне: строка признаков обновляется нулями, а не
+    остаётся навсегда такой, какой была в последний активный день."""
+    left, active, never = (str(uuid.uuid4()) for _ in range(3))
+    old, recent = datetime.now(UTC) - timedelta(days=200), datetime.now(UTC) - timedelta(days=2)
+    ch.insert(
+        "transactions_raw",
+        [
+            ["t1", uuid.UUID(left), old, Decimal("500.00"), "5411"],
+            ["t2", uuid.UUID(active), old, Decimal("70.00"), "5411"],
+            ["t3", uuid.UUID(active), recent, Decimal("30.00"), "5812"],
+            ["t4", uuid.UUID(never), old, Decimal("10.00"), "5411"],
+        ],
+        column_names=["transaction_id", "user_id", "transaction_date", "amount", "mcc_code"],
+    )
+    for uid in (left, active):  # признаки, посчитанные, когда оба покупали
+        ch.command(
+            "INSERT INTO user_rfm_features (user_id, computed_at, recency_days, "
+            "frequency_total, monetary_total, freq_5411) VALUES "
+            f"('{uid}', now() - INTERVAL 150 DAY, 1, 9, 900, 9)"
+        )
+
+    computer = feature_eng.RFMComputer(ch, _NullRedis())
+    assert computer.run(window_days=90) == 1
+
+    features = _features(ch)
+    assert features[left] == (200, 0, Decimal("0"))
+    assert features[active] == (2, 1, Decimal("30.00"))
+    assert never not in features  # строки признаков не было — и не появилась
+    # Повторный запуск даёт то же самое.
+    assert computer.run(window_days=90) == 1
+    assert _features(ch) == features
+
+
+@needs_clickhouse
+@pytest.mark.skipif(not POSTGRES, reason="ETL_IT_POSTGRES_DSN is not set")
+def test_rfm_scores_reach_postgres(ch):
+    import psycopg2
+
+    users = [str(uuid.uuid4()) for _ in range(10)]
+    ch.insert(
+        "user_rfm_features",
+        [[uuid.UUID(u), 90 - i * 9, i, Decimal(i * 100)] for i, u in enumerate(users)],
+        column_names=["user_id", "recency_days", "frequency_total", "monetary_total"],
+    )
+    name = f"etl_it_{uuid.uuid4().hex[:10]}"
+    admin = psycopg2.connect(POSTGRES)
+    admin.autocommit = True
+    dsn = urlunsplit(urlsplit(POSTGRES)._replace(path=f"/{name}"))
+    unknown = str(uuid.uuid4())
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f'CREATE DATABASE "{name}"')
+        conn = psycopg2.connect(dsn)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "CREATE TABLE users (user_id uuid PRIMARY KEY, rfm_score smallint "
+                    "CHECK (rfm_score BETWEEN 1 AND 5))"
+                )  # миграции 001 + 009
+                cur.execute(
+                    "INSERT INTO users SELECT unnest(%s::uuid[]), NULL", ([*users[1:], unknown],)
+                )
+                cur.execute("UPDATE users SET rfm_score = 4 WHERE user_id = %s", (unknown,))
+
+            service_dsn = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
+            assert rfm_score.update_users(ch, service_dsn) == 9
+            assert rfm_score.update_users(ch, service_dsn) == 0  # без лишних записей
+
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT user_id::text, rfm_score FROM users")
+                stored = dict(cur.fetchall())
+        finally:
+            conn.close()
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        admin.close()
+    assert [stored[u] for u in users[1:]] == [1, 2, 2, 3, 3, 4, 4, 5, 5]
+    assert stored[unknown] == 4  # клиента без признаков не трогает
+
+
+# ---------------------------------------------------------------------------
 # (b) + (d): the DAG's task code against real Kafka / Schema Registry / ClickHouse
 # ---------------------------------------------------------------------------
 async def _create_topic(topic: str, partitions: int) -> None:
@@ -192,8 +308,9 @@ async def _create_topic(topic: str, partitions: int) -> None:
     admin = AIOKafkaAdminClient(bootstrap_servers=KAFKA)
     await admin.start()
     try:
-        await admin.create_topics([NewTopic(topic, num_partitions=partitions,
-                                            replication_factor=1)])
+        await admin.create_topics(
+            [NewTopic(topic, num_partitions=partitions, replication_factor=1)]
+        )
     finally:
         await admin.close()
 
@@ -204,8 +321,9 @@ def _produce(topic: str, records: list[dict], poison: list[tuple[int, bytes]]) -
     from confluent_kafka.schema_registry.avro import AvroSerializer
     from confluent_kafka.serialization import MessageField, SerializationContext
 
-    serializer = AvroSerializer(SchemaRegistryClient({"url": SCHEMA_REGISTRY}),
-                                AVRO_SCHEMA.read_text(encoding="utf-8"))
+    serializer = AvroSerializer(
+        SchemaRegistryClient({"url": SCHEMA_REGISTRY}), AVRO_SCHEMA.read_text(encoding="utf-8")
+    )
     producer = Producer({"bootstrap.servers": KAFKA})
     ctx = SerializationContext(topic, MessageField.VALUE)
     for i, rec in enumerate(records):
@@ -217,8 +335,7 @@ def _produce(topic: str, records: list[dict], poison: list[tuple[int, bytes]]) -
 
 async def _group_offsets(group: str, topic: str) -> tuple[dict, dict]:
     """(committed, end) offsets per partition, read through the broker."""
-    consumer = AIOKafkaConsumer(bootstrap_servers=KAFKA, group_id=group,
-                                enable_auto_commit=False)
+    consumer = AIOKafkaConsumer(bootstrap_servers=KAFKA, group_id=group, enable_auto_commit=False)
     await consumer.start()
     try:
         tps = [TopicPartition(topic, p) for p in (0, 1)]
@@ -265,7 +382,9 @@ def test_daily_dag_commits_offsets_only_after_successful_load(ch, tmp_path, monk
     second = ExtractManifest.read(results["extract_transactions"])
     assert second.records == 30  # nothing was lost by run 1
     assert second.dead_letter_count == 1
-    [dead] = [json.loads(line) for line in Path(second.dead_letter_files[0]).read_text().splitlines()]
+    [dead] = [
+        json.loads(line) for line in Path(second.dead_letter_files[0]).read_text().splitlines()
+    ]
     assert "unknown schema id" in dead["error"] and "40403" in dead["error"]
     assert results["load_to_clickhouse"]["rows"] == 30
     assert _count(ch) == (30, 30)
@@ -290,21 +409,28 @@ def test_daily_dag_commits_offsets_only_after_successful_load(ch, tmp_path, monk
 
 def _stale(manifest: ExtractManifest, tmp_path: Path) -> str:
     """A manifest from an older run (lower offsets) — committing it must not rewind."""
-    stale = ExtractManifest(topic=manifest.topic, group_id=manifest.group_id,
-                            offsets={p: 1 for p in manifest.offsets})
+    stale = ExtractManifest(
+        topic=manifest.topic, group_id=manifest.group_id, offsets={p: 1 for p in manifest.offsets}
+    )
     return str(StagingWriter(tmp_path / "stale").write_manifest(stale))
 
 
 def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: str):
     cfg = settings_mod.Settings(
-        kafka_bootstrap_servers=KAFKA, schema_registry_url=schema_registry,
-        kafka_topic_transactions=topic, kafka_consumer_group=group,
-        clickhouse_host=CH_HOST, clickhouse_http_port=int(CH_PORT),
-        clickhouse_user=CH_USER, clickhouse_password=CH_PASSWORD,
-        clickhouse_db=ch.database, staging_dir=str(tmp_path),
+        kafka_bootstrap_servers=KAFKA,
+        schema_registry_url=schema_registry,
+        kafka_topic_transactions=topic,
+        kafka_consumer_group=group,
+        clickhouse_host=CH_HOST,
+        clickhouse_http_port=int(CH_PORT),
+        clickhouse_user=CH_USER,
+        clickhouse_password=CH_PASSWORD,
+        clickhouse_db=ch.database,
+        staging_dir=str(tmp_path),
     )
     monkeypatch.setattr(settings_mod, "get_settings", lambda: cfg)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
+    monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     return load_dag(monkeypatch), {"check_kafka_lag": {"lag_per_partition": {}, "topic": topic}}
 
 
@@ -334,8 +460,9 @@ def test_registry_outage_fails_extract_and_commits_nothing(ch, tmp_path, monkeyp
     assert _count(ch) == (0, 0)
 
     # Registry reachable again: everything is read again and lands.
-    nodes, stubs = _dag(monkeypatch, ch, tmp_path / "up", topic, group,
-                        schema_registry=SCHEMA_REGISTRY)
+    nodes, stubs = _dag(
+        monkeypatch, ch, tmp_path / "up", topic, group, schema_registry=SCHEMA_REGISTRY
+    )
     results, failed = run(nodes, stubs)
     assert failed == {}
     assert results["load_to_clickhouse"]["rows"] == 8 and _count(ch) == (8, 8)
@@ -352,28 +479,37 @@ def test_poison_rows_do_not_block_the_pipeline(ch, tmp_path, monkeypatch):
     group = f"it-etl-{uuid.uuid4().hex[:8]}"
     asyncio.run(_create_topic(topic, partitions=2))
     hour_ago = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0)
-    shapes = [hour_ago.isoformat(), hour_ago.isoformat().replace("+00:00", "Z"),
-              hour_ago.replace(microsecond=123456).isoformat(),
-              hour_ago.replace(tzinfo=None).isoformat()]
+    shapes = [
+        hour_ago.isoformat(),
+        hour_ago.isoformat().replace("+00:00", "Z"),
+        hour_ago.replace(microsecond=123456).isoformat(),
+        hour_ago.replace(tzinfo=None).isoformat(),
+    ]
     good = [_record(i, transaction_date=shapes[i % len(shapes)]) for i in range(10)]
-    bad = [_record(20, user_id="user-42"), _record(21, amount="1_000"),
-           _record(22, amount="NaN")]
+    bad = [_record(20, user_id="user-42"), _record(21, amount="1_000"), _record(22, amount="NaN")]
     _produce(topic, good + bad, poison=[])
     nodes, stubs = _dag(monkeypatch, ch, tmp_path, topic, group, schema_registry=SCHEMA_REGISTRY)
 
     results, failed = run(nodes, stubs)
 
     assert failed == {}
-    assert results["load_to_clickhouse"] == {"rows": 10, "quarantined_rows": 0,
-                                             "quarantine_files": []}
+    assert results["load_to_clickhouse"] == {
+        "rows": 10,
+        "quarantined_rows": 0,
+        "quarantine_files": [],
+    }
     assert _count(ch) == (10, 10)
-    loaded = dict(ch.query("SELECT transaction_id, transaction_date FROM transactions_raw").result_rows)
+    loaded = dict(
+        ch.query("SELECT transaction_id, transaction_date FROM transactions_raw").result_rows
+    )
     assert {loaded[r["transaction_id"]].replace(tzinfo=UTC) for r in good} == {hour_ago}
     committed, end = asyncio.run(_group_offsets(group, topic))
     assert committed == end == {0: 7, 1: 6}
     [rejected] = tmp_path.rglob("rejected_*.jsonl")
-    entries = {json.loads(line)["record"]["transaction_id"]: json.loads(line)
-               for line in rejected.read_text().splitlines()}
+    entries = {
+        json.loads(line)["record"]["transaction_id"]: json.loads(line)
+        for line in rejected.read_text().splitlines()
+    }
     assert {tid: e["rule"] for tid, e in entries.items()} == {
         bad[0]["transaction_id"]: "R1_not_null",
         bad[1]["transaction_id"]: "R2_amount_range",

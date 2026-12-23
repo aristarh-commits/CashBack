@@ -21,6 +21,7 @@ load. A rule never raises: an unexpected error rejects the record instead
 of stopping the ETL. :func:`cleanse` turns valid records into the shape the
 loader inserts (``transaction_date`` as an aware UTC datetime).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -39,10 +40,40 @@ log = logging.getLogger(__name__)
 # ISO 4217 — common currencies. Validation only checks shape + membership.
 ISO_4217: frozenset[str] = frozenset(
     {
-        "RUB", "USD", "EUR", "GBP", "JPY", "CNY", "CHF", "CAD", "AUD",
-        "NZD", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "BYN",
-        "KZT", "UZS", "AMD", "AZN", "GEL", "UAH", "MDL", "AED", "SGD",
-        "HKD", "KRW", "INR", "BRL", "MXN", "ZAR", "ILS",
+        "RUB",
+        "USD",
+        "EUR",
+        "GBP",
+        "JPY",
+        "CNY",
+        "CHF",
+        "CAD",
+        "AUD",
+        "NZD",
+        "SEK",
+        "NOK",
+        "DKK",
+        "PLN",
+        "CZK",
+        "HUF",
+        "TRY",
+        "BYN",
+        "KZT",
+        "UZS",
+        "AMD",
+        "AZN",
+        "GEL",
+        "UAH",
+        "MDL",
+        "AED",
+        "SGD",
+        "HKD",
+        "KRW",
+        "INR",
+        "BRL",
+        "MXN",
+        "ZAR",
+        "ILS",
     }
 )
 
@@ -149,12 +180,16 @@ class DataValidator:
         self._recent_window_hours = recent_window_hours
         self._table = table
         self._recent_ids: set[str] = set()
+        # Accepted by this validator: a run validates several staged files
+        # before anything is loaded, so ClickHouse does not know them yet.
+        self._accepted_ids: set[str] = set()
         self._currency_set = frozenset(currency_set) if currency_set else ISO_4217
 
     # ------------------------------------------------------------------ R5
     async def _fetch_recent_ids(self) -> set[str]:
         """Pull transaction_ids from the last 24h into ``self._recent_ids``."""
-        if self._ch is None:
+        ch = self._ch
+        if ch is None:
             self._recent_ids = set()
             return self._recent_ids
 
@@ -164,7 +199,7 @@ class DataValidator:
         )
 
         def _run() -> set[str]:
-            result = self._ch.query(sql)
+            result = ch.query(sql)
             return {row[0] for row in result.result_rows}
 
         try:
@@ -222,10 +257,7 @@ class DataValidator:
         if ts > now + timedelta(minutes=5):
             return f"transaction_date {ts.isoformat()} is in the future"
         if ts < now - timedelta(days=cls.MAX_AGE_DAYS):
-            return (
-                f"transaction_date {ts.isoformat()} older than "
-                f"{cls.MAX_AGE_DAYS} days"
-            )
+            return f"transaction_date {ts.isoformat()} older than " f"{cls.MAX_AGE_DAYS} days"
         return None
 
     # ------------------------------------------------------------------ R5
@@ -234,9 +266,9 @@ class DataValidator:
         if not tid:
             return None  # caught by R1
         if tid in self._recent_ids:
-            return f"duplicate transaction_id '{tid}' seen in last 24h"
-        # Track within this batch as well.
-        self._recent_ids.add(tid)
+            return f"duplicate transaction_id '{tid}' seen in last {self._recent_window_hours}h"
+        if tid in self._accepted_ids:
+            return f"duplicate transaction_id '{tid}' within this run"
         return None
 
     # ------------------------------------------------------------------ R6
@@ -275,6 +307,7 @@ class DataValidator:
                     error = ValidationError(rec, rule_name, reason)
                     break
             if error is None:
+                self._accepted_ids.add(rec["transaction_id"])
                 report.valid.append(rec)
             else:
                 report.errors.append(error)

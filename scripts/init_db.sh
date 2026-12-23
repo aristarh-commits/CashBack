@@ -106,7 +106,7 @@ run_alembic() {
         -e ADMIN_BOOTSTRAP_PASSWORD \
         -e DEMO_USERS_PASSWORD \
         python:3.11-slim \
-        bash -lc "pip install --quiet --no-cache-dir alembic==1.13.2 SQLAlchemy==2.0.30 psycopg2-binary==2.9.9 && alembic upgrade head"
+        bash -lc "pip install --quiet --no-cache-dir -r requirements.txt && alembic upgrade head"
 }
 
 # ----- clickhouse SQL files --------------------------------------------

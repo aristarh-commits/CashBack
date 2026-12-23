@@ -2,8 +2,10 @@ apiVersion: v2
 name: cashback
 description: Personalised cashback recommendation platform — chapter 3.3
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+# Placeholder: images are tagged with the commit sha (image.tag), see
+# templates/_helpers.tpl; APP_VERSION=<sha> scripts/helm-package.sh bakes it in.
+appVersion: "0.0.0-dev"
 kubeVersion: ">=1.27.0-0"
 
 home: https://github.com/aristarkhpanin-ctrl/CashBack
@@ -15,40 +17,6 @@ keywords:
   - personalisation
   - lightgbm
   - kafka
-
-# Stateful subcharts are optional (`<chart>.enabled` toggles in values.yaml).
-# Production deployments will typically point at managed Postgres / Redis /
-# Kafka / ClickHouse and leave these disabled. Helm still needs the chart
-# archives to render, so run once (no `helm repo add` required):
-#   helm dependency update helm/cashback
-#
-# Since 2025-08-28 Bitnami no longer maintains the https://charts.bitnami.com
-# index (frozen archive; only OCI is documented) and has deleted the
-# versioned docker.io/bitnami/* images. The charts are therefore fetched
-# from Bitnami's OCI registry, pinned to exact versions whose image tags
-# survive in the unsupported, frozen docker.io/bitnamilegacy archive —
-# values.yaml redirects the subchart images there.
-dependencies:
-  - name: postgresql
-    version: "15.5.38"
-    repository: oci://registry-1.docker.io/bitnamicharts
-    condition: postgresql.enabled
-    tags: [datastore]
-  - name: redis
-    version: "19.6.4"
-    repository: oci://registry-1.docker.io/bitnamicharts
-    condition: redis.enabled
-    tags: [datastore]
-  - name: kafka
-    version: "26.10.0"
-    repository: oci://registry-1.docker.io/bitnamicharts
-    condition: kafka.enabled
-    tags: [streaming]
-  - name: clickhouse
-    version: "6.3.3"
-    repository: oci://registry-1.docker.io/bitnamicharts
-    condition: clickhouse.enabled
-    tags: [datastore]
 
 maintainers:
   - name: CashBack team

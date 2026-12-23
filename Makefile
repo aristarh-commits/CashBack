@@ -28,8 +28,8 @@ endif
         tl-test tl-logs tl-emails \
         mobile-test mobile-logs mobile-shell \
         frontend-build frontend-logs frontend-types \
-        test-unit test-integration test-migrations test-e2e test-load test-all \
-        helm-lint helm-template helm-package helm-deps
+        typecheck test-unit test-integration test-migrations test-e2e test-load test-all \
+        helm-lint helm-template helm-package k8s-smoke k8s-smoke-down
 
 help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -37,8 +37,12 @@ help: ## Show this help.
 
 # Secrets `make env` generates when .env.example leaves them empty:
 # signing keys — 32 random bytes as hex, passwords — 18 bytes as base64.
-ENV_KEYS      := JWT_SECRET SERVICE_JWT_SECRET MOBILE_JWT_SECRET
-ENV_PASSWORDS := ADMIN_BOOTSTRAP_PASSWORD DEMO_USERS_PASSWORD
+ENV_KEYS      := JWT_SECRET SERVICE_JWT_SECRET MOBILE_JWT_SECRET AIRFLOW__WEBSERVER__SECRET_KEY
+ENV_PASSWORDS := ADMIN_BOOTSTRAP_PASSWORD DEMO_USERS_PASSWORD AIRFLOW_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD
+# Without these docker compose refuses to start.
+ENV_REQUIRED  := $(ENV_KEYS) AIRFLOW_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD
+# Values of older .env files that are public in this repository's history.
+ENV_PUBLIC    := AIRFLOW__WEBSERVER__SECRET_KEY=please-change-me AIRFLOW_ADMIN_PASSWORD=admin
 
 # Never overwrites an existing .env (it may hold the only copy of the admin
 # password): it only reports which secrets there are still empty. The new
@@ -48,15 +52,20 @@ env: ## Create .env from .env.example with random secrets (never overwrites).
 	if [ -e "$(ENV_FILE)" ]; then \
 		echo ">> $(ENV_FILE) already exists — left unchanged"; \
 		missing=""; \
-		for key in $(ENV_KEYS); do \
+		for key in $(ENV_REQUIRED); do \
 			grep -Eq "^$$key=.+" "$(ENV_FILE)" || missing="$$missing $$key"; \
 		done; \
 		if [ -n "$$missing" ]; then \
 			echo "!! empty or missing in $(ENV_FILE):$$missing"; \
-			echo "   the services refuse to start without them: add each one"; \
+			echo "   the stack refuses to start without them: add each one"; \
 			echo "   (openssl rand -hex 32, all different) or move $(ENV_FILE)"; \
 			echo "   away and run 'make env' again"; \
 		fi; \
+		for pair in $(ENV_PUBLIC); do \
+			if grep -Fxq "$$pair" "$(ENV_FILE)"; then \
+				echo "!! public default in $(ENV_FILE): $${pair%%=*} — replace it (openssl rand -hex 32)"; \
+			fi; \
+		done; \
 		equal=""; seen=""; \
 		for key in $(ENV_KEYS); do \
 			value="$$(sed -n "s/^$$key=//p" "$(ENV_FILE)" | tail -n 1)"; \
@@ -90,7 +99,8 @@ env: ## Create .env from .env.example with random secrets (never overwrites).
 	echo ">> created $(ENV_FILE) (mode 600) with random $(ENV_KEYS) $(ENV_PASSWORDS)"; \
 	echo "   admin UI login: admin@bank.ru / ADMIN_BOOTSTRAP_PASSWORD from $(ENV_FILE)"; \
 	echo "   (applied by the first 'make migrate' on a fresh database);"; \
-	echo "   demo logins (make seed-demo): DEMO_USERS_PASSWORD from $(ENV_FILE)"
+	echo "   demo logins (make seed-demo): DEMO_USERS_PASSWORD from $(ENV_FILE);"; \
+	echo "   Airflow :8080 — admin / AIRFLOW_ADMIN_PASSWORD, Grafana :3001 — admin / GRAFANA_ADMIN_PASSWORD"
 
 up: ## Start the full stack in detached mode.
 	$(COMPOSE_CMD) up -d
@@ -290,6 +300,18 @@ frontend-types: ## Regenerate TypeScript types from the live FastAPI services.
 
 # Every suite runs even if an earlier one fails; the target fails at the end
 # and names the failed suites (set -e would hide the ones after the first).
+# Как в CI: mypy видит типы пакетов сервиса, поэтому его зависимости
+# (pip install -e "services/<svc>[dev]") должны быть установлены.
+typecheck: ## Run mypy (mypy.ini) on every service's app/.
+	@failed=""; \
+	for svc in etl recommendation_api campaign_manager transaction_listener \
+	           mobile_api ml_training tx_simulator; do \
+		echo ">>> $$svc"; \
+		( cd services/$$svc && python -m mypy --config-file ../../mypy.ini app ) \
+			|| failed="$$failed $$svc"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "!!! mypy failed:$$failed"; exit 1; fi
+
 test-unit: ## Run per-service unit suites with coverage gates.
 	@failed=""; \
 	for svc in etl recommendation_api campaign_manager transaction_listener \
@@ -341,24 +363,31 @@ test-all: test-unit test-integration test-migrations test-e2e ## Full pyramid in
 
 # The chart has no built-in secrets (`required` in templates/secret.yaml)
 # and, with the ingress on, needs the ingress controller's pod CIDR
-# (campaignManager.forwardedAllowIps): lint/template render it with
-# throwaway random secrets and an example CIDR.
+# (campaignManager.forwardedAllowIps) and an image tag: lint/template render
+# it with throwaway random secrets, an example CIDR and tag.
 HELM_SECRETS = --set secrets.jwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.serviceJwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.mobileJwtSecret=$$(openssl rand -hex 32) \
 	--set secrets.adminBootstrapPassword=$$(openssl rand -hex 12) \
-	--set campaignManager.forwardedAllowIps=10.244.0.0/16
+	--set secrets.postgresPassword=$$(openssl rand -hex 12) \
+	--set secrets.airflowPostgresPassword=$$(openssl rand -hex 12) \
+	--set secrets.airflowSecretKey=$$(openssl rand -hex 32) \
+	--set secrets.airflowAdminPassword=$$(openssl rand -hex 12) \
+	--set campaignManager.forwardedAllowIps=10.244.0.0/16 \
+	--set image.tag=example
 
 helm-lint: ## Lint the cashback Helm chart.
 	helm lint helm/cashback $(HELM_SECRETS)
+	helm lint helm/cashback $(HELM_SECRETS) -f helm/cashback/values-demo.yaml
 
 helm-template: ## Render the chart (sanity-check the manifests).
 	helm template cashback helm/cashback $(HELM_SECRETS) | head -200
 
-helm-package: ## Package the chart into dist/cashback-<ver>.tgz.
+helm-package: ## Package the chart into dist/ (APP_VERSION=<sha>: default image tag).
 	@bash scripts/helm-package.sh
 
-# Subcharts come from OCI (oci://registry-1.docker.io/bitnamicharts in
-# Chart.yaml): no `helm repo add` needed.
-helm-deps: ## Pull subchart dependencies (Postgres / Redis / Kafka / ClickHouse).
-	helm dependency build helm/cashback
+k8s-smoke: ## Chart on a local kind cluster: install, train, e2e, upgrade, ingress.
+	@bash scripts/k8s-smoke.sh
+
+k8s-smoke-down: ## Delete the kind cluster of k8s-smoke.
+	@bash scripts/k8s-smoke.sh down

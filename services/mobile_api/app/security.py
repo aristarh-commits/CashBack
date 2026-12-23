@@ -20,6 +20,7 @@ iss, type, отсутствующий/битый клейм); 403 ``forbidden`` 
 
 Health, /metrics и / открыты (k8s-пробы, Prometheus).
 """
+
 from __future__ import annotations
 
 import uuid
@@ -66,9 +67,12 @@ def decode_customer_token(token: str) -> Customer:
     settings = get_settings()
     try:
         payload = jwt.decode(
-            token, settings.mobile_jwt_secret.get_secret_value(),
-            algorithms=[ALGORITHM], audience=AUDIENCE,
-            issuer=settings.mobile_jwt_issuer, options=_DECODE_OPTIONS,
+            token,
+            settings.mobile_jwt_secret.get_secret_value(),
+            algorithms=[ALGORITHM],
+            audience=AUDIENCE,
+            issuer=settings.mobile_jwt_issuer,
+            options=_DECODE_OPTIONS,
         )
     except JWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
@@ -96,6 +100,5 @@ async def require_own_user_id(
 ) -> uuid.UUID:
     """``{user_id}`` пути — только свой (``sub`` токена); чужой → 403."""
     if user_id != customer.user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="forbidden")
     return user_id

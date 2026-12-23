@@ -51,14 +51,10 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-# The whole service: the money path (app.accrual, app.listener) and the
-# entry point are measured, not only the notification pipeline.
+# Весь сервис, без исключений (B48): непокрытый модуль должен быть виден.
 source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "alembic/*",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
 fail_under = 85

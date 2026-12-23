@@ -50,7 +50,7 @@ export interface paths {
         };
         /**
          * Ready
-         * @description Composite readiness — checks all hard dependencies.
+         * @description 503 only when a hard dependency is down; soft ones → ``degraded``.
          */
         get: operations["ready_health_ready_get"];
         put?: never;
@@ -140,6 +140,8 @@ export interface components {
         RecommendationItem: {
             /** Campaign Id */
             campaign_id?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
             /** Feature Values */
             feature_values?: {
                 [key: string]: number;
@@ -149,6 +151,8 @@ export interface components {
              * @example 5411
              */
             mcc_code: string;
+            /** Recommendation Id */
+            recommendation_id?: string | null;
             /** Score */
             score: number;
             /** Top Factors */
@@ -170,6 +174,11 @@ export interface components {
              * @default 0
              */
             candidates_considered: number;
+            /**
+             * Cold Start
+             * @default false
+             */
+            cold_start: boolean;
             /**
              * Confidence
              * @default 0

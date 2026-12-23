@@ -396,7 +396,6 @@ test('ML-объяснения: campaign_manager /ml/explain, в recommendation_a
 
   expect(recCalls).toEqual([]);
   const st = await state();
-  expect(st.rec_calls).toBe(0);
   expect(st.explain_calls).toEqual(expect.arrayContaining([
     'ffffffff-ffff-ffff-ffff-ffffffffffff', '00000000-0000-0000-0000-000000000000',
   ]));

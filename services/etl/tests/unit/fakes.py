@@ -1,4 +1,5 @@
 """In-memory stand-ins for ClickHouse, Kafka and the Schema Registry used by the ETL unit tests."""
+
 from __future__ import annotations
 
 import io
@@ -17,8 +18,13 @@ from confluent_kafka.schema_registry import Schema
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.serialization import SerializationError
 
-AVRO_SCHEMA = (Path(__file__).resolve().parents[4] / "infrastructure" / "kafka" / "schemas"
-               / "transaction_event.avsc").read_text(encoding="utf-8")
+AVRO_SCHEMA = (
+    Path(__file__).resolve().parents[4]
+    / "infrastructure"
+    / "kafka"
+    / "schemas"
+    / "transaction_event.avsc"
+).read_text(encoding="utf-8")
 SCHEMA_ID = 1
 STRING_SCHEMA_ID = 2  # a registered non-record schema ("string")
 
@@ -33,6 +39,7 @@ def _ch_error(code: int, text: str) -> DatabaseError:
         f"Received ClickHouse exception, code: {code}, server response: "
         f"Code: {code}. DB::Exception: {text}. (version 24.3.18.7 (official build))"
     )
+
 
 # system.columns of ``transactions_buffer`` as created by migration 003.
 BUFFER_COLUMNS: list[tuple[str, str, str]] = [
@@ -84,7 +91,8 @@ class FakeClickHouse:
             self.existing_queries.append(parameters)
             ids, lo, hi = set(parameters["ids"]), parameters["lo"], parameters["hi"]
             found = {
-                r["transaction_id"] for r in self.raw
+                r["transaction_id"]
+                for r in self.raw
                 if r["transaction_id"] in ids and lo <= r["transaction_date"].date() <= hi
             }
             return SimpleNamespace(result_rows=[(tid,) for tid in sorted(found)])
@@ -97,14 +105,19 @@ class FakeClickHouse:
         self.calls.append("insert")
         if self.fail_next_inserts:
             self.fail_next_inserts -= 1
-            raise OperationalError("Error HTTPConnectionPool(host='clickhouse', port=8123): "
-                                   "Max retries exceeded ([Errno 111] Connection refused)")
+            raise OperationalError(
+                "Error HTTPConnectionPool(host='clickhouse', port=8123): "
+                "Max retries exceeded ([Errno 111] Connection refused)"
+            )
         assert table == "transactions_buffer"
         insertable = {n for n, _t, kind in self.columns if kind not in ("MATERIALIZED", "ALIAS")}
         unknown = [c for c in arrow_table.column_names if c not in insertable]
         if unknown:
-            raise _ch_error(16, f"No such column {unknown[0]} in table "
-                                "cashback.transactions_buffer. (NO_SUCH_COLUMN_IN_TABLE)")
+            raise _ch_error(
+                16,
+                f"No such column {unknown[0]} in table "
+                "cashback.transactions_buffer. (NO_SUCH_COLUMN_IN_TABLE)",
+            )
         rows = arrow_table.to_pylist()
         for row in rows:  # the whole INSERT fails on the first bad value
             self._check_values(row)
@@ -115,8 +128,11 @@ class FakeClickHouse:
         if row["transaction_id"] in self.reject_ids:
             raise _ch_error(6, f"Cannot parse input: row {row['transaction_id']}")
         if not _CH_UUID.fullmatch(str(row["user_id"])):
-            raise _ch_error(376, f"Cannot parse uuid {row['user_id']}: Cannot parse UUID "
-                                 "from String: while converting column `user_id`")
+            raise _ch_error(
+                376,
+                f"Cannot parse uuid {row['user_id']}: Cannot parse UUID "
+                "from String: while converting column `user_id`",
+            )
         if not _CH_DECIMAL.fullmatch(str(row["amount"])):
             raise _ch_error(6, f"Cannot parse string '{row['amount']}' as Decimal(15, 2)")
         if len(str(row["mcc_code"]).encode()) > 4:
@@ -153,8 +169,9 @@ def avro_value(record: Any, schema_id: int = SCHEMA_ID) -> bytes:
     return struct.pack(">bI", 0, schema_id) + buf.getvalue()
 
 
-def msg(record: dict, *, partition: int = 0, offset: int = 0,
-        topic: str = "transactions.raw") -> Msg:
+def msg(
+    record: dict, *, partition: int = 0, offset: int = 0, topic: str = "transactions.raw"
+) -> Msg:
     return Msg(topic, partition, offset, avro_value(record))
 
 
@@ -167,8 +184,10 @@ class FakeSchemaRegistry:
 
     def __init__(self, conf: Optional[dict] = None) -> None:
         self.conf = conf
-        self.schemas = {SCHEMA_ID: Schema(AVRO_SCHEMA, "AVRO"),
-                        STRING_SCHEMA_ID: Schema('"string"', "AVRO")}
+        self.schemas = {
+            SCHEMA_ID: Schema(AVRO_SCHEMA, "AVRO"),
+            STRING_SCHEMA_ID: Schema('"string"', "AVRO"),
+        }
         self.error: Optional[BaseException] = None
         self.calls = 0
 
@@ -202,8 +221,10 @@ class FakeAvroDeserializer:
         if data is None:
             return None
         if len(data) <= 5:
-            raise SerializationError(f"Expecting data framing of length 6 bytes or more "
-                                     f"but total data size is {len(data)} bytes")
+            raise SerializationError(
+                f"Expecting data framing of length 6 bytes or more "
+                f"but total data size is {len(data)} bytes"
+            )
         magic, schema_id = struct.unpack(">bI", data[:5])
         if magic != 0:
             raise SerializationError(f"Unexpected magic byte {magic}")
@@ -222,8 +243,13 @@ class FakeKafka:
     commit() call — ``None`` for the argument-less "commit all consumed".
     """
 
-    def __init__(self, batches: list[list[Msg]] | None = None, *,
-                 committed: dict | None = None, fail_commit: bool = False) -> None:
+    def __init__(
+        self,
+        batches: list[list[Msg]] | None = None,
+        *,
+        committed: dict | None = None,
+        fail_commit: bool = False,
+    ) -> None:
         self.batches = list(batches or [])
         self.group_committed: dict = dict(committed or {})
         self.fail_commit = fail_commit

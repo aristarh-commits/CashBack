@@ -1,35 +1,36 @@
-// @ts-nocheck
-/* eslint-disable */
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useMemo, useState } from "react";
 import * as Recharts from "recharts";
+import { MCC_CATEGORIES, computeActivityMatrix } from "@/data/mockData";
+import { Button, Card, LiveStatus, ProgressBar, StatCard, StatusBadge, Table, type TableColumn } from "../UI";
+import { trendLabel } from "../uiFormat";
+import type { UiCampaign } from "@/shared/api/adapters";
 import {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-} from "@/data/mockData";
-import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
-  Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
-  STATUS_CONFIG,
-} from "../UI";
-import { useLiveKpis, useLiveMatrix, useLiveTrend } from "@/shared/api/live";
+  panelState, useLiveKpis, useLiveMatrix, useLiveTrend, type PanelState,
+} from "@/shared/api/live";
+import { PERIOD_DAYS, type CurrentUser, type Period } from "@/shared/model";
 
-const AppData = {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-};
+/** Состояние панели; noperm — live без права «Аналитика» (B50). */
+type DashboardPanelState = PanelState | "noperm";
+type ChartRow = Record<string, string | number>;
+
+const fmt = (n: number) =>
+  n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : String(n);
+const fmtRub = (n: number) =>
+  n >= 1000000 ? "₽"+(n/1000000).toFixed(1)+"М" : "₽"+(n/1000).toFixed(0)+"К";
+
+/** Сводка «Все кампании»: активные и на паузе — как в /analytics/kpis. */
+const inTotals = (c: UiCampaign) => c.status === "active" || c.status === "paused";
 
 // ── Seed-based random (deterministic per seed) ─────────────────────────────
-function seededRng(seed) {
+function seededRng(seed: number) {
   let s = seed;
   return () => { s = (s * 16807 + 0) % 2147483647; return (s - 1) / 2147483646; };
 }
 
 // ── Generate trend data reactive to period + campaign filter ───────────────
-function buildTrendData(days, campaignMultiplier) {
+function buildTrendData(days: number, campaignMultiplier: number): ChartRow[] {
   const rng = seededRng(42 + days);
-  const data = [];
+  const data: ChartRow[] = [];
   const base = new Date("2026-04-01");
   base.setDate(base.getDate() + (30 - days));
   for (let i = 0; i < days; i++) {
@@ -47,57 +48,9 @@ function buildTrendData(days, campaignMultiplier) {
   return data;
 }
 
-// ── Build heatmap reactive to campaign filter + period ──────────────────────
-function buildHeatmap(campaignIds, allCampaigns, period = "30d") {
-  const BASE_HEATMAP = AppData.MCC_HEATMAP;
-
-  // Period maturity multiplier — shorter window = less mature response %
-  const periodMult = { "7d": 0.62, "30d": 1.00, "90d": 1.12 }[period] || 1;
-  const periodRng = seededRng(period === "7d" ? 7 : period === "90d" ? 91 : 31);
-
-  function applyPeriod(row) {
-    const segs = ["premium","mass","young","senior","business"];
-    const newRow = { category: row.category };
-    segs.forEach(s => {
-      const variation = 0.94 + periodRng() * 0.12; // small per-cell variation
-      newRow[s] = Math.max(0, Math.min(99, Math.round(row[s] * periodMult * variation)));
-    });
-    return newRow;
-  }
-
-  if (campaignIds === "all") return BASE_HEATMAP.map(applyPeriod);
-
-  const selectedCats = allCampaigns
-    .filter(c => campaignIds.includes(String(c.id)))
-    .flatMap(c => c.categories);
-
-  const catNameMap = {
-    "5411": "Супермаркеты", "5912": "Аптеки", "5541": "АЗС",
-    "5812": "Рестораны", "5045": "Электроника", "5600": "Одежда",
-    "4111": "Транспорт", "5999": "Прочая розница",
-  };
-  const boostedNames = new Set(selectedCats.map(c => catNameMap[c]).filter(Boolean));
-  const segs = ["premium","mass","young","senior","business"];
-
-  return BASE_HEATMAP.map(row => {
-    const catBoost = boostedNames.has(row.category) ? 1.15 : 0.80;
-    const newRow = { category: row.category };
-    segs.forEach(s => {
-      const variation = 0.94 + periodRng() * 0.12;
-      newRow[s] = Math.max(0, Math.min(99, Math.round(row[s] * catBoost * periodMult * variation)));
-    });
-    return newRow;
-  });
-}
-
 // ── Compute KPIs from campaign + period ────────────────────────────────────
-function computeKPIs(campaigns, campaignFilter, period) {
-  const periodMultipliers = { "7d": 0.23, "30d": 1, "90d": 2.8 };
-  const m = periodMultipliers[period] || 1;
-
-  const filtered = campaignFilter === "all"
-    ? campaigns.filter(c => c.status === "active" || c.status === "paused")
-    : campaigns.filter(c => campaignFilter.includes(String(c.id)));
+function computeKPIs(filtered: UiCampaign[], period: Period) {
+  const m = { "7d": 0.23, "30d": 1, "90d": 2.8 }[period];
 
   if (!filtered.length) return { reach: 0, spent: 0, budget: 0, ctr: 0, count: 0 };
 
@@ -108,32 +61,36 @@ function computeKPIs(campaigns, campaignFilter, period) {
   return { reach, spent, budget, ctr: isNaN(ctr) ? 0 : ctr, count: filtered.length };
 }
 
-function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
-  const { PERMISSIONS } = AppData;
-  const perms = PERMISSIONS[currentUser.role];
+function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }: {
+  onNavigate: (page: string) => void;
+  currentUser: CurrentUser;
+  campaigns: UiCampaign[];
+  isLive: boolean;
+}) {
+  const { perms } = currentUser;
 
-  const [period, setPeriod] = useState("30d");
+  const [period, setPeriod] = useState<Period>("30d");
   const [campaignFilter, setCampaignFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("active");
 
-  const periodDays = { "7d": 7, "30d": 30, "90d": 90 };
+  const periodDays = PERIOD_DAYS[period];
   // /analytics/* требуют право analytics (этап B): без него — клиентский
   // расчёт по кампаниям, а не 403 на каждом рендере дашборда.
-  const analyticsLive = !!isLive && !!perms?.analytics;
+  const analyticsLive = isLive && !!perms.analytics;
 
   // Live-матрица отклика из /analytics/segment-matrix (только когда API онлайн)
-  const liveMatrixQ = useLiveMatrix(periodDays[period] || 30, analyticsLive);
+  const liveMatrixQ = useLiveMatrix(periodDays, analyticsLive);
   // Live-динамика принятых из /analytics/daily-trend (фаза 16)
   const liveTrendQ = useLiveTrend(
-    campaignFilter !== "all" ? String(campaignFilter) : null,
-    periodDays[period] || 30,
+    campaignFilter !== "all" ? campaignFilter : null,
+    periodDays,
     analyticsLive,
   );
 
   // Campaigns available for filter
   const filterableCampaigns = CAMPAIGNS.filter(c => c.status !== "draft");
   const displayedCampaigns = useMemo(() => {
-    if (campaignFilter !== "all") return CAMPAIGNS.filter(c => campaignFilter.includes(String(c.id)));
+    if (campaignFilter !== "all") return CAMPAIGNS.filter(c => String(c.id) === campaignFilter);
     if (statusFilter === "all") return CAMPAIGNS;
     return CAMPAIGNS.filter(c => c.status === statusFilter);
   }, [CAMPAIGNS, campaignFilter, statusFilter]);
@@ -141,41 +98,57 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
   // Reactive KPIs: live — из /analytics/kpis (единый источник с аналитикой),
   // иначе клиентский расчёт по mock-кампаниям (фаза 24).
   const liveKpisQ = useLiveKpis(
-    campaignFilter !== "all" ? String(campaignFilter) : null,
-    periodDays[period] || 30, null, analyticsLive,
+    campaignFilter !== "all" ? campaignFilter : null,
+    periodDays, null, analyticsLive,
   );
   const liveKpis = isLive ? liveKpisQ.data : null;
-  const kpis = useMemo(() =>
-    liveKpis ?? computeKPIs(CAMPAIGNS, campaignFilter === "all" ? "all" : [campaignFilter], period),
-    [CAMPAIGNS, campaignFilter, period, liveKpis]
-  );
+  // B10 / B50: в live — только данные API; без права analytics — честное
+  // «нужно право», а не клиентская модель с множителями периода.
+  const NO_PERM = "noperm";
+  const kpisState: DashboardPanelState   = !isLive ? "ready" : analyticsLive ? panelState(liveKpisQ) : NO_PERM;
+  const trendState: DashboardPanelState  = !isLive ? "ready" : analyticsLive ? panelState(liveTrendQ) : NO_PERM;
+  const matrixState: DashboardPanelState = !isLive ? "ready"
+    : analyticsLive ? panelState(liveMatrixQ, d => !d?.rows?.length) : NO_PERM;
+  const kpis = useMemo(() => {
+    const sel = CAMPAIGNS.filter(
+      campaignFilter === "all" ? inTotals : c => String(c.id) === campaignFilter);
+    if (!isLive) return computeKPIs(sel, period);
+    if (liveKpis) return liveKpis;
+    // Без /kpis — только то, что есть в самих кампаниях: расход и бюджет
+    // за всё время (охват и CTR без права analytics не показываем).
+    return {
+      reach: 0, ctr: 0, count: sel.length, trends: null,
+      spent: sel.reduce((sum, c) => sum + c.spent, 0),
+      budget: sel.reduce((sum, c) => sum + c.budget, 0),
+    };
+  }, [isLive, CAMPAIGNS, campaignFilter, period, liveKpis]);
+  const kpiReady = kpisState === "ready";
+  const kpiSub = (text: string) => ({
+    [NO_PERM]: "нужно право «Аналитика»", error: "ошибка загрузки", loading: "загрузка…",
+  } as Partial<Record<DashboardPanelState, string>>)[kpisState] ?? text;
 
-  // Reactive trend data: live-ряды из API, иначе — модельная динамика
+  // Reactive trend data: live-ряды из API, иначе — модельная динамика (демо)
   const liveTrend = isLive ? liveTrendQ.data : null;
   const trendData = useMemo(() => {
-    if (liveTrend?.length) return liveTrend;
-    const days = periodDays[period] || 30;
+    if (isLive) return liveTrend ?? [];
     const selectedCampaigns = campaignFilter === "all"
       ? CAMPAIGNS.filter(c => c.status === "active")
       : CAMPAIGNS.filter(c => String(c.id) === campaignFilter);
     // New campaign with no data → flat zero line
     const hasData = selectedCampaigns.length === 0 || selectedCampaigns.every(c => c.spent === 0 && c.ctr === 0);
-    if (hasData) return buildTrendData(days, 0);
+    if (hasData) return buildTrendData(periodDays, 0);
     const reachMultiplier = selectedCampaigns.reduce((s,c) => s + c.reach, 0) / 1016500;
-    return buildTrendData(days, Math.max(0.1, reachMultiplier));
-  }, [CAMPAIGNS, period, campaignFilter, liveTrend]);
+    return buildTrendData(periodDays, Math.max(0.1, reachMultiplier));
+  }, [isLive, CAMPAIGNS, periodDays, campaignFilter, liveTrend]);
 
-  // Reactive heatmap: live-строки из API, иначе mock-матрица
+  // Reactive heatmap: live-строки из API, иначе mock-матрица (демо)
   const heatmapData = useMemo(() => {
-    if (isLive && liveMatrixQ.data?.rows?.length) return liveMatrixQ.data.rows;
+    if (isLive) return liveMatrixQ.data?.rows ?? [];
     const selectedCampaign = campaignFilter === "all"
       ? null
-      : CAMPAIGNS.find(c => String(c.id) === campaignFilter);
-    return AppData.computeActivityMatrix(selectedCampaign, period).rows;
+      : CAMPAIGNS.find(c => String(c.id) === campaignFilter) ?? null;
+    return computeActivityMatrix(selectedCampaign, period).rows;
   }, [CAMPAIGNS, campaignFilter, period, isLive, liveMatrixQ.data]);
-
-  const fmt = n => n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : String(n);
-  const fmtRub = n => n >= 1000000 ? "₽"+(n/1000000).toFixed(1)+"М" : "₽"+(n/1000).toFixed(0)+"К";
 
   // Trend direction changes with period
   const trendReach = period === "7d" ? 4.2  : period === "30d" ? 12.4  : 28.6;
@@ -192,7 +165,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
           <label style={{ fontSize: 11, fontWeight: 600, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px" }}>Кампания</label>
           <select value={campaignFilter} onChange={e => { setCampaignFilter(e.target.value); }}
             style={{ padding: "8px 12px", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13, fontFamily: "inherit", background: "white", color: "#0d1929", outline: "none", minWidth: 200 }}>
-            <option value="all">Все активные</option>
+            <option value="all">Все кампании</option>
             {filterableCampaigns.map(c => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
           </select>
         </div>
@@ -200,9 +173,9 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
         {/* Status filter (only when "all" campaigns) */}
         {campaignFilter === "all" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <label style={{ fontSize: 11, fontWeight: 600, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px" }}>Статус</label>
+            <label style={{ fontSize: 11, fontWeight: 600, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px" }}>Статус в списке</label>
             <div style={{ display: "flex", background: "#f8fafc", borderRadius: 8, padding: 3, border: "1px solid #e2e8f0" }}>
-              {[{ v: "active", l: "Активные" }, { v: "paused", l: "Паузa" }, { v: "all", l: "Все" }].map(f => (
+              {[{ v: "active", l: "Активные" }, { v: "paused", l: "Пауза" }, { v: "all", l: "Все" }].map(f => (
                 <button key={f.v} onClick={() => setStatusFilter(f.v)} style={{
                   padding: "6px 14px", borderRadius: 6, fontSize: 12, fontWeight: 600,
                   border: "none", cursor: "pointer", transition: "all 0.15s",
@@ -218,7 +191,7 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <label style={{ fontSize: 11, fontWeight: 600, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px" }}>Период</label>
           <div style={{ display: "flex", background: "#f8fafc", borderRadius: 8, padding: 3, border: "1px solid #e2e8f0" }}>
-            {[{ v: "7d", l: "7 дн." }, { v: "30d", l: "30 дн." }, { v: "90d", l: "90 дн." }].map(p => (
+            {([{ v: "7d", l: "7 дн." }, { v: "30d", l: "30 дн." }, { v: "90d", l: "90 дн." }] as const).map(p => (
               <button key={p.v} onClick={() => setPeriod(p.v)} style={{
                 padding: "6px 14px", borderRadius: 6, fontSize: 12, fontWeight: 600,
                 border: "none", cursor: "pointer", transition: "all 0.15s",
@@ -234,41 +207,55 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
         </div>
       </div>
 
+      {/* Ошибка /kpis — явная ошибка с повтором, а не «нет данных» (B10). */}
+      {kpisState === "error" && (
+        <LiveStatus state="error" onRetry={() => liveKpisQ.refetch()}
+          errorText="Сводные показатели не загрузились: сервер ответил ошибкой." />
+      )}
+
       {/* KPI Row — reactive. Фиктивные %-тренды скрываем в live-режиме. */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
         <StatCard
           label="Кампаний в выборке"
-          value={displayedCampaigns.length}
-          sub={`из ${CAMPAIGNS.length} всего`}
+          value={kpis.count}
+          sub={campaignFilter === "all"
+            ? `активные и на паузе, из ${CAMPAIGNS.length} всего` : `из ${CAMPAIGNS.length} всего`}
           color="oklch(0.65 0.18 230)" icon="megaphone"
         />
         <StatCard
           label="Охват аудитории"
-          value={fmt(kpis.reach)}
-          sub="уникальных клиентов"
-          trend={isLive ? liveKpis?.trends.reach : trendReach}
+          value={kpiReady ? fmt(kpis.reach) : "—"}
+          sub={kpiSub("уникальных клиентов")}
+          trend={!isLive ? trendReach : kpiReady ? liveKpis?.trends.reach : undefined}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 200)" icon="users"
         />
         <StatCard
           label="Израсходовано"
-          value={fmtRub(kpis.spent)}
-          sub={kpis.budget > 0 ? `из ${fmtRub(kpis.budget)} бюджета` : "бюджет не задан"}
-          trend={isLive ? liveKpis?.trends.spent : trendSpent}
+          value={kpiReady || kpisState === NO_PERM ? fmtRub(kpis.spent) : "—"}
+          sub={kpiReady || kpisState === NO_PERM
+            ? (kpis.budget > 0 ? `из ${fmtRub(kpis.budget)} бюджета` : "бюджет не задан")
+            : kpiSub("")}
+          trend={!isLive ? trendSpent : kpiReady ? liveKpis?.trends.spent : undefined}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 30)" icon="banknote"
         />
         <StatCard
           label="Средний CTR"
-          value={kpis.ctr.toFixed(1) + "%"}
-          sub="по выбранным кампаниям"
-          trend={isLive ? liveKpis?.trends.ctr : trendCTR}
+          value={kpiReady ? kpis.ctr.toFixed(1) + "%" : "—"}
+          sub={kpiSub("по выбранным кампаниям")}
+          trend={!isLive ? trendCTR : kpiReady ? liveKpis?.trends.ctr : undefined}
+          trendCaption={trendLabel(period)}
           color="oklch(0.65 0.18 160)" icon="target"
         />
       </div>
 
       {/* Trend Chart + Heatmap — reactive */}
       <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16 }}>
-        <TrendChart data={trendData} period={period} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} isLiveData={!!liveTrend?.length} />
-        <MccHeatmap data={heatmapData} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} />
+        <TrendChart data={trendData} period={period} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive} isLiveData={!!liveTrend?.length}
+          state={trendState} onRetry={() => liveTrendQ.refetch()} />
+        <MccHeatmap data={heatmapData} campaignFilter={campaignFilter} campaigns={CAMPAIGNS} isLive={isLive}
+          state={matrixState} onRetry={() => liveMatrixQ.refetch()} />
       </div>
 
       {/* Top Campaigns — reactive to status filter */}
@@ -284,25 +271,33 @@ function Dashboard({ onNavigate, currentUser, campaigns: CAMPAIGNS, isLive }) {
 }
 
 // ── Trend Chart ───────────────────────────────────────────────────────────────
-function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveData }) {
-  const colors = {
+function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveData, state, onRetry }: {
+  data: ChartRow[];
+  period: Period;
+  campaignFilter: string;
+  campaigns: UiCampaign[];
+  isLive: boolean;
+  isLiveData: boolean;
+  state: DashboardPanelState;
+  onRetry: () => void;
+}) {
+  const colors: Record<string, string> = {
     premium:  "oklch(0.65 0.18 230)",
     mass:     "oklch(0.65 0.18 160)",
     young:    "oklch(0.65 0.18 40)",
     senior:   "oklch(0.65 0.12 300)",
     business: "oklch(0.55 0.10 220)",
   };
-  const labels = {
+  const labels: Record<string, string> = {
     premium: "Премиум", mass: "Массовый", young: "Молодежь",
     senior: "Средний класс", business: "Бизнес",
   };
   // Модельные (демо) ряды содержат только 3 корзины — рисуем то, что есть.
   const activeKeys = Object.keys(colors).filter(k => data.some(row => row[k] != null));
-  const intervalMap = { 7: 1, 30: 4, 90: 9 };
-  const interval = intervalMap[data.length] || 4;
+  const interval = { 7: 1, 30: 4, 90: 9 }[data.length] ?? 4;
 
   const campaignName = campaignFilter !== "all"
-    ? (campaigns || []).find(c => String(c.id) === campaignFilter)?.name
+    ? campaigns.find(c => String(c.id) === campaignFilter)?.name
     : null;
 
   return (
@@ -311,9 +306,8 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
         <div>
           <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929" }}>Динамика принятых предложений</div>
           <div style={{ fontSize: 12, color: "#8896a8", marginTop: 2 }}>
-            {campaignName ? `Кампания: ${campaignName}` : `Последние ${data.length} дней`}
+            {campaignName ? `Кампания: ${campaignName}` : `Последние ${PERIOD_DAYS[period]} дней`}
             {isLive && isLiveData && <> · <strong style={{ color: "oklch(0.45 0.15 160)" }}>live API</strong></>}
-            {isLive && !isLiveData ? " · модельная динамика (демо)" : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
@@ -325,6 +319,11 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
           ))}
         </div>
       </div>
+      {state !== "ready" ? (
+        <LiveStatus state={state === "noperm" ? "empty" : state} onRetry={onRetry}
+          emptyText={state === "noperm" ? "Нужно право «Аналитика»" : "Нет принятых предложений за выбранный период"}
+          style={{ minHeight: 120, justifyContent: "center" }} />
+      ) : (
       <Recharts.ResponsiveContainer width="100%" height={220}>
         <Recharts.LineChart data={data} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
           <Recharts.CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
@@ -339,16 +338,24 @@ function TrendChart({ data, period, campaignFilter, campaigns, isLive, isLiveDat
           ))}
         </Recharts.LineChart>
       </Recharts.ResponsiveContainer>
+      )}
     </Card>
   );
 }
 
 // ── MCC Heatmap ───────────────────────────────────────────────────────────────
-function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
+function MccHeatmap({ data, campaignFilter, campaigns, isLive, state, onRetry }: {
+  data: ChartRow[];
+  campaignFilter: string;
+  campaigns: UiCampaign[];
+  isLive: boolean;
+  state: DashboardPanelState;
+  onRetry: () => void;
+}) {
   const segments = ["premium", "mass", "young", "senior", "business"];
-  const segLabels = { premium: "Прем", mass: "Масс", young: "Мол", senior: "Сред", business: "Бизн" };
+  const segLabels: Record<string, string> = { premium: "Прем", mass: "Масс", young: "Мол", senior: "Сред", business: "Бизн" };
 
-  function heatColor(v) {
+  function heatColor(v: number) {
     if (v >= 80) return { bg: "oklch(0.92 0.08 160)", color: "oklch(0.35 0.15 160)" };
     if (v >= 60) return { bg: "oklch(0.93 0.06 230)", color: "oklch(0.40 0.14 230)" };
     if (v >= 40) return { bg: "#f8fafc", color: "#64748b" };
@@ -356,19 +363,25 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
   }
 
   // Highlight categories from selected campaign
-  const selectedCats = new Set();
+  const selectedCats = new Set<string | number>();
   if (campaignFilter !== "all") {
-    const camp = (campaigns || []).find(c => String(c.id) === campaignFilter);
-    const catNameMap = { "5411":"Супермаркеты","5912":"Аптеки","5541":"АЗС","5812":"Рестораны","5045":"Электроника","5600":"Одежда","4111":"Транспорт" };
-    camp?.categories.forEach(code => { if (catNameMap[code]) selectedCats.add(catNameMap[code]); });
+    const camp = campaigns.find(c => String(c.id) === campaignFilter);
+    camp?.categories.forEach(code => {
+      const name = MCC_CATEGORIES.find(m => m.code === code)?.name;
+      if (name) selectedCats.add(name);
+    });
   }
 
   return (
     <Card style={{ padding: 24 }}>
       <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929", marginBottom: 4 }}>Активность по MCC</div>
       <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 16 }}>
-        {isLive ? "CTR по данным API, %" : campaignFilter !== "all" ? "По выбранной кампании" : "Тепловая карта отклика, %"}
+        {isLive ? "CTR по всем кампаниям (API), %" : campaignFilter !== "all" ? "По выбранной кампании" : "Тепловая карта отклика, %"}
       </div>
+      {state !== "ready" ? (
+        <LiveStatus state={state === "noperm" ? "empty" : state} onRetry={onRetry}
+          emptyText={state === "noperm" ? "Нужно право «Аналитика»" : "Нет показов предложений за выбранный период"} />
+      ) : (<>
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "2px", fontSize: 11 }}>
           <thead>
@@ -392,7 +405,7 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
                     {isHighlighted && "● "}{row.category}
                   </td>
                   {segments.map(s => {
-                    const v = row[s];
+                    const v = Number(row[s]);
                     const c = heatColor(v);
                     return (
                       <td key={s} style={{ textAlign: "center", paddingBottom: 3 }}>
@@ -425,14 +438,20 @@ function MccHeatmap({ data, campaignFilter, campaigns, isLive }) {
           </div>
         )}
       </div>
+      </>)}
     </Card>
   );
 }
 
 // ── Top Campaigns ─────────────────────────────────────────────────────────────
-function TopCampaigns({ campaigns, onNavigate, canCreate, statusFilter, campaignFilter }) {
+function TopCampaigns({ campaigns, onNavigate, canCreate, statusFilter, campaignFilter }: {
+  campaigns: UiCampaign[];
+  onNavigate: (page: string) => void;
+  canCreate: boolean;
+  statusFilter: string;
+  campaignFilter: string;
+}) {
   const sorted = [...campaigns].sort((a, b) => b.roi - a.roi).slice(0, 5);
-  const fmtRub = n => n >= 1000000 ? "₽"+(n/1000000).toFixed(1)+"М" : "₽"+(n/1000).toFixed(0)+"К";
 
   const title = campaignFilter !== "all"
     ? "Детали выбранной кампании"
@@ -440,28 +459,29 @@ function TopCampaigns({ campaigns, onNavigate, canCreate, statusFilter, campaign
     : statusFilter === "paused" ? "Приостановленные кампании"
     : "Все кампании по ROI";
 
-  const columns = [
-    { key: "name", label: "Кампания", render: (v, r) => (
+  const columns: TableColumn<UiCampaign>[] = [
+    { key: "name", label: "Кампания", render: (_, r) => (
       <div>
-        <div style={{ fontWeight: 600, color: "#0d1929", marginBottom: 2 }}>{v}</div>
+        <div style={{ fontWeight: 600, color: "#0d1929", marginBottom: 2 }}>{r.name}</div>
         <StatusBadge status={r.status} />
       </div>
     )},
-    { key: "cashbackRate", label: "Кэшбэк", align: "center", render: v => (
-      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color: "oklch(0.45 0.18 160)" }}>{v}%</span>
+    { key: "cashbackRate", label: "Кэшбэк", align: "center", render: (_, r) => (
+      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color: "oklch(0.45 0.18 160)" }}>{r.cashbackRate}%</span>
     )},
-    { key: "spent", label: "Расход / Бюджет", render: (v, r) => (
+    { key: "spent", label: "Расход / Бюджет", render: (_, r) => (
       <div style={{ minWidth: 140 }}>
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b", marginBottom: 4 }}>
-          <span>{fmtRub(v)}</span><span>{fmtRub(r.budget)}</span>
+          <span>{fmtRub(r.spent)}</span><span>{fmtRub(r.budget)}</span>
         </div>
-        <ProgressBar value={v} max={r.budget} color="oklch(0.65 0.18 230)" />
+        <ProgressBar value={r.spent} max={r.budget} color="oklch(0.65 0.18 230)" />
       </div>
     )},
-    { key: "ctr", label: "CTR", align: "center", render: v => (
-      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, color: "#374151" }}>{v > 0 ? v + "%" : "—"}</span>
+    { key: "ctr", label: "CTR", align: "center", render: (_, r) => (
+      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, color: "#374151" }}>{r.ctr > 0 ? r.ctr + "%" : "—"}</span>
     )},
-    { key: "roi", label: "ROI", align: "center", render: v => {
+    { key: "roi", label: "ROI", align: "center", render: (_, r) => {
+      const v = r.roi;
       const color = v >= 3 ? "oklch(0.45 0.18 160)" : v >= 2 ? "oklch(0.55 0.18 230)" : "#64748b";
       return <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color }}>{v > 0 ? v.toFixed(1)+"×" : "—"}</span>;
     }},

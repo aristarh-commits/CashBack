@@ -1,4 +1,5 @@
 """HTTP-тесты /auth/* (фаза 15, этап B) через настоящее приложение (см. conftest)."""
+
 from __future__ import annotations
 
 import json
@@ -18,14 +19,28 @@ _HASH_ADMIN = hash_password("admin-pass")
 _HASH_OTHER = hash_password("other-pass")
 
 
-def _user(email="admin@bank.ru", *, user_id=ADMIN_ID, role="ADMIN",
-          password_hash=_HASH_ADMIN, is_active=True, created_at=_T0,
-          must_change_password=False, token_version=0):
+def _user(
+    email="admin@bank.ru",
+    *,
+    user_id=ADMIN_ID,
+    role="ADMIN",
+    password_hash=_HASH_ADMIN,
+    is_active=True,
+    created_at=_T0,
+    must_change_password=False,
+    token_version=0,
+):
     return AdminUser(
-        user_id=user_id, email=email, password_hash=password_hash,
-        full_name=email.split("@")[0], role=role, is_active=is_active,
-        created_at=created_at, last_login_at=None,
-        must_change_password=must_change_password, token_version=token_version,
+        user_id=user_id,
+        email=email,
+        password_hash=password_hash,
+        full_name=email.split("@")[0],
+        role=role,
+        is_active=is_active,
+        created_at=created_at,
+        last_login_at=None,
+        must_change_password=must_change_password,
+        token_version=token_version,
     )
 
 
@@ -68,11 +83,14 @@ def test_login_email_is_case_insensitive(client, db):
     assert r.status_code == 200, r.text
 
 
-@pytest.mark.parametrize("email,password,is_active", [
-    ("admin@bank.ru", "wrong-pass", True),     # неверный пароль
-    ("ghost@bank.ru", "admin-pass", True),     # нет такого пользователя
-    ("admin@bank.ru", "admin-pass", False),    # деактивирован
-])
+@pytest.mark.parametrize(
+    "email,password,is_active",
+    [
+        ("admin@bank.ru", "wrong-pass", True),  # неверный пароль
+        ("ghost@bank.ru", "admin-pass", True),  # нет такого пользователя
+        ("admin@bank.ru", "admin-pass", False),  # деактивирован
+    ],
+)
 def test_login_failures_are_uniform_401(client, db, email, password, is_active):
     db.put(_user(is_active=is_active))
     r = _login(client, email=email, password=password)
@@ -137,8 +155,8 @@ def test_retry_after_is_the_remaining_window(client, db, redis):
     for _ in range(5):
         _login(client, password="wrong-pass")
     (key,) = (k for k in redis.data if k.startswith("auth:login_fail:"))
-    assert "admin@bank.ru" not in key              # email в ключе — хэш
-    redis.data[key] = (42, redis.data[key][1])     # окно частично истекло
+    assert "admin@bank.ru" not in key  # email в ключе — хэш
+    redis.data[key] = (42, redis.data[key][1])  # окно частично истекло
     r = _login(client, password="wrong-pass")
     assert r.status_code == 429 and r.headers["retry-after"] == "42"
 
@@ -153,8 +171,7 @@ def _behind_proxy(app, peer: str):
     from fastapi.testclient import TestClient
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-    return TestClient(ProxyHeadersMiddleware(app, trusted_hosts=PROXY_IP),
-                      client=(peer, 50000))
+    return TestClient(ProxyHeadersMiddleware(app, trusted_hosts=PROXY_IP), client=(peer, 50000))
 
 
 def test_throttle_counts_the_forwarded_client_behind_a_trusted_proxy(app, db, redis):
@@ -162,15 +179,22 @@ def test_throttle_counts_the_forwarded_client_behind_a_trusted_proxy(app, db, re
     proxy = _behind_proxy(app, PROXY_IP)
     attacker = {"X-Forwarded-For": "198.51.100.7"}
     for _ in range(5):
-        r = proxy.post("/auth/login", headers=attacker,
-                       json={"email": "admin@bank.ru", "password": "wrong-pass"})
+        r = proxy.post(
+            "/auth/login",
+            headers=attacker,
+            json={"email": "admin@bank.ru", "password": "wrong-pass"},
+        )
         assert r.status_code == 401
-    r = proxy.post("/auth/login", headers=attacker,
-                   json={"email": "admin@bank.ru", "password": "admin-pass"})
+    r = proxy.post(
+        "/auth/login", headers=attacker, json={"email": "admin@bank.ru", "password": "admin-pass"}
+    )
     assert r.status_code == 429
     # владелец за тем же прокси не заблокирован чужим перебором
-    r = proxy.post("/auth/login", headers={"X-Forwarded-For": "203.0.113.20"},
-                   json={"email": "admin@bank.ru", "password": "admin-pass"})
+    r = proxy.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "203.0.113.20"},
+        json={"email": "admin@bank.ru", "password": "admin-pass"},
+    )
     assert r.status_code == 200, r.text
     assert "auth:login_ip:198.51.100.7" in redis.data
     assert not any(k.endswith(PROXY_IP) for k in redis.data)
@@ -178,13 +202,19 @@ def test_throttle_counts_the_forwarded_client_behind_a_trusted_proxy(app, db, re
 
 def test_untrusted_peer_cannot_dodge_the_throttle_with_x_forwarded_for(app, db, redis):
     db.put(_user())
-    direct = _behind_proxy(app, "203.0.113.9")          # мимо прокси, на :8002
+    direct = _behind_proxy(app, "203.0.113.9")  # мимо прокси, на :8002
     for i in range(5):
-        r = direct.post("/auth/login", headers={"X-Forwarded-For": f"10.0.0.{i}"},
-                        json={"email": "admin@bank.ru", "password": "wrong-pass"})
+        r = direct.post(
+            "/auth/login",
+            headers={"X-Forwarded-For": f"10.0.0.{i}"},
+            json={"email": "admin@bank.ru", "password": "wrong-pass"},
+        )
         assert r.status_code == 401
-    r = direct.post("/auth/login", headers={"X-Forwarded-For": "10.0.0.99"},
-                    json={"email": "admin@bank.ru", "password": "wrong-pass"})
+    r = direct.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "10.0.0.99"},
+        json={"email": "admin@bank.ru", "password": "wrong-pass"},
+    )
     assert r.status_code == 429
     assert set(k.rsplit(":", 1)[1] for k in redis.data) == {"203.0.113.9"}
 
@@ -204,11 +234,11 @@ def test_throttle_window_is_set_once_and_repaired_if_lost(client, db, redis):
     db.put(_user())
     _login(client, password="wrong-pass")
     pair_key, ip_key = sorted(redis.data)
-    redis.data[pair_key] = (42, redis.data[pair_key][1])   # окно идёт
-    redis.data[ip_key] = (None, redis.data[ip_key][1])     # упал между INCR и EXPIRE
+    redis.data[pair_key] = (42, redis.data[pair_key][1])  # окно идёт
+    redis.data[ip_key] = (None, redis.data[ip_key][1])  # упал между INCR и EXPIRE
     _login(client, password="wrong-pass")
-    assert redis.data[pair_key] == (42, "2")               # не продлевается
-    assert redis.data[ip_key] == (900, "2")                # TTL восстановлен
+    assert redis.data[pair_key] == (42, "2")  # не продлевается
+    assert redis.data[ip_key] == (900, "2")  # TTL восстановлен
 
 
 def test_login_fails_open_when_redis_is_down(client, db, redis):
@@ -232,17 +262,22 @@ def test_login_without_redis_client_is_401_not_500(app, client, db):
 
 
 # ── bcrypt: ровно один раз, в пуле потоков (B35) ──────────────────────────────
-@pytest.mark.parametrize("email,password,is_active", [
-    ("admin@bank.ru", "admin-pass", True),
-    ("admin@bank.ru", "wrong-pass", True),
-    ("ghost@bank.ru", "admin-pass", True),
-    ("admin@bank.ru", "admin-pass", False),
-])
+@pytest.mark.parametrize(
+    "email,password,is_active",
+    [
+        ("admin@bank.ru", "admin-pass", True),
+        ("admin@bank.ru", "wrong-pass", True),
+        ("ghost@bank.ru", "admin-pass", True),
+        ("admin@bank.ru", "admin-pass", False),
+    ],
+)
 def test_login_runs_bcrypt_exactly_once_off_the_event_loop(
-        client, db, monkeypatch, email, password, is_active):
+    client, db, monkeypatch, email, password, is_active
+):
     import threading
 
     import bcrypt
+
     calls: list[tuple[bytes, str]] = []
     hashes: list[bytes] = []
     real_check, real_hash = bcrypt.checkpw, bcrypt.hashpw
@@ -266,11 +301,12 @@ def test_login_runs_bcrypt_exactly_once_off_the_event_loop(
         return await call_next(request)
 
     _login(client, email=email, password=password)
-    assert len(calls) == 1 and hashes == []       # ни второго хэша, ни соли
+    assert len(calls) == 1 and hashes == []  # ни второго хэша, ни соли
     hashed, thread = calls[0]
     assert thread != loop_thread[0]
     if email == "ghost@bank.ru":
         from app.security import DUMMY_PASSWORD_HASH
+
         assert hashed == DUMMY_PASSWORD_HASH.encode()
 
 
@@ -285,7 +321,7 @@ def test_refresh_rotates_and_keeps_family(client, db, redis):
     old = decode_token(first["refresh_token"], expected_type="refresh")
     new = decode_token(second["refresh_token"], expected_type="refresh")
     assert new["fam"] == old["fam"] and new["jti"] != old["jti"]
-    assert f"auth:refresh:{old['jti']}" not in redis.data       # использован
+    assert f"auth:refresh:{old['jti']}" not in redis.data  # использован
     assert f"auth:refresh:{new['jti']}" in redis.data
     claims = decode_token(second["access_token"], expected_type="access")
     assert claims["sub"] == str(user.user_id) and claims["role"] == "MARKETER"
@@ -294,8 +330,7 @@ def test_refresh_rotates_and_keeps_family(client, db, redis):
 def test_refresh_reuse_revokes_whole_family(client, db, redis):
     db.put(_user())
     first = _login(client).json()
-    second = client.post("/auth/refresh",
-                         json={"refresh_token": first["refresh_token"]}).json()
+    second = client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]}).json()
     # злоумышленник предъявляет украденный (уже обменянный) токен
     r = client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]})
     assert r.status_code == 401
@@ -321,12 +356,12 @@ def test_refresh_rejects_disabled_deleted_or_stale_version(client, db):
 
     user.is_active = True
     pair = _login(client).json()
-    user.token_version += 1                      # смена роли/пароля в другом месте
+    user.token_version += 1  # смена роли/пароля в другом месте
     r = client.post("/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert r.status_code == 401
 
     pair = _login(client).json()
-    db.tables[AdminUser].clear()                 # пользователь удалён
+    db.tables[AdminUser].clear()  # пользователь удалён
     r = client.post("/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert r.status_code == 401
 
@@ -374,23 +409,21 @@ def test_refresh_and_logout_need_jti_and_family(client, db, redis, missing):
     pair = _login(client).json()
     claims = decode_token(pair["refresh_token"], expected_type="refresh")
     del claims[missing]
-    token = jwt.encode(claims, get_settings().jwt_secret.get_secret_value(),
-                       algorithm="HS256")
+    token = jwt.encode(claims, get_settings().jwt_secret.get_secret_value(), algorithm="HS256")
     before = dict(redis.data)
     r = client.post("/auth/refresh", json={"refresh_token": token})
     assert r.status_code == 401
     r = client.post("/auth/logout", json={"refresh_token": token})
     assert r.status_code == 204
     if missing == "fam":
-        assert redis.data == before               # отзывать нечего
+        assert redis.data == before  # отзывать нечего
 
 
 # ── POST /auth/logout ─────────────────────────────────────────────────────────
 def test_logout_revokes_family(client, db, redis):
     db.put(_user())
     first = _login(client).json()
-    second = client.post("/auth/refresh",
-                         json={"refresh_token": first["refresh_token"]}).json()
+    second = client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]}).json()
     r = client.post("/auth/logout", json={"refresh_token": second["refresh_token"]})
     assert r.status_code == 204 and r.content == b""
     r = client.post("/auth/refresh", json={"refresh_token": second["refresh_token"]})
@@ -443,9 +476,12 @@ def test_me_admin_gets_profile_with_full_permissions(client, db, auth):
 def test_me_marketer_gets_permissions_from_role_table(client, db, auth):
     uid = uuid.uuid4()
     db.put(_user("m@bank.ru", user_id=uid, role="MARKETER"))
-    db.put(RolePermission(role="MARKETER",
-                          permissions={**{k: True for k in PERMISSION_KEYS},
-                                       "users": False, "analytics": False}))
+    db.put(
+        RolePermission(
+            role="MARKETER",
+            permissions={**{k: True for k in PERMISSION_KEYS}, "users": False, "analytics": False},
+        )
+    )
     r = client.get("/auth/me", headers=auth("MARKETER", user_id=str(uid)))
     assert r.status_code == 200, r.text
     perms = r.json()["permissions"]
@@ -454,7 +490,7 @@ def test_me_marketer_gets_permissions_from_role_table(client, db, auth):
 
 
 def test_me_for_deleted_user_is_401(client, db):
-    ghost = _user(user_id=uuid.uuid4())              # в БД его нет
+    ghost = _user(user_id=uuid.uuid4())  # в БД его нет
     r = client.get("/auth/me", headers=_bearer(make_access_token(ghost)))
     assert r.status_code == 401
     assert r.json()["detail"] == "token revoked"
@@ -466,21 +502,26 @@ def test_pwd_change_token_only_reaches_me_and_change_password(client, db):
     token = _login(client).json()["access_token"]
     me = client.get("/auth/me", headers=_bearer(token))
     assert me.status_code == 200 and me.json()["must_change_password"] is True
-    for method, path in [("GET", "/auth/users"), ("GET", "/roles/permissions"),
-                         ("GET", "/ml-limits"), ("GET", "/reference/segments")]:
+    for method, path in [
+        ("GET", "/auth/users"),
+        ("GET", "/roles/permissions"),
+        ("GET", "/ml-limits"),
+        ("GET", "/reference/segments"),
+    ]:
         r = client.request(method, path, headers=_bearer(token))
         assert r.status_code == 403, (path, r.text)
         assert r.json() == {"detail": "password change required"}
 
 
-def test_change_password_clears_flag_bumps_version_and_returns_new_pair(
-        client, db, redis):
+def test_change_password_clears_flag_bumps_version_and_returns_new_pair(client, db, redis):
     user = _user(must_change_password=True)
     db.put(user)
     old = _login(client).json()
-    r = client.post("/auth/change-password", headers=_bearer(old["access_token"]),
-                    json={"current_password": "admin-pass",
-                          "new_password": "Brand-new-passw0rd"})
+    r = client.post(
+        "/auth/change-password",
+        headers=_bearer(old["access_token"]),
+        json={"current_password": "admin-pass", "new_password": "Brand-new-passw0rd"},
+    )
     assert r.status_code == 200, r.text
     new = r.json()
     assert new["must_change_password"] is False and new["token_type"] == "bearer"
@@ -514,19 +555,24 @@ def test_change_password_wrong_current_is_401_and_throttled(client, db):
     assert user.token_version == 0
 
 
-@pytest.mark.parametrize("new_password,detail", [
-    ("admin@bank.ru", "password must differ from email"),
-    ("ADMIN@BANK.RU", "password must differ from email"),
-    ("please-change-me", "password is a known default"),
-    ("admin-pass-123", None),                               # годится
-])
+@pytest.mark.parametrize(
+    "new_password,detail",
+    [
+        ("admin@bank.ru", "password must differ from email"),
+        ("ADMIN@BANK.RU", "password must differ from email"),
+        ("please-change-me", "password is a known default"),
+        ("admin-pass-123", None),  # годится
+    ],
+)
 def test_change_password_policy(client, db, new_password, detail):
     user = _user(password_hash=hash_password("admin-pass-xyz"))
     db.put(user)
     token = _login(client, password="admin-pass-xyz").json()["access_token"]
-    r = client.post("/auth/change-password", headers=_bearer(token),
-                    json={"current_password": "admin-pass-xyz",
-                          "new_password": new_password})
+    r = client.post(
+        "/auth/change-password",
+        headers=_bearer(token),
+        json={"current_password": "admin-pass-xyz", "new_password": new_password},
+    )
     if detail is None:
         assert r.status_code == 200, r.text
     else:
@@ -539,21 +585,24 @@ def test_change_password_rejects_same_short_or_overlong(client, db):
     token = _login(client, password="same-password-1").json()["access_token"]
 
     def _change(new):
-        return client.post("/auth/change-password", headers=_bearer(token),
-                           json={"current_password": "same-password-1",
-                                 "new_password": new})
+        return client.post(
+            "/auth/change-password",
+            headers=_bearer(token),
+            json={"current_password": "same-password-1", "new_password": new},
+        )
 
     r = _change("same-password-1")
     assert r.status_code == 422
     assert r.json()["detail"] == "new password must differ from the current one"
-    assert _change("short-11chr").status_code == 422             # < 12 символов
-    r = _change("я" * 40)                                         # 80 байт > 72
+    assert _change("short-11chr").status_code == 422  # < 12 символов
+    r = _change("я" * 40)  # 80 байт > 72
     assert r.status_code == 422 and "72 bytes" in r.text
 
 
 def test_change_password_requires_token(client):
-    r = client.post("/auth/change-password",
-                    json={"current_password": "a", "new_password": "b" * 12})
+    r = client.post(
+        "/auth/change-password", json={"current_password": "a", "new_password": "b" * 12}
+    )
     assert r.status_code == 401
 
 
@@ -565,15 +614,20 @@ def test_demoted_admin_old_token_loses_admin_rights_immediately(client, db, auth
     stolen = _bearer(_login(client, "boss@bank.ru").json()["access_token"])
     assert client.get("/auth/users", headers=stolen).status_code == 200
 
-    r = client.patch(f"/auth/users/{victim_id}", headers=auth("ADMIN"),
-                     json={"role": "ANALYST"})
+    r = client.patch(f"/auth/users/{victim_id}", headers=auth("ADMIN"), json={"role": "ANALYST"})
     assert r.status_code == 200, r.text
     assert victim.token_version == 1
     # старый токен (клейм role=ADMIN) больше не принимается вовсе
-    r = client.post("/auth/users", headers=stolen, json={
-        "email": "evil@bank.ru", "password": "s3cret!", "full_name": "Evil",
-        "role": "ADMIN",
-    })
+    r = client.post(
+        "/auth/users",
+        headers=stolen,
+        json={
+            "email": "evil@bank.ru",
+            "password": "s3cret!",
+            "full_name": "Evil",
+            "role": "ADMIN",
+        },
+    )
     assert r.status_code == 401
     assert all(u.email != "evil@bank.ru" for u in db.rows(AdminUser))
 
@@ -591,8 +645,7 @@ def test_deactivated_admin_old_token_is_401(client, db, auth):
     victim_id = uuid.uuid4()
     db.put(_user("boss@bank.ru", user_id=victim_id))
     stolen = _bearer(_login(client, "boss@bank.ru").json()["access_token"])
-    r = client.patch(f"/auth/users/{victim_id}", headers=auth("ADMIN"),
-                     json={"is_active": False})
+    r = client.patch(f"/auth/users/{victim_id}", headers=auth("ADMIN"), json={"is_active": False})
     assert r.status_code == 200, r.text
     r = client.get("/auth/me", headers=stolen)
     assert r.status_code == 401 and r.json()["detail"] == "token revoked"
@@ -603,10 +656,12 @@ def test_password_reset_by_admin_revokes_sessions(client, db, auth):
     other = _user("m@bank.ru", user_id=uid, role="MARKETER", password_hash=_HASH_OTHER)
     db.put(other)
     pair = _login(client, "m@bank.ru", "other-pass").json()
-    r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"),
-                     json={"password": "brand-new"})
+    r = client.patch(
+        f"/auth/users/{uid}", headers=auth("ADMIN"), json={"password": "Brand-new-passw0rd"}
+    )
     assert r.status_code == 200, r.text
     assert other.token_version == 1 and other.password_changed_at is not None
+    assert other.must_change_password is True  # пароль знает и админ
     assert client.get("/auth/me", headers=_bearer(pair["access_token"])).status_code == 401
     r = client.post("/auth/refresh", json={"refresh_token": pair["refresh_token"]})
     assert r.status_code == 401
@@ -626,9 +681,11 @@ def test_change_password_after_a_concurrent_reset_is_401(client, db):
         user.password_hash, user.token_version = reset_hash, user.token_version + 1
 
     db.on_lock = admin_reset_commits_first
-    r = client.post("/auth/change-password", headers=_bearer(token),
-                    json={"current_password": "admin-pass",
-                          "new_password": "Attacker-chosen-42"})
+    r = client.post(
+        "/auth/change-password",
+        headers=_bearer(token),
+        json={"current_password": "admin-pass", "new_password": "Attacker-chosen-42"},
+    )
     assert r.status_code == 401 and r.json()["detail"] == "token revoked"
     assert user.password_hash == reset_hash and user.token_version == 1
     assert db.locked == [(AdminUser, ADMIN_ID)]
@@ -641,10 +698,10 @@ def test_admin_update_locks_the_target_row(client, db, auth):
     seen = []
     # Чужая смена пароля закоммичена раньше: правка видит её версию и
     # поднимает поверх неё (k+2), а не перезаписывает значением k+1.
-    db.on_lock = lambda: (seen.append(other.token_version),
-                          setattr(other, "token_version", 1))
-    r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"),
-                     json={"password": "brand-new"})
+    db.on_lock = lambda: (seen.append(other.token_version), setattr(other, "token_version", 1))
+    r = client.patch(
+        f"/auth/users/{uid}", headers=auth("ADMIN"), json={"password": "Brand-new-passw0rd"}
+    )
     assert r.status_code == 200, r.text
     assert db.locked == [(AdminUser, uid)] and seen == [0]
     assert other.token_version == 2
@@ -654,17 +711,23 @@ def test_name_change_keeps_sessions(client, db, auth):
     uid = uuid.uuid4()
     other = _user("m@bank.ru", user_id=uid, role="MARKETER")
     db.put(other)
-    r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"),
-                     json={"full_name": "Мария", "role": "MARKETER",
-                           "is_active": True})
+    r = client.patch(
+        f"/auth/users/{uid}",
+        headers=auth("ADMIN"),
+        json={"full_name": "Мария", "role": "MARKETER", "is_active": True},
+    )
     assert r.status_code == 200, r.text
     assert other.token_version == 0
 
 
 # ── GET /auth/users ───────────────────────────────────────────────────────────
 def test_list_users_admin_only(client, db, auth):
-    db.put(_user(), _user("a@bank.ru", user_id=uuid.uuid4(), role="ANALYST",
-                          created_at=_T0 + timedelta(days=1)))
+    db.put(
+        _user(),
+        _user(
+            "a@bank.ru", user_id=uuid.uuid4(), role="ANALYST", created_at=_T0 + timedelta(days=1)
+        ),
+    )
     r = client.get("/auth/users", headers=auth("ADMIN"))
     assert r.status_code == 200, r.text
     assert [u["email"] for u in r.json()] == ["admin@bank.ru", "a@bank.ru"]
@@ -678,42 +741,59 @@ def test_list_users_admin_only(client, db, auth):
 # ── POST /auth/users ──────────────────────────────────────────────────────────
 def test_create_user_hashes_password_and_normalises_email(client, db, auth):
     headers = auth("ADMIN")
-    r = client.post("/auth/users", headers=headers, json={
-        "email": "New@Bank.ru", "password": "s3cret!", "full_name": "Новый",
-        "role": "MARKETER",
-    })
+    r = client.post(
+        "/auth/users",
+        headers=headers,
+        json={
+            "email": "New@Bank.ru",
+            "password": "Temporary-pass-1",
+            "full_name": "Новый",
+            "role": "MARKETER",
+        },
+    )
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["email"] == "new@bank.ru" and body["role"] == "MARKETER"
-    assert body["is_active"] is True and body["must_change_password"] is False
+    assert body["is_active"] is True and body["must_change_password"] is True
     (stored,) = (u for u in db.rows(AdminUser) if u.email == "new@bank.ru")
-    assert stored.password_hash != "s3cret!"
-    assert verify_password("s3cret!", stored.password_hash)
+    assert stored.password_hash != "Temporary-pass-1"
+    assert verify_password("Temporary-pass-1", stored.password_hash)
     assert stored.token_version == 0
     assert db.commits == 1
 
 
 def test_create_user_rejects_password_over_bcrypt_limit(client, db, auth):
-    r = client.post("/auth/users", headers=auth("ADMIN"), json={
-        "email": "x@bank.ru", "password": "ж" * 40, "full_name": "X",
-    })
-    assert r.status_code == 422                       # было 500 (bcrypt ValueError)
+    r = client.post(
+        "/auth/users",
+        headers=auth("ADMIN"),
+        json={
+            "email": "x@bank.ru",
+            "password": "ж" * 40,
+            "full_name": "X",
+        },
+    )
+    assert r.status_code == 422  # было 500 (bcrypt ValueError)
     assert db.commits == 0
 
 
 def test_create_user_duplicate_email_is_409(client, db, auth):
     headers = auth("ADMIN")
-    r = client.post("/auth/users", headers=headers, json={
-        "email": "ADMIN@bank.ru", "password": "s3cret!", "full_name": "Дубль",
-    })
+    r = client.post(
+        "/auth/users",
+        headers=headers,
+        json={
+            "email": "ADMIN@bank.ru",
+            "password": "Temporary-pass-1",
+            "full_name": "Дубль",
+        },
+    )
     assert r.status_code == 409
     assert len(db.rows(AdminUser)) == 1 and db.commits == 0
 
 
 def test_create_user_validates_role_and_requires_admin(client, db, auth):
-    payload = {"email": "x@bank.ru", "password": "s3cret!", "full_name": "X"}
-    r = client.post("/auth/users", headers=auth("ADMIN"),
-                    json={**payload, "role": "ROOT"})
+    payload = {"email": "x@bank.ru", "password": "Temporary-pass-1", "full_name": "X"}
+    r = client.post("/auth/users", headers=auth("ADMIN"), json={**payload, "role": "ROOT"})
     assert r.status_code == 422
     r = client.post("/auth/users", headers=auth("MARKETER"), json=payload)
     assert r.status_code == 403
@@ -723,22 +803,26 @@ def test_create_user_validates_role_and_requires_admin(client, db, auth):
 # ── PATCH /auth/users/{id} ────────────────────────────────────────────────────
 def test_update_user_changes_role_status_and_password(client, db, auth):
     other_id = uuid.uuid4()
-    other = _user("m@bank.ru", user_id=other_id, role="MARKETER",
-                  password_hash=_HASH_OTHER)
+    other = _user("m@bank.ru", user_id=other_id, role="MARKETER", password_hash=_HASH_OTHER)
     db.put(_user(), other)
-    r = client.patch(f"/auth/users/{other_id}", headers=auth("ADMIN"), json={
-        "role": "ANALYST", "is_active": False, "password": "brand-new",
-    })
+    r = client.patch(
+        f"/auth/users/{other_id}",
+        headers=auth("ADMIN"),
+        json={
+            "role": "ANALYST",
+            "is_active": False,
+            "password": "Brand-new-passw0rd",
+        },
+    )
     assert r.status_code == 200, r.text
     assert r.json()["role"] == "ANALYST" and r.json()["is_active"] is False
-    assert verify_password("brand-new", other.password_hash)
-    assert other.token_version == 1                  # один bump на запрос
+    assert verify_password("Brand-new-passw0rd", other.password_hash)
+    assert other.token_version == 1  # один bump на запрос
     assert db.commits == 1
 
 
 def test_update_missing_user_is_404(client, auth):
-    r = client.patch(f"/auth/users/{uuid.uuid4()}", headers=auth("ADMIN"),
-                     json={"full_name": "X"})
+    r = client.patch(f"/auth/users/{uuid.uuid4()}", headers=auth("ADMIN"), json={"full_name": "X"})
     assert r.status_code == 404
 
 
@@ -746,8 +830,9 @@ def test_update_missing_user_is_404(client, auth):
 def test_admin_cannot_demote_or_deactivate_self(client, db, auth, patch):
     me = _user()
     db.put(me)
-    r = client.patch(f"/auth/users/{ADMIN_ID}",
-                     headers=auth("ADMIN", user_id=str(ADMIN_ID)), json=patch)
+    r = client.patch(
+        f"/auth/users/{ADMIN_ID}", headers=auth("ADMIN", user_id=str(ADMIN_ID)), json=patch
+    )
     assert r.status_code == 409
     assert me.role == "ADMIN" and me.is_active is True and db.commits == 0
     assert me.token_version == 0
@@ -756,15 +841,58 @@ def test_admin_cannot_demote_or_deactivate_self(client, db, auth, patch):
 def test_admin_can_edit_own_name(client, db, auth):
     me = _user()
     db.put(me)
-    r = client.patch(f"/auth/users/{ADMIN_ID}",
-                     headers=auth("ADMIN", user_id=str(ADMIN_ID)),
-                     json={"full_name": "Главный", "role": "ADMIN"})
+    r = client.patch(
+        f"/auth/users/{ADMIN_ID}",
+        headers=auth("ADMIN", user_id=str(ADMIN_ID)),
+        json={"full_name": "Главный", "role": "ADMIN"},
+    )
     assert r.status_code == 200, r.text
     assert me.full_name == "Главный" and me.token_version == 0
 
 
 def test_update_user_requires_admin(client, db, auth):
     db.put(_user())
-    r = client.patch(f"/auth/users/{ADMIN_ID}", headers=auth("MARKETER"),
-                     json={"full_name": "hack"})
+    r = client.patch(
+        f"/auth/users/{ADMIN_ID}", headers=auth("MARKETER"), json={"full_name": "hack"}
+    )
     assert r.status_code == 403
+
+
+def test_admin_changing_own_password_does_not_force_another_change(client, db, auth):
+    me = _user()
+    db.put(me)
+    r = client.patch(
+        f"/auth/users/{ADMIN_ID}",
+        headers=auth("ADMIN", user_id=str(ADMIN_ID)),
+        json={"password": "Brand-new-passw0rd"},
+    )
+    assert r.status_code == 200, r.text
+    assert me.must_change_password is False
+
+
+@pytest.mark.parametrize("password", ["s3cret!", "NEW@bank.ru.long", "dev-secret-change-me"])
+def test_admin_set_passwords_follow_the_policy(client, db, auth, password):
+    """Та же политика, что в /auth/change-password: раньше хватало шести
+    символов и проходили известные дефолты."""
+    headers = auth("ADMIN")
+    r = client.post(
+        "/auth/users",
+        headers=headers,
+        json={"email": "new@bank.ru.long", "password": password, "full_name": "X"},
+    )
+    assert r.status_code == 422, r.text
+    uid = uuid.uuid4()
+    target = _user("new@bank.ru.long", user_id=uid, role="ANALYST")
+    db.put(target)
+    r = client.patch(f"/auth/users/{uid}", headers=headers, json={"password": password})
+    assert r.status_code == 422, r.text
+    assert target.token_version == 0
+
+
+@pytest.mark.parametrize("field", ["full_name", "role", "is_active", "password"])
+def test_explicit_null_in_user_patch_is_422(client, db, auth, field):
+    uid = uuid.uuid4()
+    db.put(_user("m@bank.ru", user_id=uid, role="MARKETER"))
+    r = client.patch(f"/auth/users/{uid}", headers=auth("ADMIN"), json={field: None})
+    assert r.status_code == 422 and "must not be null" in r.text
+    assert db.commits == 0

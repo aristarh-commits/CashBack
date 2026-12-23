@@ -34,7 +34,9 @@ with `--proxy-headers --no-access-log`. Each service uses the same skeleton
 * Prometheus instrumentation via `prometheus-fastapi-instrumentator`
 * OpenTelemetry instrumentation when `OTEL_ENDPOINT` is set
 * health probes — `/health/live` (liveness) + `/health/ready`
-  (composite Postgres / Redis / ClickHouse / MLflow / model loaded)
+  (503 only when a hard dependency is down; soft ones — ClickHouse,
+  MLflow, Kafka, for the BFF also Redis and recommendation_api — give
+  `status: degraded` with HTTP 200 and `dependency_up` = 0)
 
 OpenAPI is auto-published at `/openapi.json` and consumed by the
 frontend's `scripts/generate-api-types.sh` (see ADR 0012).

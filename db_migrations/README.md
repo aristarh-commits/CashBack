@@ -62,6 +62,9 @@ plpgsql-функция `calculate_cashback(p_campaign_id, p_mcc, p_amount)` —
 ```
 db_migrations/
 ├── alembic.ini
+├── Dockerfile              # образ db-migrations (контекст сборки — корень)
+├── migrate.py              # его команда: upgrade | wait
+├── requirements.txt
 ├── README.md
 ├── migrations/
 │   ├── env.py
@@ -90,7 +93,7 @@ make migrate           # применит и Postgres, и ClickHouse мигра�
 ```bash
 # 1. виртуальное окружение
 python -m venv .venv && source .venv/bin/activate
-pip install "alembic==1.13.2" "SQLAlchemy==2.0.30" "psycopg2-binary==2.9.9"
+pip install -r requirements.txt
 
 # 2. накатить
 export POSTGRES_DSN="postgresql+psycopg2://cashback:cashback@localhost:5432/cashback"
@@ -102,6 +105,16 @@ alembic downgrade -1
 
 DSN можно задать переменной окружения `POSTGRES_DSN`; иначе берётся
 значение `sqlalchemy.url` из `alembic.ini`.
+
+### В Kubernetes
+
+Чарт запускает образ `db-migrations`: Job на каждую ревизию релиза —
+`migrate.py upgrade` (Alembic до head и SQL ClickHouse, под advisory lock),
+а поды сервисов ждут свою схему в initContainer (`migrate.py wait`). Старые
+поды в это время работают на новой схеме, поэтому миграция должна быть
+совместима с предыдущим релизом: удаление колонки или функции — релизом
+позже, чем код перестал её использовать. База новее образа (откат релиза)
+остаётся как есть.
 
 ## Обновление работающей системы до 009 (этап C)
 

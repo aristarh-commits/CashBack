@@ -11,6 +11,7 @@ upstream. ``JWT_SECRET`` (админские токены) клиентском�
 Константы сознательно продублированы в app/security.py recommendation_api:
 общего пакета у сервисов нет (ADR-0002).
 """
+
 from __future__ import annotations
 
 import time
@@ -45,9 +46,9 @@ class ServiceTokenProvider:
             "iat": int(issued.timestamp()),
             "exp": int((issued + timedelta(seconds=self._ttl)).timestamp()),
         }
-        self._token = jwt.encode(payload, self._secret, algorithm=ALGORITHM)
-        self._expires_at = now + self._ttl
-        return self._token
+        token = jwt.encode(payload, self._secret, algorithm=ALGORITHM)
+        self._token, self._expires_at = token, now + self._ttl
+        return token
 
     def auth_header(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token()}"}

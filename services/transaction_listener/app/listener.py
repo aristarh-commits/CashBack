@@ -31,6 +31,7 @@ ends in ``duplicate``:
 * a failed commit (e.g. during a rebalance) is logged and the loop goes on:
   the next commit supersedes it, a new owner re-reads from the last one.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -78,8 +79,7 @@ _HEADER_SIZE = 5
 _SR_SCHEMA_NOT_FOUND = 40403
 # HTTP stacks of the Schema Registry client (requests in older, httpx in
 # newer confluent-kafka releases).
-_TRANSPORT_MODULES = frozenset({"requests", "urllib3", "httpx", "httpcore",
-                                "httpx2", "httpcore2"})
+_TRANSPORT_MODULES = frozenset({"requests", "urllib3", "httpx", "httpcore", "httpx2", "httpcore2"})
 # Postgres errors about the data of THIS message: data exception (22…),
 # integrity constraint violation (23…). Every other SQLSTATE — connection
 # (08), rollback / deadlock / serialisation (40), resources (53), operator
@@ -165,10 +165,8 @@ class Transaction:
 def parse_transaction(evt: Any) -> Transaction:
     """A decoded TransactionEvent → :class:`Transaction`, or PermanentMessageError."""
     if not isinstance(evt, dict):
-        raise PermanentMessageError(
-            f"expected a TransactionEvent record, got {type(evt).__name__}")
-    missing = [f for f in REQUIRED_FIELDS
-               if not isinstance(evt.get(f), str) or not evt[f].strip()]
+        raise PermanentMessageError(f"expected a TransactionEvent record, got {type(evt).__name__}")
+    missing = [f for f in REQUIRED_FIELDS if not isinstance(evt.get(f), str) or not evt[f].strip()]
     if missing:
         raise PermanentMessageError(f"missing or empty fields: {', '.join(missing)}")
     try:
@@ -180,7 +178,8 @@ def parse_transaction(evt: Any) -> Transaction:
     transaction_at = parse_transaction_date(evt["transaction_date"])
     if transaction_at is None:
         raise PermanentMessageError(
-            f"transaction_date is not ISO-8601: {evt['transaction_date']!r}")
+            f"transaction_date is not ISO-8601: {evt['transaction_date']!r}"
+        )
     return Transaction(
         transaction_id=evt["transaction_id"].strip(),
         user_id=evt["user_id"].strip(),
@@ -213,9 +212,10 @@ class TransactionListener:
         self._settings = settings
         self._accrual = accrual_engine
         self._redis = redis_client
-        self._consumer: Optional[AIOKafkaConsumer] = None
-        self._registry: Optional[SchemaRegistryClient] = None
-        self._deserializer: Optional[AvroDeserializer] = None
+        # None — до start() и после остановки; методы ниже работают между ними.
+        self._consumer: Any = None  # AIOKafkaConsumer
+        self._registry: Any = None  # SchemaRegistryClient
+        self._deserializer: Any = None  # AvroDeserializer
         # The DLQ producer is injected (tests) or created, acks=all, on the
         # first dead letter and closed with the consumer.
         self._dlq_producer = dlq_producer
@@ -275,7 +275,8 @@ class TransactionListener:
             raise PermanentMessageError(reason) from exc
         if not isinstance(evt, dict):
             raise PermanentMessageError(
-                f"expected a TransactionEvent record, got {type(evt).__name__}")
+                f"expected a TransactionEvent record, got {type(evt).__name__}"
+            )
         return evt
 
     def _permanent_decode_failure(self, value: Any, exc: Exception) -> Optional[str]:
@@ -293,8 +294,10 @@ class TransactionListener:
         if not isinstance(value, bytes | bytearray):
             return f"value is not bytes: {type(value).__name__}"
         if len(value) <= _HEADER_SIZE or value[0] != _MAGIC_BYTE:
-            return (f"not in Schema Registry wire format (magic byte {_MAGIC_BYTE} + "
-                    f"4-byte schema id): {type(exc).__name__}: {exc}")
+            return (
+                f"not in Schema Registry wire format (magic byte {_MAGIC_BYTE} + "
+                f"4-byte schema id): {type(exc).__name__}: {exc}"
+            )
         schema_id = int.from_bytes(value[1:_HEADER_SIZE], "big")
         try:
             schema = self._registry.get_schema(schema_id)
@@ -309,8 +312,10 @@ class TransactionListener:
         try:
             fastavro.schemaless_reader(io.BytesIO(bytes(value[_HEADER_SIZE:])), writer)
         except Exception as decode_exc:  # noqa: BLE001 — local decode of the bytes only
-            return (f"Avro payload does not decode with schema id {schema_id}: "
-                    f"{type(decode_exc).__name__}: {decode_exc}")
+            return (
+                f"Avro payload does not decode with schema id {schema_id}: "
+                f"{type(decode_exc).__name__}: {decode_exc}"
+            )
         return None  # the payload is fine: the deserializer failed for another reason
 
     async def _process(self, msg: Any) -> str:
@@ -320,7 +325,8 @@ class TransactionListener:
 
         # ---- O(1) Redis check -----------------------------------------
         key = self._settings.accepted_offer_key_fmt.format(
-            user_id=tx.user_id, mcc_code=tx.mcc,
+            user_id=tx.user_id,
+            mcc_code=tx.mcc,
         )
         offer_payload = await self._redis.get(key)
         if not offer_payload:
@@ -370,7 +376,8 @@ class TransactionListener:
     async def _dlq(self) -> Any:
         if self._dlq_producer is None:
             producer = AIOKafkaProducer(
-                bootstrap_servers=self._settings.kafka_bootstrap_servers, acks="all",
+                bootstrap_servers=self._settings.kafka_bootstrap_servers,
+                acks="all",
             )
             await producer.start()
             self._dlq_producer = producer
@@ -385,10 +392,15 @@ class TransactionListener:
         admin = AIOKafkaAdminClient(bootstrap_servers=self._settings.kafka_bootstrap_servers)
         try:
             await admin.start()
-            response = await admin.create_topics([NewTopic(
-                topic, num_partitions=1,
-                replication_factor=self._settings.dlq_replication_factor,
-            )])
+            response = await admin.create_topics(
+                [
+                    NewTopic(
+                        topic,
+                        num_partitions=1,
+                        replication_factor=self._settings.dlq_replication_factor,
+                    )
+                ]
+            )
             for name, code, *_ in getattr(response, "topic_errors", ()):
                 if name == topic and code not in (0, _KAFKA_TOPIC_ALREADY_EXISTS):
                     log.warning("dlq_topic_create_failed", topic=topic, error_code=code)
@@ -403,18 +415,26 @@ class TransactionListener:
     async def _dead_letter(self, msg: Any, exc: BaseException) -> None:
         """Raw message + error to the DLQ, acknowledged before it is committed."""
         error = f"{type(exc).__name__}: {exc}"
-        headers = [*(getattr(msg, "headers", None) or ()),
-                   ("dlq.error", error.encode("utf-8")),
-                   ("dlq.source.topic", str(msg.topic).encode("utf-8")),
-                   ("dlq.source.partition", str(msg.partition).encode("utf-8")),
-                   ("dlq.source.offset", str(msg.offset).encode("utf-8")),
-                   ("dlq.consumer.group",
-                    self._settings.consumer_group_accrual.encode("utf-8"))]
+        headers = [
+            *(getattr(msg, "headers", None) or ()),
+            ("dlq.error", error.encode("utf-8")),
+            ("dlq.source.topic", str(msg.topic).encode("utf-8")),
+            ("dlq.source.partition", str(msg.partition).encode("utf-8")),
+            ("dlq.source.offset", str(msg.offset).encode("utf-8")),
+            ("dlq.consumer.group", self._settings.consumer_group_accrual.encode("utf-8")),
+        ]
         producer = await self._dlq()
-        await producer.send_and_wait(self._settings.dlq_topic, value=msg.value,
-                                     key=msg.key, headers=headers)
-        log.error("dead_lettered", topic=msg.topic, partition=msg.partition,
-                  offset=msg.offset, dlq=self._settings.dlq_topic, error=error)
+        await producer.send_and_wait(
+            self._settings.dlq_topic, value=msg.value, key=msg.key, headers=headers
+        )
+        log.error(
+            "dead_lettered",
+            topic=msg.topic,
+            partition=msg.partition,
+            offset=msg.offset,
+            dlq=self._settings.dlq_topic,
+            error=error,
+        )
 
     # ------------------------------------------------------------------
     async def _commit(self, offsets: dict[TopicPartition, int]) -> None:
@@ -426,16 +446,19 @@ class TransactionListener:
             # Not fatal: the next commit supersedes this one; a new owner of
             # the partition re-reads from the last commit (replays → duplicate).
             COMMIT_FAILURES.inc()
-            log.warning("commit_failed", error=f"{type(exc).__name__}: {exc}",
-                        offsets={f"{tp.topic}[{tp.partition}]": o
-                                 for tp, o in offsets.items()})
+            log.warning(
+                "commit_failed",
+                error=f"{type(exc).__name__}: {exc}",
+                offsets={f"{tp.topic}[{tp.partition}]": o for tp, o in offsets.items()},
+            )
 
     def _rewind(self, tp: TopicPartition, offset: int) -> None:
         try:
             self._consumer.seek(tp, offset)
         except Exception as exc:  # noqa: BLE001 — partition revoked meanwhile
-            log.warning("seek_failed", topic=tp.topic, partition=tp.partition,
-                        offset=offset, error=str(exc))
+            log.warning(
+                "seek_failed", topic=tp.topic, partition=tp.partition, offset=offset, error=str(exc)
+            )
 
     async def _process_batch(self, batch: dict[TopicPartition, list[Any]]) -> bool:
         """Process a polled batch; ``False`` if it stopped on a retryable failure."""
@@ -447,13 +470,18 @@ class TransactionListener:
                     outcome = await self._handle(msg)
                 except Exception as exc:  # noqa: BLE001 — retryable by _handle
                     RETRIES.inc()
-                    log.warning("accrual_retry", topic=tp.topic, partition=tp.partition,
-                                offset=msg.offset, retry_in=self._retry_delay,
-                                error=f"{type(exc).__name__}: {exc}")
+                    log.warning(
+                        "accrual_retry",
+                        topic=tp.topic,
+                        partition=tp.partition,
+                        offset=msg.offset,
+                        retry_in=self._retry_delay,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
                     # The consumer's position is already past the whole batch:
                     # without a seek the unprocessed records would be skipped.
                     self._rewind(tp, msg.offset)
-                    for later_tp, later_msgs in items[index + 1:]:
+                    for later_tp, later_msgs in items[index + 1 :]:
                         self._rewind(later_tp, later_msgs[0].offset)
                     await self._commit(done)
                     return False
@@ -481,7 +509,8 @@ class TransactionListener:
                     self._retry_delay = self._settings.retry_backoff_initial_s
                 else:
                     await self._pause(self._retry_delay)
-                    self._retry_delay = min(self._retry_delay * 2,
-                                            self._settings.retry_backoff_max_s)
+                    self._retry_delay = min(
+                        self._retry_delay * 2, self._settings.retry_backoff_max_s
+                    )
         finally:
             await self._close()

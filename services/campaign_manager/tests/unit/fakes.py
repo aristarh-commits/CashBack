@@ -1,4 +1,5 @@
 """Лёгкие фейки инфраструктуры для HTTP-тестов (см. conftest.py)."""
+
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -42,8 +43,8 @@ class FakeSession:
     def __init__(self) -> None:
         self.tables: dict[type, dict[Any, Any]] = {}
         self.commits = 0
-        self.gets: list[tuple[type, Any]] = []      # журнал запросов по PK
-        self.locked: list[tuple[type, Any]] = []    # журнал SELECT … FOR UPDATE
+        self.gets: list[tuple[type, Any]] = []  # журнал запросов по PK
+        self.locked: list[tuple[type, Any]] = []  # журнал SELECT … FOR UPDATE
         self.on_lock: Any = None
 
     # -- наполнение / проверки в тестах ------------------------------------
@@ -54,8 +55,7 @@ class FakeSession:
             # ``default=`` модели (token_version=0, is_active=True, …).
             for attr in mapper.column_attrs:
                 default = attr.columns[0].default
-                if (default is not None and default.is_scalar
-                        and getattr(obj, attr.key) is None):
+                if default is not None and default.is_scalar and getattr(obj, attr.key) is None:
                     setattr(obj, attr.key, default.arg)
             pk = mapper.primary_key[0].key
             self.tables.setdefault(type(obj), {})[getattr(obj, pk)] = obj
@@ -78,7 +78,7 @@ class FakeSession:
             assert crit.operator is operators.eq, f"unsupported WHERE: {crit}"
             col, value = crit.left.key, crit.right.value
             rows = [r for r in rows if getattr(r, col) == value]
-        if desc["expr"] is not model:                 # select(Model.col)
+        if desc["expr"] is not model:  # select(Model.col)
             rows = [getattr(r, desc["name"]) for r in rows]
         return FakeResult(rows)
 
@@ -95,9 +95,11 @@ class FakeSession:
 
 def fake_sessionmaker(session: FakeSession):
     """Аналог ``async_sessionmaker``: ``async with sm() as s`` → ``session``."""
+
     @asynccontextmanager
     async def _sm():
         yield session
+
     return _sm
 
 
@@ -108,7 +110,7 @@ class FakeRedis:
 
     def __init__(self, *, fail: bool = False, version: tuple[int, int] = (7, 2)) -> None:
         self.fail = fail
-        self.version = version          # EXPIRE … NX появился в Redis 7.0
+        self.version = version  # EXPIRE … NX появился в Redis 7.0
         self.data: dict[str, tuple[int | None, str]] = {}
 
     def _check(self) -> None:
@@ -119,11 +121,12 @@ class FakeRedis:
         self._check()
         self.data[key] = (ttl, value)
 
-    async def set(self, key: str, value: str, ex: int | None = None,
-                  nx: bool = False) -> bool | None:
+    async def set(
+        self, key: str, value: str, ex: int | None = None, nx: bool = False
+    ) -> bool | None:
         self._check()
         if nx and key in self.data:
-            return None                     # как redis-py: NX не сработал
+            return None  # как redis-py: NX не сработал
         self.data[key] = (ex, str(value))
         return True
 
@@ -221,5 +224,5 @@ class ScriptedSession:
 def sql(stmt) -> str:
     """Оператор SQLAlchemy → SQL диалекта Postgres с подставленными литералами."""
     from sqlalchemy.dialects import postgresql
-    return str(stmt.compile(dialect=postgresql.dialect(),
-                            compile_kwargs={"literal_binds": True}))
+
+    return str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))

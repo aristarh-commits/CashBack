@@ -114,7 +114,9 @@ def upgrade() -> None:
                 """
             ).bindparams(email=BOOTSTRAP_EMAIL)
         )
-        print(f"bootstrap admin password: {password}", flush=True)
+        # --sql пишет скрипт в тот же stdout: строка — комментарий в нём.
+        prefix = "-- " if op.get_context().as_sql else ""
+        print(f"{prefix}bootstrap admin password: {password}", flush=True)
 
 
 def downgrade() -> None:

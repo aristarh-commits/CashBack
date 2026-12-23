@@ -27,6 +27,18 @@
             ],
             "title": "Campaign Id"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
           "feature_values": {
             "additionalProperties": {
               "type": "number"
@@ -40,6 +52,17 @@
             ],
             "title": "Mcc Code",
             "type": "string"
+          },
+          "recommendation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendation Id"
           },
           "score": {
             "title": "Score",
@@ -78,6 +101,11 @@
             "default": 0,
             "title": "Candidates Considered",
             "type": "integer"
+          },
+          "cold_start": {
+            "default": false,
+            "title": "Cold Start",
+            "type": "boolean"
           },
           "confidence": {
             "default": 0.0,
@@ -241,7 +269,7 @@
     },
     "/health/ready": {
       "get": {
-        "description": "Composite readiness — checks all hard dependencies.",
+        "description": "503 only when a hard dependency is down; soft ones → ``degraded``.",
         "operationId": "ready_health_ready_get",
         "responses": {
           "200": {

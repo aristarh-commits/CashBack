@@ -1,4 +1,5 @@
 """FeatureStoreClient — Redis hot path with ClickHouse fallback."""
+
 from __future__ import annotations
 
 import asyncio
@@ -74,9 +75,7 @@ class FeatureStoreClient:
             return dict(zip(res.column_names, res.result_rows[0]))
 
         try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(_query), timeout=self._timeout
-            )
+            return await asyncio.wait_for(asyncio.to_thread(_query), timeout=self._timeout)
         except TimeoutError:
             log.warning("clickhouse_timeout user=%s", user_id)
             return None

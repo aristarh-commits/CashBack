@@ -126,10 +126,11 @@ export interface FunnelResponse {
 }
 
 // ── Aggregated KPIs (фаза 24) ───────────────────────────────────────────────
+/** % к предыдущему периоду; null — база слишком мала для сравнения (B11). */
 export interface KpiTrends {
-  reach: number;
-  spent: number;
-  ctr: number;
+  reach: number | null;
+  spent: number | null;
+  ctr: number | null;
 }
 
 export interface KpiResponse {
@@ -139,6 +140,7 @@ export interface KpiResponse {
   budget: string;
   avg_ctr: number;            // доля 0..1
   trends: KpiTrends;
+  accrued?: string;           // начислено за период (Decimal-строка, B50)
   has_data: boolean;
 }
 
@@ -148,6 +150,7 @@ export interface SegmentMatrixCell {
   impressions: number;
   accepted: number;
   ctr: number;
+  converted?: number;         // принятые и оплаченные (B50)
 }
 
 export interface CohortRetentionCell {
@@ -205,6 +208,8 @@ export interface ABVariantPayload {
   traffic_weight: number;
   strategy_class: string;
   strategy_params?: Record<string, unknown> | null;
+  /** Контроль эксперимента (B34); не указан ни у одного — первый вариант. */
+  is_control?: boolean;
 }
 
 export interface ABVariant extends ABVariantPayload {
@@ -247,6 +252,8 @@ export interface ABResults {
   p_value: number | null;
   confidence_interval: [number, number] | null;
   significance: 'significant' | 'trending' | 'no_data';
+  /** Кто значимо лучше (B34); null — значимой разницы нет. */
+  winner?: 'treatment' | 'control' | null;
 }
 
 // ── Recommendations / SHAP ──────────────────────────────────────────────────

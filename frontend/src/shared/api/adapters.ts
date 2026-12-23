@@ -5,13 +5,13 @@
  * Decimal-строками; UI — 5 именованными сегментами и числами. Все
  * преобразования собраны здесь, чтобы страницы не знали о wire-формате.
  */
-/* eslint-disable */
 import type {
   Campaign,
   CampaignCreatePayload,
   CampaignStats,
   FunnelResponse,
   MccCategoryRef,
+  RateTier,
   RecommendationResponse,
   SegmentMatrixCell,
   SegmentRef,
@@ -44,9 +44,17 @@ export function bucketsFromSegmentIds(ids: number[]): string[] {
   return SEGMENTS.map(s => s.id).filter(id => seen.has(id));
 }
 
-export function segmentIdsFromBuckets(buckets: string[]): number[] {
+export function segmentIdsFromBuckets(buckets: string[], original?: number[] | null): number[] {
+  // B51: у сегмента, выбранного и до правки, остаются ИСХОДНЫЕ децили —
+  // кампания на дециль 9 не расширяется до «премиума» 9–10 при сохранении
+  // черновика; новый сегмент в форме — все его децили.
+  const before = new Set(original ?? []);
+  const kept = new Set(bucketsFromSegmentIds(original ?? []));
   const out: number[] = [];
-  for (const b of buckets || []) out.push(...(SEGMENT_BUCKETS[b] ?? []));
+  for (const b of buckets || []) {
+    const ids = SEGMENT_BUCKETS[b] ?? [];
+    out.push(...(kept.has(b) ? ids.filter(id => before.has(id)) : ids));
+  }
   return [...new Set(out)].sort((a, b) => a - b);
 }
 
@@ -119,6 +127,10 @@ export interface UiCampaign {
   live?: boolean;
   /** Сырые децили — нужны для round-trip при редактировании черновика. */
   targetSegmentIds?: number[];
+  // B51: поля, которых нет в мастере, — сохраняются при правке черновика.
+  allowedChannels?: string[] | null;
+  requireExistingBehavior?: boolean;
+  rateTiers?: RateTier[] | null;
   // Поля визарда (фаза 22).
   autoPause?: boolean;
   rfmMin?: number;
@@ -135,6 +147,20 @@ export interface UiCampaign {
     revenue: number;
   };
 }
+
+/** Форма мастера: у новой кампании ещё нет id, расхода и статистики. */
+export type CampaignForm =
+  Omit<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>
+  & Partial<Pick<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>>;
+
+/** Лимиты ML по корзинам сегментов ({premium: {...}, ...}). */
+export type UiMlLimits = Record<string, {
+  minCashback: number;
+  maxCashback: number;
+  dailyBudget: number;
+  autoApprove: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+}>;
 
 export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCampaign {
   return {
@@ -156,6 +182,9 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     createdBy: 0,
     live: true,
     targetSegmentIds: c.target_segment_ids,
+    allowedChannels: c.allowed_channels ?? null,
+    requireExistingBehavior: c.require_existing_behavior ?? false,
+    rateTiers: c.rate_tiers ?? null,
     // Поля визарда (фаза 22) — для round-trip при редактировании черновика.
     autoPause: c.auto_pause ?? true,
     rfmMin: c.rfm_min ?? undefined,
@@ -181,7 +210,7 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
 }
 
 /** Форма мастера кампаний (Campaigns.tsx wizard) → payload API. */
-export function campaignToPayload(form: any): CampaignCreatePayload {
+export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
   const minTxRaw: Record<string, number> = form.minTxAmounts || {};
   const minTxValues = Object.values(minTxRaw).map(Number).filter(Number.isFinite);
   const minTx = minTxValues.length ? Math.min(...minTxValues) : (form.minTxAmount ?? null);
@@ -192,15 +221,17 @@ export function campaignToPayload(form: any): CampaignCreatePayload {
   }
   return {
     name: form.name,
-    target_segment_ids: segmentIdsFromBuckets(form.segments || []),
+    target_segment_ids: segmentIdsFromBuckets(form.segments || [], form.targetSegmentIds),
     cashback_rate: String(form.cashbackRate),
     min_transaction_amount: minTx != null ? String(minTx) : null,
     budget_total: String(form.budget),
     start_date: `${form.startDate}T00:00:00Z`,
     end_date: `${form.endDate}T23:59:59Z`,
-    allowed_channels: ['ONLINE', 'POS', 'MOBILE'],
-    require_existing_behavior: false,
-    rate_tiers: null,
+    // B51: мастер этих полей не показывает — у новой кампании значения по
+    // умолчанию, у редактируемой — как были (раньше правка их затирала).
+    allowed_channels: form.allowedChannels ?? ['ONLINE', 'POS', 'MOBILE'],
+    require_existing_behavior: form.requireExistingBehavior ?? false,
+    rate_tiers: form.rateTiers ?? null,
     mcc_codes: form.categories || [],
     // Поля визарда (фаза 22).
     daily_limit: form.dailyLimit != null ? String(form.dailyLimit) : null,
@@ -253,7 +284,9 @@ export interface UiKpis {
   spent: number;
   budget: number;
   ctr: number;              // в процентах (18.4)
-  trends: { reach: number; spent: number; ctr: number };
+  // % к предыдущему периоду; null — база мала для сравнения (B11) → «—».
+  trends: { reach: number | null; spent: number | null; ctr: number | null };
+  accrued: number;          // начислено за период и сегмент, ₽ (B50)
   hasData: boolean;
 }
 
@@ -265,10 +298,11 @@ export function kpiFromApi(resp: import('./types').KpiResponse): UiKpis {
     budget: num(resp.budget),
     ctr: Math.round((resp.avg_ctr ?? 0) * 1000) / 10,  // доля → %
     trends: {
-      reach: resp.trends?.reach ?? 0,
-      spent: resp.trends?.spent ?? 0,
-      ctr: resp.trends?.ctr ?? 0,
+      reach: resp.trends?.reach ?? null,
+      spent: resp.trends?.spent ?? null,
+      ctr: resp.trends?.ctr ?? null,
     },
+    accrued: num(resp.accrued ?? 0),
     hasData: !!resp.has_data,
   };
 }
@@ -289,7 +323,7 @@ export function trendFromApi(resp: import('./types').DailyTrendResponse):
         date: label, premium: 0, mass: 0, young: 0, senior: 0, business: 0,
       });
     }
-    (byDate.get(p.date) as any)[p.segment_bucket] = p.accepted;
+    byDate.get(p.date)![p.segment_bucket] = p.accepted;
   }
   return [...byDate.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -321,13 +355,19 @@ export function channelsFromApi(stats: import('./types').ChannelStats[]):
 export interface UiMatrix {
   segments: string[];
   categories: string[];
-  values: number[][]; // values[segmentIdx][categoryIdx], проценты 0–99
+  values: number[][]; // values[segmentIdx][categoryIdx], проценты 0–100
+  // Конверсия, % от принявших: оплаченные / принятые (B50; в демо — модель).
+  conversion?: number[][];
   rows: Array<Record<string, string | number>>; // формат MccHeatmap
 }
 
+const pct = (part: number, whole: number) =>
+  whole > 0 ? Math.max(0, Math.min(100, Math.round((part / whole) * 100))) : 0;
+
 /**
  * Сворачивает децильные ячейки бэкенда в матрицу «5 корзин × категории»,
- * где значение — CTR (%) с весом по показам.
+ * где значение — CTR (%) с весом по показам, а conversion — доля принятых
+ * предложений, по которым прошла покупка с кэшбэком.
  */
 export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
   if (!cells || cells.length === 0) return null;
@@ -338,25 +378,26 @@ export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
   const mccCodes = [...new Set(cells.map(c => c.mcc_code))].sort();
   const categories = mccCodes.map(mccName);
 
-  // (bucket, mcc) → {impressions, accepted}
-  const agg = new Map<string, { imp: number; acc: number }>();
+  // (bucket, mcc) → {impressions, accepted, converted}
+  const agg = new Map<string, { imp: number; acc: number; conv: number }>();
   for (const cell of cells) {
     const bucket = DECILE_TO_BUCKET[cell.segment_id];
     if (!bucket) continue;
     const key = `${bucket}|${cell.mcc_code}`;
-    const cur = agg.get(key) ?? { imp: 0, acc: 0 };
+    const cur = agg.get(key) ?? { imp: 0, acc: 0, conv: 0 };
     cur.imp += cell.impressions;
     cur.acc += cell.accepted;
+    cur.conv += cell.converted ?? 0;
     agg.set(key, cur);
   }
 
-  const values = bucketKeys.map(bucket =>
-    mccCodes.map(code => {
+  const grid = (f: (c: { imp: number; acc: number; conv: number }) => number) =>
+    bucketKeys.map(bucket => mccCodes.map(code => {
       const cur = agg.get(`${bucket}|${code}`);
-      if (!cur || cur.imp === 0) return 0;
-      return Math.max(0, Math.min(99, Math.round((cur.acc / cur.imp) * 100)));
-    }),
-  );
+      return cur ? f(cur) : 0;
+    }));
+  const values = grid(c => pct(c.acc, c.imp));
+  const conversion = grid(c => pct(c.conv, c.acc));
 
   const rows = mccCodes.map((code, ci) => {
     const row: Record<string, string | number> = { category: mccName(code) };
@@ -364,7 +405,7 @@ export function matrixFromApi(cells: SegmentMatrixCell[]): UiMatrix | null {
     return row;
   });
 
-  return { segments: bucketNames, categories, values, rows };
+  return { segments: bucketNames, categories, values, conversion, rows };
 }
 
 // ── SHAP-объяснения ─────────────────────────────────────────────────────────
@@ -418,34 +459,56 @@ export interface UiExplanation {
   modelVersion?: string | null;
 }
 
+const clampProb = (p: number) => Math.max(0.01, Math.min(0.99, p));
+const logit = (p: number) => Math.log(p / (1 - p));
+const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
+
 export function explanationFromApi(resp: RecommendationResponse): UiExplanation | null {
   const items = resp.recommendations || [];
   if (items.length === 0) return null;
   const top = items[0];
 
-  const values = (top as any).feature_values || {};
+  const values = top.feature_values || {};
   // Фаза 25: интерпретации признаков с сервера (magnitude+direction), иначе
   // общий текст по знаку вклада.
   const interp = resp.feature_interpretations || {};
-  const shap = Object.entries(top.top_factors || {})
-    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a))
-    .map(([feature, impact]) => ({
-      feature: humanizeFeature(feature),
-      // Фаза 18: API отдаёт сырые значения топ-факторов — форматируем
-      // по типу признака (суммы — ₽, доли — %, счётчики — штуки).
-      value: formatFeatureValue(feature, values[feature]),
-      shap: Math.round(impact * 1000) / 1000,
-      desc: interp[feature]
-        ?? (impact >= 0 ? 'повышает вероятность принятия' : 'снижает вероятность принятия'),
-    }));
+  // B51: SHAP TreeExplainer у LightGBM — в log-odds, а force plot и
+  // waterfall рисуют п.п. вероятности от базы к предсказанию. Переводим:
+  // вклад_i = shap_i · Δp / Δlogit (Δ — от базы к предсказанию), сумма всех
+  // признаков ровно = prediction − base; хвост вне топ-5 — «Остальные
+  // признаки», чтобы полоса сходилась к предсказанию.
+  const prediction = clampProb(top.score);
+  const factors = Object.entries(top.top_factors || {})
+    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a));
+  const logOddsSum = factors.reduce((acc, [, impact]) => acc + impact, 0);
+  const baseValue = resp.base_value != null
+    ? clampProb(resp.base_value)
+    : clampProb(sigmoid(logit(prediction) - logOddsSum));   // старый контракт
+  const dLogit = logit(prediction) - logit(baseValue);
+  const perLogit = Math.abs(dLogit) > 1e-6
+    ? (prediction - baseValue) / dLogit
+    : baseValue * (1 - baseValue);                            // dp/dlogit в базе
+  const shap = factors.map(([feature, impact]) => ({
+    feature: humanizeFeature(feature),
+    // Фаза 18: API отдаёт сырые значения топ-факторов — форматируем
+    // по типу признака (суммы — ₽, доли — %, счётчики — штуки).
+    value: formatFeatureValue(feature, values[feature]),
+    shap: Math.round(impact * perLogit * 10000) / 10000,
+    desc: interp[feature]
+      ?? (impact >= 0 ? 'повышает вероятность принятия' : 'снижает вероятность принятия'),
+  }));
+  const rest = Math.round((prediction - baseValue - shap.reduce((a, f) => a + f.shap, 0)) * 10000) / 10000;
+  if (Math.abs(rest) >= 0.001) {
+    shap.push({
+      feature: 'Остальные признаки',
+      value: '—',
+      shap: rest,
+      desc: 'суммарный вклад признаков вне топ-5',
+    });
+  }
 
-  const prediction = Math.max(0.01, Math.min(0.99, top.score));
   // Фаза 25: base_value/confidence/expected_roi/rationale/alt_recs — с сервера;
   // при их отсутствии (старый контракт) синтезируем на клиенте, как раньше.
-  const shapSum = shap.reduce((s, f) => s + f.shap, 0);
-  const baseValue = resp.base_value != null
-    ? Math.max(0.01, Math.min(0.99, resp.base_value))
-    : Math.max(0.01, Math.min(0.99, prediction - shapSum));
   const margin = items.length > 1 ? top.score - items[1].score : 0.2;
   const confidence = resp.confidence != null
     ? resp.confidence

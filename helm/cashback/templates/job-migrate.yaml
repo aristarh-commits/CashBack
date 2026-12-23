@@ -1,0 +1,39 @@
+{{- if .Values.migrations.enabled }}
+# DB migrations: Alembic (Postgres) + SQL files (ClickHouse). An ordinary Job,
+# not a Helm hook: a pre-install hook would run before the Secret and the demo
+# datastores exist, and with --wait a post-install one only after the services
+# are ready — which wait for the schema themselves (cashback.waitForSchema).
+# One Job per release revision: a Job's pod template is immutable.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "cashback.componentName" (dict "root" . "name" (printf "migrate-%d" (int .Release.Revision))) }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" "migrate") | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.migrations.retries }}
+  template:
+    metadata:
+      labels:
+        {{- include "cashback.commonLabels" (dict "root" . "component" "migrate") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "cashback.podDefaults" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.global.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "cashback.image" (dict "root" . "name" "db-migrations" "image" .Values.migrations.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          args: ["upgrade"]
+          envFrom:
+            - configMapRef: { name: {{ include "cashback.configMapName" . }} }
+            - secretRef:    { name: {{ include "cashback.secretName" . }} }
+          env:
+            # The migration that creates admin@bank.ru sets this password.
+            {{- include "cashback.authSecretEnv" (dict "root" . "key" "ADMIN_BOOTSTRAP_PASSWORD") | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+{{- end }}

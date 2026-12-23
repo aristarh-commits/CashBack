@@ -1,0 +1,4 @@
+# Чисто механические коммиты: GitHub скрывает их в blame сам, локально —
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+# ruff format по всему Python-коду (B17)
+c77dc9bdeb66cdd4963ed751087130597aafe860

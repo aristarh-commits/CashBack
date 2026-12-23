@@ -1,4 +1,5 @@
 """FastAPI entry-point for the Mobile BFF (port 8003)."""
+
 from __future__ import annotations
 
 import logging
@@ -21,7 +22,8 @@ from app.clients.recommendation_client import (
     RecommendationClient,
 )
 from app.config import Settings, get_settings
-from app.scheduling import SnoozeScheduler
+from app.connections import ProducerConnector
+from app.scheduling import OfferExpirySweeper
 
 log = structlog.get_logger("app.main")
 
@@ -47,12 +49,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     log.info("starting", port=settings.api_port)
 
     db_engine = create_async_engine(
-        settings.postgres_dsn, pool_pre_ping=True,
-        pool_size=10, max_overflow=20,
+        settings.postgres_dsn,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
     )
 
     from redis.asyncio import Redis
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    redis = Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
+        # и без него первый запрос каждого из них — ошибка (а паузы повторов по
+        # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+    )
 
     http_client = httpx.AsyncClient(timeout=settings.recommendation_timeout_seconds)
     breaker = CircuitBreaker(
@@ -60,6 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         reset_seconds=settings.circuit_breaker_reset_seconds,
     )
     from app.service_token import ServiceTokenProvider
+
     # B19: service-токен для rec_api подписывается SERVICE_JWT_SECRET;
     # JWT_SECRET (админские токены) у клиентского BFF отсутствует.
     service_tokens = ServiceTokenProvider(
@@ -74,30 +90,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         auth_header_provider=service_tokens.auth_header,
     )
 
-    kafka_producer: Any | None = None
-    try:
-        from aiokafka import AIOKafkaProducer
-        kafka_producer = AIOKafkaProducer(
-            bootstrap_servers=settings.kafka_bootstrap_servers,
-            compression_type="zstd",
-            linger_ms=20,
-            acks=1,
-        )
-        await kafka_producer.start()
-    except Exception as exc:  # noqa: BLE001
-        log.warning("kafka_producer_init_failed", error=str(exc))
-        kafka_producer = None
-
-    snooze = SnoozeScheduler(db_engine)
-    snooze.start()
+    sweeper = OfferExpirySweeper(db_engine, interval_seconds=settings.offer_expiry_sweep_seconds)
+    sweeper.start()
 
     app.state.settings = settings
     app.state.db_engine = db_engine
     app.state.redis = redis
     app.state.http_client = http_client
     app.state.recommendation_client = rec_client
-    app.state.kafka_producer = kafka_producer
-    app.state.snooze_scheduler = snooze
+    app.state.kafka_producer = None
+    app.state.offer_sweeper = sweeper
+
+    # Нет Kafka при старте — подключаемся в фоне, пока не получится (B14).
+    def _make_producer() -> Any:
+        from aiokafka import AIOKafkaProducer
+
+        return AIOKafkaProducer(
+            bootstrap_servers=settings.kafka_bootstrap_servers,
+            compression_type="zstd",
+            linger_ms=20,
+            acks=1,
+        )
+
+    producer_connector = ProducerConnector(
+        _make_producer, lambda p: setattr(app.state, "kafka_producer", p)
+    )
+    await producer_connector.start()
 
     log.info("startup_complete")
     try:
@@ -105,14 +123,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         log.info("shutting_down")
         try:
-            snooze.shutdown()
+            sweeper.shutdown()
         except Exception:
             pass
-        if kafka_producer is not None:
-            try:
-                await kafka_producer.stop()
-            except Exception:
-                pass
+        await producer_connector.stop()
         try:
             await http_client.aclose()
         except Exception:
@@ -132,8 +146,10 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Cashback Mobile BFF",
         version="0.1.0",
-        description=("Backend-for-Frontend for the mobile client. "
-                     "Wraps Recommendation API + Postgres + Redis."),
+        description=(
+            "Backend-for-Frontend for the mobile client. "
+            "Wraps Recommendation API + Postgres + Redis."
+        ),
         openapi_version="3.1.0",
         lifespan=lifespan,
     )

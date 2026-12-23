@@ -1,6 +1,8 @@
 """FastAPI entry-point for the Recommendation API."""
+
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
@@ -18,8 +20,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.api import health as health_router
 from app.api import recommendations as recommendations_router
 from app.bre.engine import BusinessRulesEngine
-from app.candidate_gen import CandidateGenerator
+from app.candidate_gen import CandidateGenerator, watch_retrieval
 from app.config import Settings, get_settings
+from app.connections import LazyClickHouse, ProducerConnector, clickhouse_factory
 from app.feature_store import FeatureStoreClient
 from app.model_registry import ModelWatcher
 
@@ -78,26 +81,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         level=settings.log_level,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
     )
-    log.info("starting", port=settings.api_port,
-             mlflow=settings.mlflow_tracking_uri)
+    log.info("starting", port=settings.api_port, mlflow=settings.mlflow_tracking_uri)
 
     # ---- Redis -------------------------------------------------------
     from redis.asyncio import Redis
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    redis = Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
+        # и без него первый запрос каждого из них — ошибка (а паузы повторов по
+        # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+    )
 
     # ---- ClickHouse (sync client; called via to_thread in feature_store) ---
-    import clickhouse_connect
-    ch_client: Any | None = None
-    try:
-        ch_client = clickhouse_connect.get_client(
-            host=settings.clickhouse_host,
-            port=settings.clickhouse_http_port,
-            username=settings.clickhouse_user,
-            password=settings.clickhouse_password,
-            database=settings.clickhouse_db,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("clickhouse_init_failed", error=str(exc))
+    # Подключается при первом обращении и повторяет попытки (B40): раньше
+    # сервис, поднявшийся раньше ClickHouse, оставался без него навсегда.
+    ch_client = LazyClickHouse(clickhouse_factory(settings))
 
     # ---- Postgres (async) -------------------------------------------
     db_engine = create_async_engine(
@@ -109,7 +113,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # ---- Feature store + BRE + candidate generator ------------------
     feature_store = FeatureStoreClient(
-        redis_client=redis, ch_client=ch_client,
+        redis_client=redis,
+        ch_client=ch_client,
         timeout_ms=settings.feature_store_timeout_ms,
     )
     bre = BusinessRulesEngine()
@@ -126,46 +131,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await model_watcher.start()
 
-    # ---- Try to load SVD++ embeddings from MLflow on startup -------
+    # ---- SVD++ embeddings: latest finished run, then poll (B41) ------
+    retrieval_stop = asyncio.Event()
+    retrieval_task: asyncio.Task | None = None
     try:
         import mlflow
         from mlflow.tracking import MlflowClient
+
         mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
         mc = MlflowClient()
-        try:
-            exp = mc.get_experiment_by_name(settings.retrieval_experiment)
-        except Exception:
-            exp = None
-        if exp is not None:
-            runs = mc.search_runs(
-                [exp.experiment_id],
-                order_by=["attributes.start_time DESC"],
-                max_results=1,
-            )
-            if runs:
-                await candidate_gen.load_from_mlflow(mc, runs[0].info.run_id)
+        await candidate_gen.refresh(mc, settings.retrieval_experiment)
         if not candidate_gen.loaded:
             log.warning("candidate_gen_running_with_popular_fallback_only")
+        retrieval_task = asyncio.create_task(
+            watch_retrieval(
+                candidate_gen,
+                mc,
+                settings.retrieval_experiment,
+                interval=settings.model_poll_interval_seconds,
+                stop=retrieval_stop,
+            ),
+            name="retrieval-watcher",
+        )
     except Exception as exc:  # noqa: BLE001
         log.warning("candidate_gen_init_failed", error=str(exc))
-
-    # ---- Kafka producer for recommendations.created events ----------
-    kafka_producer: Any | None = None
-    try:
-        from aiokafka import AIOKafkaProducer
-
-        kafka_producer = AIOKafkaProducer(
-            bootstrap_servers=settings.kafka_bootstrap_servers,
-            compression_type="zstd",
-            linger_ms=20,
-            acks=1,
-        )
-        await kafka_producer.start()
-        log.info("kafka_producer_started",
-                 topic=settings.recommendations_topic)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("kafka_producer_init_failed", error=str(exc))
-        kafka_producer = None
 
     # ---- Stash on app.state -----------------------------------------
     app.state.settings = settings
@@ -176,7 +165,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.candidate_gen = candidate_gen
     app.state.model_watcher = model_watcher
     app.state.bre = bre
-    app.state.kafka_producer = kafka_producer
+    app.state.kafka_producer = None
+
+    # ---- Kafka producer for recommendations.created events ----------
+    # Нет Kafka при старте — подключаемся в фоне, пока не получится (B14).
+    def _make_producer() -> Any:
+        from aiokafka import AIOKafkaProducer
+
+        return AIOKafkaProducer(
+            bootstrap_servers=settings.kafka_bootstrap_servers,
+            compression_type="zstd",
+            linger_ms=20,
+            acks=1,
+        )
+
+    producer_connector = ProducerConnector(
+        _make_producer, lambda p: setattr(app.state, "kafka_producer", p)
+    )
+    await producer_connector.start()
 
     log.info("startup_complete", model_version=model_watcher.version)
     try:
@@ -184,17 +190,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         log.info("shutting_down")
         await model_watcher.stop()
-        if kafka_producer is not None:
+        retrieval_stop.set()
+        if retrieval_task is not None:
+            retrieval_task.cancel()
             try:
-                await kafka_producer.stop()
-            except Exception:
+                await retrieval_task
+            except (asyncio.CancelledError, Exception):
                 pass
+        await producer_connector.stop()
         try:
             await redis.aclose()
         except Exception:
             pass
         try:
             await db_engine.dispose()
+        except Exception:
+            pass
+        try:
+            ch_client.close()
         except Exception:
             pass
 
@@ -208,7 +221,7 @@ def create_app() -> FastAPI:
         title="Cashback Recommendation API",
         version="0.1.0",
         description="Two-tier (SVD++ retrieval → LightGBM ranking) "
-                    "personalised cashback recommendations.",
+        "personalised cashback recommendations.",
         lifespan=lifespan,
     )
 

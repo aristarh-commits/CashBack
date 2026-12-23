@@ -55,6 +55,7 @@ Run headless::
            -u 1000 -r 100 -t 10m \\
            --host http://localhost
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -99,8 +100,9 @@ OFFER_USERS = itertools.cycle(USER_POOL[1::2] or USER_POOL)
 SERVICE_JWT_SECRET = auth_tokens.require_env("SERVICE_JWT_SECRET")
 MOBILE_JWT_SECRET = auth_tokens.require_env("MOBILE_JWT_SECRET")
 ADMIN_EMAIL = os.environ.get("LOAD_ADMIN_EMAIL", "admin@bank.ru")
-ADMIN_PASSWORD = (os.environ.get("LOAD_ADMIN_PASSWORD")
-                  or auth_tokens.require_env("ADMIN_BOOTSTRAP_PASSWORD"))
+ADMIN_PASSWORD = os.environ.get("LOAD_ADMIN_PASSWORD") or auth_tokens.require_env(
+    "ADMIN_BOOTSTRAP_PASSWORD"
+)
 # campaign_manager access tokens live 15 min (access_token_ttl_minutes).
 ADMIN_TOKEN_MAX_AGE_S = 10 * 60
 # Service tokens live 5 min (contract §2): renewed after 4.
@@ -115,15 +117,15 @@ def service_auth() -> dict[str, str]:
     age = time.monotonic() - float(_service_token["at"])
     if _service_token["token"] is None or age > SERVICE_TOKEN_MAX_AGE_S:
         _service_token["token"] = auth_tokens.service_token(
-            auth_tokens.ISSUER_MOBILE_API, secret=SERVICE_JWT_SECRET)
+            auth_tokens.ISSUER_MOBILE_API, secret=SERVICE_JWT_SECRET
+        )
         _service_token["at"] = time.monotonic()
     return auth_tokens.bearer(str(_service_token["token"]))
 
 
 def customer_auth(user_id: str) -> dict[str, str]:
     """The customer's own token (demo IdP): mobile_api serves only ``sub``."""
-    return auth_tokens.bearer(
-        auth_tokens.customer_token(user_id, secret=MOBILE_JWT_SECRET))
+    return auth_tokens.bearer(auth_tokens.customer_token(user_id, secret=MOBILE_JWT_SECRET))
 
 
 _admin_token: dict[str, object] = {"token": None, "at": 0.0}
@@ -156,15 +158,18 @@ def _expect_2xx(resp) -> bool:
 @events.init_command_line_parser.add_listener
 def _add_args(parser):
     parser.add_argument(
-        "--reco-base", default="http://localhost:8001",
+        "--reco-base",
+        default="http://localhost:8001",
         help="Recommendation API base URL",
     )
     parser.add_argument(
-        "--mobile-base", default="http://localhost:8003",
+        "--mobile-base",
+        default="http://localhost:8003",
         help="Mobile BFF base URL",
     )
     parser.add_argument(
-        "--campaign-base", default="http://localhost:8002",
+        "--campaign-base",
+        default="http://localhost:8002",
         help="Campaign Manager base URL",
     )
 
@@ -180,8 +185,8 @@ class CashbackUser(FastHttpUser):
         self.user_id = random.choice(RECO_USERS)
         # FastHttpUser exposes a single base host; we hit upstream services
         # directly with absolute URLs from the env.
-        self.reco_base     = self.environment.parsed_options.reco_base
-        self.mobile_base   = self.environment.parsed_options.mobile_base
+        self.reco_base = self.environment.parsed_options.reco_base
+        self.mobile_base = self.environment.parsed_options.mobile_base
         self.campaign_base = self.environment.parsed_options.campaign_base
         # The offer this user opened in the app (mobile_api recommendation_id),
         # the token of the customer it belongs to and whether it has been
@@ -196,8 +201,9 @@ class CashbackUser(FastHttpUser):
     @task(70)
     def get_recommendations(self) -> None:
         url = f"{self.reco_base}/recommendations/{self.user_id}?top_k=5"
-        with self.client.get(url, name="GET /recommendations/{id}",
-                             headers=service_auth(), catch_response=True) as resp:
+        with self.client.get(
+            url, name="GET /recommendations/{id}", headers=service_auth(), catch_response=True
+        ) as resp:
             if not _expect_2xx(resp):
                 return
             try:
@@ -220,8 +226,12 @@ class CashbackUser(FastHttpUser):
         user_id = next(OFFER_USERS)
         self.offer_auth = customer_auth(user_id)
         url = f"{self.mobile_base}/v1/mobile/recommendations/{user_id}?top_k=5"
-        with self.client.get(url, name="GET /v1/mobile/recommendations/{id}",
-                             headers=self.offer_auth, catch_response=True) as resp:
+        with self.client.get(
+            url,
+            name="GET /v1/mobile/recommendations/{id}",
+            headers=self.offer_auth,
+            catch_response=True,
+        ) as resp:
             if not _expect_2xx(resp):
                 return None
             try:
@@ -229,12 +239,15 @@ class CashbackUser(FastHttpUser):
             except Exception as exc:  # noqa: BLE001
                 resp.failure(f"bad payload: {exc}")
                 return None
-            offer_id = next((i["recommendation_id"] for i in items
-                             if i.get("recommendation_id")), None)
+            offer_id = next(
+                (i["recommendation_id"] for i in items if i.get("recommendation_id")), None
+            )
             if offer_id is None:
                 # No user id in the message: one aggregated line in the report.
-                resp.failure("no offer to accept: offer pool used up by the BRE "
-                             "frequency gate / anti-fatigue")
+                resp.failure(
+                    "no offer to accept: offer pool used up by the BRE "
+                    "frequency gate / anti-fatigue"
+                )
                 return None
             resp.success()
         return offer_id
@@ -249,9 +262,13 @@ class CashbackUser(FastHttpUser):
         url = f"{self.mobile_base}/v1/mobile/recommendations/{self.offer_id}/respond"
 
         if not self.offer_accepted:
-            with self.client.post(url, json={"action": "ACCEPTED"},
-                                  headers=self.offer_auth,
-                                  name="POST /respond", catch_response=True) as resp:
+            with self.client.post(
+                url,
+                json={"action": "ACCEPTED"},
+                headers=self.offer_auth,
+                name="POST /respond",
+                catch_response=True,
+            ) as resp:
                 if resp.status_code == 410:
                     # Expired between opening and accepting: a valid answer.
                     self.offer_id = None
@@ -267,14 +284,20 @@ class CashbackUser(FastHttpUser):
         # or 410 once it has expired — is the expected outcome; a 2xx would
         # mean a paid offer can be re-armed.
         self.offer_id = None
-        with self.client.post(url, json={"action": "ACCEPTED"},
-                              headers=self.offer_auth,
-                              name="POST /respond (repeat)", catch_response=True) as resp:
+        with self.client.post(
+            url,
+            json={"action": "ACCEPTED"},
+            headers=self.offer_auth,
+            name="POST /respond (repeat)",
+            catch_response=True,
+        ) as resp:
             if resp.status_code in (409, 410):
                 resp.success()
             else:
-                resp.failure(f"repeated accept answered HTTP {resp.status_code} "
-                             f"(expected 409/410): {(resp.text or '')[:200]}")
+                resp.failure(
+                    f"repeated accept answered HTTP {resp.status_code} "
+                    f"(expected 409/410): {(resp.text or '')[:200]}"
+                )
 
     # ------------------------------------------------------------------
     # 10 %  GET applicable campaigns
@@ -284,8 +307,10 @@ class CashbackUser(FastHttpUser):
         url = f"{self.campaign_base}/campaigns/applicable/{self.user_id}?limit=20"
         auth = {"Authorization": f"Bearer {admin_token(self.campaign_base)}"}
         with self.client.get(
-            url, name="GET /campaigns/applicable/{id}",
-            headers=auth, catch_response=True,
+            url,
+            name="GET /campaigns/applicable/{id}",
+            headers=auth,
+            catch_response=True,
         ) as resp:
             if _expect_2xx(resp):
                 resp.success()
@@ -302,17 +327,21 @@ try:
 except ImportError:
     LoadTestShape = None
 
-if LoadTestShape is not None and os.environ.get("LOAD_STEP_SHAPE", "").lower() in {"1", "true", "yes"}:
+if LoadTestShape is not None and os.environ.get("LOAD_STEP_SHAPE", "").lower() in {
+    "1",
+    "true",
+    "yes",
+}:
 
     class StepShape(LoadTestShape):
         """Stepwise ramp 100 → 1200 RPS over 10 minutes."""
 
         stages = [
-            {"duration":   60, "users":  100, "spawn_rate":  20},
-            {"duration":  180, "users":  300, "spawn_rate":  40},
-            {"duration":  300, "users":  600, "spawn_rate":  60},
-            {"duration":  420, "users":  900, "spawn_rate":  80},
-            {"duration":  600, "users": 1200, "spawn_rate": 100},
+            {"duration": 60, "users": 100, "spawn_rate": 20},
+            {"duration": 180, "users": 300, "spawn_rate": 40},
+            {"duration": 300, "users": 600, "spawn_rate": 60},
+            {"duration": 420, "users": 900, "spawn_rate": 80},
+            {"duration": 600, "users": 1200, "spawn_rate": 100},
         ]
 
         def tick(self):

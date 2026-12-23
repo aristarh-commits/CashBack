@@ -13,7 +13,6 @@ dependencies = [
     "asyncpg>=0.29.0",
     "alembic>=1.13.0",
     "redis[hiredis]>=5.0.0",
-    "clickhouse-connect>=0.7.0",
     "prometheus-fastapi-instrumentator>=7.0.0",
     "scipy>=1.11.0",
     "numpy>=1.26.0,<2.0",
@@ -54,19 +53,10 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
+# Весь сервис, без исключений (B48): непокрытый модуль должен быть виден.
 source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "alembic/*",
-    "app/__init__.py",
-    "app/api/__init__.py",
-    "app/api/health.py",
-    "app/api/analytics.py",
-    "app/api/ab_testing.py",
-    "app/models.py",
-    "app/schemas.py",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
 fail_under = 85

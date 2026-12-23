@@ -6,6 +6,7 @@ Settings требует сильный ``SERVICE_JWT_SECRET`` (stage B, B19): б
 тем секретом, которым приложение реально проверяет (``get_settings()``),
 — так тесты работают и с секретом, заданным снаружи (CI).
 """
+
 from __future__ import annotations
 
 import os
@@ -15,7 +16,8 @@ from collections.abc import Callable
 import pytest
 
 os.environ.setdefault(
-    "SERVICE_JWT_SECRET", "rec-api-tests-service-secret-0123456789abcdef",
+    "SERVICE_JWT_SECRET",
+    "rec-api-tests-service-secret-0123456789abcdef",
 )
 
 # Секрет админских токенов campaign_manager. Он нарочно лежит и в окружении
@@ -34,18 +36,30 @@ def mint() -> Callable[..., str]:
     from app.config import get_settings
     from jose import jwt
 
-    def _mint(*, iss: str | None = "mobile-api",
-              aud: str | None = "recommendation-api",
-              token_type: str | None = "service", ttl: int = 300,
-              secret: str | None = None, algorithm: str = "HS256",
-              drop: tuple[str, ...] = (), **extra) -> str:
+    def _mint(
+        *,
+        iss: str | None = "mobile-api",
+        aud: str | None = "recommendation-api",
+        token_type: str | None = "service",
+        ttl: int = 300,
+        secret: str | None = None,
+        algorithm: str = "HS256",
+        drop: tuple[str, ...] = (),
+        **extra,
+    ) -> str:
         now = int(time.time())
-        claims = {"iss": iss, "sub": iss, "aud": aud, "type": token_type,
-                  "iat": now, "exp": now + ttl, **extra}
+        claims = {
+            "iss": iss,
+            "sub": iss,
+            "aud": aud,
+            "type": token_type,
+            "iat": now,
+            "exp": now + ttl,
+            **extra,
+        }
         for name in drop:
             claims.pop(name, None)
-        key = (secret if secret is not None
-               else get_settings().service_jwt_secret.get_secret_value())
+        key = secret if secret is not None else get_settings().service_jwt_secret.get_secret_value()
         return jwt.encode(claims, key, algorithm=algorithm)
 
     return _mint
@@ -54,17 +68,32 @@ def mint() -> Callable[..., str]:
 @pytest.fixture()
 def admin_access_token(mint) -> str:
     """Админский access-токен в формате campaign_manager (контракт §2)."""
-    return mint(iss="cashback-campaign-manager", aud="cashback-admin",
-                token_type="access", ttl=900, secret=ADMIN_JWT_SECRET,
-                sub="00000000-0000-0000-0000-000000000001",
-                email="admin@bank.ru", role="ADMIN", ver=0, jti="j1",
-                pwd_change=False)
+    return mint(
+        iss="cashback-campaign-manager",
+        aud="cashback-admin",
+        token_type="access",
+        ttl=900,
+        secret=ADMIN_JWT_SECRET,
+        sub="00000000-0000-0000-0000-000000000001",
+        email="admin@bank.ru",
+        role="ADMIN",
+        ver=0,
+        jti="j1",
+        pwd_change=False,
+    )
 
 
 @pytest.fixture()
 def legacy_admin_access_token(mint) -> str:
     """Админский access-токен в прежнем формате (без iss/aud) — его старая
     проверка rec_api принимала: ключ JWT_SECRET был общим."""
-    return mint(token_type="access", ttl=900, secret=ADMIN_JWT_SECRET,
-                drop=("iss", "aud"), sub="00000000-0000-0000-0000-000000000001",
-                email="admin@bank.ru", role="ADMIN", jti="j1")
+    return mint(
+        token_type="access",
+        ttl=900,
+        secret=ADMIN_JWT_SECRET,
+        drop=("iss", "aud"),
+        sub="00000000-0000-0000-0000-000000000001",
+        email="admin@bank.ru",
+        role="ADMIN",
+        jti="j1",
+    )

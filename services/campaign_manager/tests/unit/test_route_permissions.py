@@ -10,6 +10,7 @@
 роль только с нужным правом проходит проверку. Плюс правила учёток ADMIN
 (право ``users`` делегируемо, роль ADMIN — нет).
 """
+
 from __future__ import annotations
 
 import inspect
@@ -88,8 +89,12 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
 # Служебные маршруты вне таблицы контракта — публичны сознательно: метаданные
 # сервиса, метрики Prometheus и схема/документация OpenAPI.
 INFRA_PUBLIC = {
-    ("GET", "/"), ("GET", "/metrics"), ("GET", "/openapi.json"),
-    ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc"),
+    ("GET", "/"),
+    ("GET", "/metrics"),
+    ("GET", "/openapi.json"),
+    ("GET", "/docs"),
+    ("GET", "/docs/oauth2-redirect"),
+    ("GET", "/redoc"),
 }
 # Единственные маршруты не-APIRoute — схема и документация FastAPI.
 # WebSocket, Mount, Host и т.п. зависимости-права не проверяют: такой маршрут
@@ -101,8 +106,9 @@ def _expected(method: str, path: str) -> frozenset[str] | None:
     if (method, path) in INFRA_PUBLIC:
         return PUBLIC
     for (m, pattern), req in EXPECTED.items():
-        if m == method and (pattern == path or (
-                pattern.endswith("/*") and path.startswith(pattern[:-1]))):
+        if m == method and (
+            pattern == path or (pattern.endswith("/*") and path.startswith(pattern[:-1]))
+        ):
             return req
     return None
 
@@ -115,7 +121,7 @@ def _calls(dependant: Dependant) -> Iterator[object]:
 
 def _requirement(route: Route) -> frozenset[str]:
     """Что проверяют зависимости маршрута (роутера и самого маршрута)."""
-    if not isinstance(route, APIRoute):          # /docs, /openapi.json …
+    if not isinstance(route, APIRoute):  # /docs, /openapi.json …
         return PUBLIC
     marks: set[str] = set()
     for call in _calls(route.dependant):
@@ -145,24 +151,25 @@ def _violations(app: FastAPI) -> list[str]:
     for method, path, route in _endpoints(app):
         expected, actual = _expected(method, path), _requirement(route)
         if expected is None:
-            out.append(f"{method} {path}: not in the permission table "
-                       f"(has {sorted(actual)})")
+            out.append(f"{method} {path}: not in the permission table " f"(has {sorted(actual)})")
         elif actual != expected:
-            out.append(f"{method} {path}: expected {sorted(expected)}, "
-                       f"got {sorted(actual)}")
+            out.append(f"{method} {path}: expected {sorted(expected)}, " f"got {sorted(actual)}")
         seen.add((method, path))
-    for (method, pattern) in EXPECTED:
-        if not any(m == method and (p == pattern or (
-                pattern.endswith("/*") and p.startswith(pattern[:-1])))
-                for m, p in seen):
+    for method, pattern in EXPECTED:
+        if not any(
+            m == method
+            and (p == pattern or (pattern.endswith("/*") and p.startswith(pattern[:-1])))
+            for m, p in seen
+        ):
             out.append(f"{method} {pattern}: in the table but no such route")
     for route in app.routes:
-        if isinstance(route, APIRoute) or (
-                type(route) is Route and route.path in DOCS_ROUTES):
+        if isinstance(route, APIRoute) or (type(route) is Route and route.path in DOCS_ROUTES):
             continue
         where = getattr(route, "path", None) or getattr(route, "host", "?")
-        out.append(f"{type(route).__name__} {where}: not an HTTP API route "
-                   f"(permissions are not checked)")
+        out.append(
+            f"{type(route).__name__} {where}: not an HTTP API route "
+            f"(permissions are not checked)"
+        )
     return out
 
 
@@ -195,8 +202,7 @@ def test_new_route_without_permission_breaks_the_check():
 
 def test_route_with_weaker_requirement_breaks_the_check():
     app = create_app()
-    (route,) = (r for r in app.routes
-                if isinstance(r, APIRoute) and r.path == "/analytics/kpis")
+    (route,) = (r for r in app.routes if isinstance(r, APIRoute) and r.path == "/analytics/kpis")
     app.router.routes.remove(route)
 
     @app.get("/analytics/kpis", dependencies=[Depends(get_current_user)])
@@ -208,8 +214,12 @@ def test_route_with_weaker_requirement_breaks_the_check():
 
 
 # ── поведение тех же маршрутов ────────────────────────────────────────────────
-_PATH_VALUES = {"campaign_id": str(uuid.uuid4()), "experiment_id": str(uuid.uuid4()),
-                "user_id": str(uuid.uuid4()), "role": "ANALYST"}
+_PATH_VALUES = {
+    "campaign_id": str(uuid.uuid4()),
+    "experiment_id": str(uuid.uuid4()),
+    "user_id": str(uuid.uuid4()),
+    "role": "ANALYST",
+}
 _GUARDED = [
     (method, path, _expected(method, path))
     for method, path, _ in _endpoints(create_app())
@@ -232,20 +242,25 @@ def raw_client(app) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-@pytest.mark.parametrize(("method", "path", "req"), _GUARDED,
-                         ids=[f"{m} {p}" for m, p, _ in _GUARDED])
+@pytest.mark.parametrize(
+    ("method", "path", "req"), _GUARDED, ids=[f"{m} {p}" for m, p, _ in _GUARDED]
+)
 def test_guarded_route_without_token_is_401(raw_client, method, path, req):
     assert raw_client.request(method, _url(path)).status_code == 401
 
 
-_PERM_ROUTES = [(m, p, mark.removeprefix("perm:"))
-                for m, p, r in _GUARDED for mark in r if mark.startswith("perm:")]
+_PERM_ROUTES = [
+    (m, p, mark.removeprefix("perm:"))
+    for m, p, r in _GUARDED
+    for mark in r
+    if mark.startswith("perm:")
+]
 
 
-@pytest.mark.parametrize(("method", "path", "key"), _PERM_ROUTES,
-                         ids=[f"{m} {p}" for m, p, _ in _PERM_ROUTES])
-def test_permission_route_checks_exactly_its_permission(raw_client, db, auth,
-                                                         method, path, key):
+@pytest.mark.parametrize(
+    ("method", "path", "key"), _PERM_ROUTES, ids=[f"{m} {p}" for m, p, _ in _PERM_ROUTES]
+)
+def test_permission_route_checks_exactly_its_permission(raw_client, db, auth, method, path, key):
     headers = auth("MARKETER")
     _grant(db, "MARKETER", {k: k != key for k in PERMISSION_KEYS})
     r = raw_client.request(method, _url(path), headers=headers)
@@ -254,14 +269,15 @@ def test_permission_route_checks_exactly_its_permission(raw_client, db, auth,
 
     _grant(db, "MARKETER", {k: k == key for k in PERMISSION_KEYS})
     r = raw_client.request(method, _url(path), headers=headers)
-    assert r.status_code not in (401, 403), r.text      # других прав не нужно
+    assert r.status_code not in (401, 403), r.text  # других прав не нужно
 
 
 _ADMIN_ROUTES = [(m, p) for m, p, r in _GUARDED if r == ROLE_ADMIN]
 
 
-@pytest.mark.parametrize(("method", "path"), _ADMIN_ROUTES,
-                         ids=[f"{m} {p}" for m, p in _ADMIN_ROUTES])
+@pytest.mark.parametrize(
+    ("method", "path"), _ADMIN_ROUTES, ids=[f"{m} {p}" for m, p in _ADMIN_ROUTES]
+)
 def test_admin_only_route_is_not_delegable(raw_client, db, auth, method, path):
     _grant(db, "MARKETER", {k: True for k in PERMISSION_KEYS})
     r = raw_client.request(method, _url(path), headers=auth("MARKETER"))
@@ -270,9 +286,16 @@ def test_admin_only_route_is_not_delegable(raw_client, db, auth, method, path):
     assert r.status_code not in (401, 403), r.text
 
 
-@pytest.mark.parametrize("path", ["/analytics/kpis", "/ml/customers",
-                                  f"/ml/explain/{uuid.uuid4()}", "/experiments",
-                                  "/ml-limits"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/analytics/kpis",
+        "/ml/customers",
+        f"/ml/explain/{uuid.uuid4()}",
+        "/experiments",
+        "/ml-limits",
+    ],
+)
 def test_marketer_with_default_permissions_gets_no_analytics(client, auth, path):
     """Атака из B35: MARKETER (analytics=false по умолчанию) читал отчёты и
     UUID клиентов — роутеры требовали только логин."""
@@ -282,7 +305,7 @@ def test_marketer_with_default_permissions_gets_no_analytics(client, auth, path)
 
 
 # ── учётки ADMIN: право users делегируемо, роль ADMIN — нет ──────────────────
-_PASSWORD = "s3cret-pass"
+_PASSWORD = "Temporary-pass-1"
 
 
 @pytest.fixture
@@ -293,31 +316,42 @@ def user_manager(db, auth) -> dict[str, str]:
 
 
 def _put_user(db, role: str) -> AdminUser:
-    user = AdminUser(user_id=uuid.uuid4(), email=f"{uuid.uuid4().hex[:8]}@bank.ru",
-                     password_hash="x", full_name=role.title(), role=role,
-                     created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    user = AdminUser(
+        user_id=uuid.uuid4(),
+        email=f"{uuid.uuid4().hex[:8]}@bank.ru",
+        password_hash="x",
+        full_name=role.title(),
+        role=role,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
     db.put(user)
     return user
 
 
-def test_users_permission_lets_non_admin_manage_non_admin_accounts(
-        client, db, user_manager):
+def test_users_permission_lets_non_admin_manage_non_admin_accounts(client, db, user_manager):
     assert client.get("/auth/users", headers=user_manager).status_code == 200
-    r = client.post("/auth/users", headers=user_manager, json={
-        "email": "new@bank.ru", "password": _PASSWORD, "full_name": "N",
-        "role": "ANALYST"})
+    r = client.post(
+        "/auth/users",
+        headers=user_manager,
+        json={"email": "new@bank.ru", "password": _PASSWORD, "full_name": "N", "role": "ANALYST"},
+    )
     assert r.status_code == 201, r.text
     target = _put_user(db, "ANALYST")
-    r = client.patch(f"/auth/users/{target.user_id}", headers=user_manager,
-                     json={"role": "MARKETER", "full_name": "Повышен"})
+    r = client.patch(
+        f"/auth/users/{target.user_id}",
+        headers=user_manager,
+        json={"role": "MARKETER", "full_name": "Повышен"},
+    )
     assert r.status_code == 200, r.text
     assert target.role == "MARKETER"
 
 
 def test_non_admin_cannot_create_admin(client, db, user_manager):
-    r = client.post("/auth/users", headers=user_manager, json={
-        "email": "evil@bank.ru", "password": _PASSWORD, "full_name": "E",
-        "role": "ADMIN"})
+    r = client.post(
+        "/auth/users",
+        headers=user_manager,
+        json={"email": "evil@bank.ru", "password": _PASSWORD, "full_name": "E", "role": "ADMIN"},
+    )
     assert r.status_code == 403
     assert all(u.email != "evil@bank.ru" for u in db.rows(AdminUser))
 
@@ -325,21 +359,21 @@ def test_non_admin_cannot_create_admin(client, db, user_manager):
 @pytest.mark.parametrize("target_role", ["ANALYST", "MARKETER"])
 def test_non_admin_cannot_promote_to_admin(client, db, user_manager, target_role):
     target = _put_user(db, target_role)
-    r = client.patch(f"/auth/users/{target.user_id}", headers=user_manager,
-                     json={"role": "ADMIN"})
+    r = client.patch(f"/auth/users/{target.user_id}", headers=user_manager, json={"role": "ADMIN"})
     assert r.status_code == 403
     assert target.role == target_role and target.token_version == 0
 
 
 def test_non_admin_cannot_promote_self(client, db, user_manager):
     me = db.tables[AdminUser][uuid.UUID("00000000-0000-0000-0000-000000000002")]
-    r = client.patch(f"/auth/users/{me.user_id}", headers=user_manager,
-                     json={"role": "ADMIN"})
+    r = client.patch(f"/auth/users/{me.user_id}", headers=user_manager, json={"role": "ADMIN"})
     assert r.status_code == 403 and me.role == "MARKETER"
 
 
-@pytest.mark.parametrize("patch", [{"is_active": False}, {"password": _PASSWORD},
-                                   {"full_name": "x"}, {"role": "ANALYST"}])
+@pytest.mark.parametrize(
+    "patch",
+    [{"is_active": False}, {"password": _PASSWORD}, {"full_name": "x"}, {"role": "ANALYST"}],
+)
 def test_non_admin_cannot_change_admin_account(client, db, user_manager, patch):
     admin = _put_user(db, "ADMIN")
     r = client.patch(f"/auth/users/{admin.user_id}", headers=user_manager, json=patch)
@@ -350,11 +384,12 @@ def test_non_admin_cannot_change_admin_account(client, db, user_manager, patch):
 
 def test_admin_can_create_and_promote_admins(client, db, auth):
     headers = auth("ADMIN")
-    r = client.post("/auth/users", headers=headers, json={
-        "email": "second@bank.ru", "password": _PASSWORD, "full_name": "S",
-        "role": "ADMIN"})
+    r = client.post(
+        "/auth/users",
+        headers=headers,
+        json={"email": "second@bank.ru", "password": _PASSWORD, "full_name": "S", "role": "ADMIN"},
+    )
     assert r.status_code == 201, r.text
     target = _put_user(db, "ANALYST")
-    r = client.patch(f"/auth/users/{target.user_id}", headers=headers,
-                     json={"role": "ADMIN"})
+    r = client.patch(f"/auth/users/{target.user_id}", headers=headers, json={"role": "ADMIN"})
     assert r.status_code == 200 and target.role == "ADMIN"

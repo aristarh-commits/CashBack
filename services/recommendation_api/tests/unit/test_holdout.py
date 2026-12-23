@@ -1,4 +1,5 @@
 """Unit tests for the synchronous holdout split (beyond-plan)."""
+
 from __future__ import annotations
 
 import pytest
@@ -6,15 +7,18 @@ from app.model_registry import LoadedModel, ModelWatcher, in_holdout
 
 
 def _model(version: str) -> LoadedModel:
-    return LoadedModel(model=object(), explainer=object(),
-                       version=version, feature_columns=[])
+    return LoadedModel(model=object(), explainer=object(), version=version, feature_columns=[])
 
 
 def _watcher(*, enabled=True, ratio=0.05) -> ModelWatcher:
-    w = ModelWatcher("uri", "cashback_lgbm_ranker",
-                     holdout_enabled=enabled, holdout_ratio=ratio,
-                     holdout_salt="test-salt")
-    w._loaded = _model("5")        # Production
+    w = ModelWatcher(
+        "uri",
+        "cashback_lgbm_ranker",
+        holdout_enabled=enabled,
+        holdout_ratio=ratio,
+        holdout_salt="test-salt",
+    )
+    w._loaded = _model("5")  # Production
     w._holdout_model = _model("4")  # предшественник
     return w
 

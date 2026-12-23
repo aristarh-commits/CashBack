@@ -1,52 +1,44 @@
-// @ts-nocheck
-/* eslint-disable */
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import * as Recharts from "recharts";
-import {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-} from "@/data/mockData";
-import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
-  Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
-  STATUS_CONFIG,
-} from "../UI";
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { Button, Input, ProgressBar, StatusBadge, Toast } from "../UI";
 import { Icon } from "../Icon";
-
-const AppData = {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-};
-
+import type { CampaignForm, UiCampaign } from "@/shared/api/adapters";
+import {
+  useReferenceData, type CampaignOps, type CurrentUser, type MccOption,
+  type Permissions, type SegmentOption, type ToastMessage,
+} from "@/shared/model";
 
 // «2026-07-01» → «01.07.2026» (даты кампаний в UI — дни, без часового пояса).
-const fmtDay = d => (d ? d.split("-").reverse().join(".") : d);
+const fmtDay = (d?: string) => (d ? d.split("-").reverse().join(".") : d);
 
 // B24: история — рекомендации или начисления (live: hasHistory из адаптера);
 // у демо-кампаний её признак — расход бюджета.
-const hasHistory = c => c.hasHistory ?? c.spent > 0;
+const hasHistory = (c: UiCampaign) => c.hasHistory ?? c.spent > 0;
+
+const fmt = (n: number) =>
+  n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : String(n);
+const fmtRubShort = (n: number) =>
+  n >= 1000000 ? "₽" + (n/1000000).toFixed(1) + "М" : "₽" + (n/1000).toFixed(0) + "К";
+const fmtRub = (n: number) => "₽" + n.toLocaleString("ru");
+/** Доля бюджета, %: у кампании без бюджета — 0, а не NaN. */
+const spentPct = (c: UiCampaign) => (c.budget > 0 ? Math.round(c.spent / c.budget * 100) : 0);
 
 // ── Campaigns List ─────────────────────────────────────────────────────────────
-function Campaigns({ currentUser, wizardVariant, campaigns, ops, segments, mccCategories }) {
-  // Фаза 21: справочники из единого источника (live → API, иначе mock).
-  // AppData здесь — страничный namespace-объект; проставляем до чтения ниже,
-  // чтобы все подкомпоненты (визард, шаги) видели актуальный справочник.
-  if (segments) AppData.SEGMENTS = segments;
-  if (mccCategories) AppData.MCC_CATEGORIES = mccCategories;
-  const { PERMISSIONS, SEGMENTS, MCC_CATEGORIES } = AppData;
+function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
+  currentUser: CurrentUser;
+  wizardVariant?: "steps" | "vertical";
+  campaigns: UiCampaign[];
+  ops: CampaignOps;
+}) {
+  const { segments, mccCategories } = useReferenceData();
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState<UiCampaign | null>(null);
   const [showWizard, setShowWizard] = useState(false);
-  const [editCampaign, setEditCampaign] = useState(null);
-  const [toast, setToast] = useState(null);
-  const perms = PERMISSIONS[currentUser.role];
-  const isLive = !!ops?.isLive;
-
-  const fmtRub = n => n >= 1000000 ? "₽" + (n/1000000).toFixed(1) + "М" : "₽" + (n/1000).toFixed(0) + "К";
-  const fmt = n => n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : n;
+  const [editCampaign, setEditCampaign] = useState<UiCampaign | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const { perms } = currentUser;
+  const { isLive } = ops;
 
   const STATUS_FILTERS = [
     { id: "all", label: "Все" },
@@ -63,7 +55,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops, segments, mccCa
   });
 
   // Возвращает true, если кампания записана (визард закрывается).
-  async function handleSaveCampaign(data) {
+  async function handleSaveCampaign(data: CampaignForm) {
     const isEdit = !!editCampaign;
     const res = await ops.save(data, isEdit);
     if (!res.saved) return false; // ошибка уже показана toast-интерцептором API-клиента
@@ -96,41 +88,41 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops, segments, mccCa
     return true;
   }
 
-  async function handleStatusChange(id, newStatus) {
+  async function handleStatusChange(id: UiCampaign["id"], newStatus: UiCampaign["status"]) {
     const res = await ops.changeStatus(id, newStatus);
     if (!res.changed) return;
-    const labels = { active: "запущена", paused: "приостановлена", completed: "завершена" };
+    const labels = { active: "запущена", paused: "приостановлена", completed: "завершена", draft: "обновлена" };
     const startDate = (campaigns.find(c => c.id === id) || selected)?.startDate;
     setToast({
       msg: res.startsInFuture
         ? `Кампания активирована — запустится ${fmtDay(startDate)}`
-        : `Кампания ${labels[newStatus] || "обновлена"}`,
+        : `Кампания ${labels[newStatus]}`,
       type: "success",
     });
     if (selected?.id === id) setSelected(s => ({ ...s, status: newStatus }));
   }
 
-  async function handleDelete(id) {
+  async function handleDelete(id: UiCampaign["id"]) {
     const ok = await ops.remove(id);
     if (!ok) return;
     setSelected(null);
     setToast({ msg: "Кампания удалена", type: "info" });
   }
 
-  async function handleArchive(id) {
+  async function handleArchive(id: UiCampaign["id"]) {
     const ok = await ops.archive(id);
     if (!ok) return;
     setSelected(null);
     setToast({ msg: "Кампания отправлена в архив", type: "info" });
   }
 
-  function toggleArchived(show) {
+  function toggleArchived(show: boolean) {
     ops.setShowArchived(show);
     if (!show && selected?.archivedAt) setSelected(null);
   }
 
-  const segName = id => SEGMENTS.find(s => s.id === id)?.name || id;
-  const mccName = code => MCC_CATEGORIES.find(m => m.code === code)?.name || code;
+  const segName = (id: string) => segments.find(s => s.id === id)?.name || id;
+  const mccName = (code: string) => mccCategories.find(m => m.code === code)?.name || code;
 
   return (
     <div style={{ display: "flex", gap: 20, height: "calc(100vh - 120px)" }}>
@@ -186,7 +178,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops, segments, mccCa
           )}
           {filtered.map(c => (
             <CampaignCard key={c.id} campaign={c} selected={selected?.id === c.id}
-              onClick={() => setSelected(c)} fmtRub={fmtRub} fmt={fmt} />
+              onClick={() => setSelected(c)} />
           ))}
         </div>
       </div>
@@ -204,8 +196,6 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops, segments, mccCa
           perms={perms}
           segName={segName}
           mccName={mccName}
-          fmtRub={fmtRub}
-          fmt={fmt}
           isLive={isLive}
         />
       ) : (
@@ -248,7 +238,9 @@ function ArchivedBadge() {
 }
 
 // ── Campaign Card ─────────────────────────────────────────────────────────────
-function CampaignCard({ campaign: c, selected, onClick, fmtRub, fmt }) {
+function CampaignCard({ campaign: c, selected, onClick }: {
+  campaign: UiCampaign; selected: boolean; onClick: () => void;
+}) {
   return (
     <div onClick={onClick} style={{
       background: "white", borderRadius: 10, padding: "16px 18px",
@@ -277,7 +269,7 @@ function CampaignCard({ campaign: c, selected, onClick, fmtRub, fmt }) {
         </div>
         <div>
           <div style={{ color: "#94a3b8", marginBottom: 1 }}>Расход</div>
-          <div style={{ fontWeight: 600, color: "#374151" }}>{fmtRub(c.spent)}</div>
+          <div style={{ fontWeight: 600, color: "#374151" }}>{fmtRubShort(c.spent)}</div>
         </div>
         <div>
           <div style={{ color: "#94a3b8", marginBottom: 1 }}>ROI</div>
@@ -294,8 +286,30 @@ function CampaignCard({ campaign: c, selected, onClick, fmtRub, fmt }) {
 }
 
 // ── Campaign Detail Panel ─────────────────────────────────────────────────────
-function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete, onArchive, perms, segName, mccName, fmtRub, fmt, isLive }) {
-  const [confirm, setConfirm] = useState(null); // "delete" | "archive" | null
+function DetailRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", padding: "10px 0", borderBottom: "1px solid #f8fafc" }}>
+      <span style={{ fontSize: 13, color: "#8896a8" }}>{label}</span>
+      <span style={{ fontSize: 13, fontWeight: 600, color: "#0d1929", textAlign: "right", maxWidth: "60%" }}>{value}</span>
+    </div>
+  );
+}
+
+interface CampaignDetailProps {
+  campaign: UiCampaign;
+  onClose: () => void;
+  onEdit: () => void;
+  onStatusChange: (id: UiCampaign["id"], newStatus: UiCampaign["status"]) => void;
+  onDelete: (id: UiCampaign["id"]) => void;
+  onArchive: (id: UiCampaign["id"]) => void;
+  perms: Permissions;
+  segName: (id: string) => string;
+  mccName: (code: string) => string;
+  isLive: boolean;
+}
+
+function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete, onArchive, perms, segName, mccName, isLive }: CampaignDetailProps) {
+  const [confirm, setConfirm] = useState<"delete" | "archive" | null>(null);
   const archived = !!c.archivedAt;
   // В live-режиме бэкенд разрешает править поля только у черновиков (FSM);
   // архивная кампания не меняется вовсе.
@@ -310,13 +324,6 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
     : c.status === "active"
       ? "Отправить в архив можно после паузы или завершения"
       : "У черновика уже есть история — удалить его нельзя";
-
-  const Row = ({ label, value }) => (
-    <div style={{ display: "flex", justifyContent: "space-between", padding: "10px 0", borderBottom: "1px solid #f8fafc" }}>
-      <span style={{ fontSize: 13, color: "#8896a8" }}>{label}</span>
-      <span style={{ fontSize: 13, fontWeight: 600, color: "#0d1929", textAlign: "right", maxWidth: "60%" }}>{value}</span>
-    </div>
-  );
 
   return (
     <div style={{ width: 360, display: "flex", flexDirection: "column", background: "white", borderRadius: 12, border: "1px solid #e2e8f0", overflow: "hidden", flexShrink: 0 }}>
@@ -336,24 +343,24 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
 
       {/* Body */}
       <div style={{ flex: 1, overflowY: "auto", padding: "0 20px" }}>
-        <Row label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontSize: 16 }}>{c.cashbackRate}%</span>} />
-        <Row label="Период" value={`${c.startDate} — ${c.endDate}`} />
-        <Row label="Охват" value={fmt(c.reach) + " клиентов"} />
-        <Row label="Бюджет" value={fmtRub(c.budget)} />
-        <Row label="Израсходовано" value={<><span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtRub(c.spent)}</span> ({Math.round(c.spent/c.budget*100)}%)</>} />
-        <Row label="Дневной лимит" value={fmtRub(c.dailyLimit)} />
-        <Row label="Мин. сумма транзакции" value={`₽${c.minTxAmount.toLocaleString("ru")}`} />
-        <Row label="CTR" value={c.ctr > 0 ? c.ctr + "%" : "—"} />
-        <Row label="ROI" value={c.roi > 0 ? <span style={{ color: "oklch(0.45 0.18 160)", fontWeight: 700 }}>{c.roi.toFixed(1)}×</span> : "—"} />
-        <Row label="Сегменты" value={c.segments.map(segName).join(", ")} />
-        <Row label="Категории MCC" value={c.categories.map(mccName).join(", ")} />
-        {archived && <Row label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
+        <DetailRow label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontSize: 16 }}>{c.cashbackRate}%</span>} />
+        <DetailRow label="Период" value={`${c.startDate} — ${c.endDate}`} />
+        <DetailRow label="Охват" value={fmt(c.reach) + " клиентов"} />
+        <DetailRow label="Бюджет" value={fmtRubShort(c.budget)} />
+        <DetailRow label="Израсходовано" value={<><span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtRubShort(c.spent)}</span> ({spentPct(c)}%)</>} />
+        <DetailRow label="Дневной лимит" value={fmtRubShort(c.dailyLimit)} />
+        <DetailRow label="Мин. сумма транзакции" value={`₽${c.minTxAmount.toLocaleString("ru")}`} />
+        <DetailRow label="CTR" value={c.ctr > 0 ? c.ctr + "%" : "—"} />
+        <DetailRow label="ROI" value={c.roi > 0 ? <span style={{ color: "oklch(0.45 0.18 160)", fontWeight: 700 }}>{c.roi.toFixed(1)}×</span> : "—"} />
+        <DetailRow label="Сегменты" value={c.segments.map(segName).join(", ")} />
+        <DetailRow label="Категории MCC" value={c.categories.map(mccName).join(", ")} />
+        {archived && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
 
         {/* Budget progress */}
         <div style={{ padding: "14px 0", borderBottom: "1px solid #f8fafc" }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8, fontSize: 12, color: "#64748b" }}>
             <span>Освоение бюджета</span>
-            <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{Math.round(c.spent/c.budget*100)}%</span>
+            <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{spentPct(c)}%</span>
           </div>
           <ProgressBar value={c.spent} max={c.budget} color="oklch(0.65 0.18 230)" height={8} />
         </div>
@@ -407,33 +414,48 @@ const WIZARD_STEPS = [
   { id: "review",     label: "Ревью и запуск",        short: "Ревью" },
 ];
 
-const EMPTY_FORM = {
+/** Стейт мастера: форма кампании с обязательными полями визарда. */
+type WizardForm = CampaignForm
+  & Required<Pick<CampaignForm, "rfmMin" | "rfmMax" | "minTxAmounts" | "autoPause">>;
+
+const EMPTY_FORM: WizardForm = {
   name: "", startDate: "", endDate: "", cashbackRate: 5,
   segments: [], rfmMin: 1, rfmMax: 5,
   categories: [], minTxAmounts: {},
   budget: 1000000, dailyLimit: 50000, autoPause: true,
-  status: "draft",
+  status: "draft", reach: 0, minTxAmount: 500,
 };
 
-function CampaignWizard({ variant, initial, onSave, onClose }) {
+interface StepProps {
+  form: WizardForm;
+  setField: <K extends keyof WizardForm>(key: K, val: WizardForm[K]) => void;
+}
+
+function CampaignWizard({ variant, initial, onSave, onClose }: {
+  variant: "steps" | "vertical";
+  initial: UiCampaign | null;
+  onSave: (data: CampaignForm) => Promise<boolean>;
+  onClose: () => void;
+}) {
   const [step, setStep] = useState(0);
-  const [form, setForm] = useState(initial ? {
+  const [form, setForm] = useState<WizardForm>(initial ? {
     ...EMPTY_FORM, ...initial,
+    rfmMin: initial.rfmMin ?? EMPTY_FORM.rfmMin,
+    rfmMax: initial.rfmMax ?? EMPTY_FORM.rfmMax,
     // Фаза 22: предпочитаем per-категорийные суммы из API; фолбэк — плоское
     // значение на каждую категорию (демо/легаси-кампании).
-    minTxAmounts: initial.categories.reduce(
-      (acc, c) => ({ ...acc, [c]: initial.minTxAmounts?.[c] ?? initial.minTxAmount }), {}),
+    minTxAmounts: Object.fromEntries(initial.categories.map(
+      c => [c, initial.minTxAmounts?.[c] ?? initial.minTxAmount])),
   } : EMPTY_FORM);
-  const [jumpTo, setJumpTo] = useState(null);
   // Защита от двойной отправки: state блокирует кнопки после ре-рендера,
   // ref — синхронно, ещё до него (второй клик двойного клика).
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const { SEGMENTS, MCC_CATEGORIES } = AppData;
+  const { segments, mccCategories } = useReferenceData();
 
-  const setField = (key, val) => setForm(f => ({ ...f, [key]: val }));
+  const setField: StepProps["setField"] = (key, val) => setForm(f => ({ ...f, [key]: val }));
 
-  const totalReach = SEGMENTS
+  const totalReach = segments
     .filter(s => form.segments.includes(s.id))
     .reduce((sum, s) => sum + s.count, 0);
 
@@ -459,7 +481,7 @@ function CampaignWizard({ variant, initial, onSave, onClose }) {
   // overrides (статус) накладываются явно: setField асинхронен, и сохранение
   // из того же обработчика увидело бы старый form — вместо запуска уходил
   // черновик, а активация не запрашивалась.
-  async function handleSave(overrides) {
+  async function handleSave(overrides: Pick<CampaignForm, "status">) {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
@@ -543,10 +565,10 @@ function CampaignWizard({ variant, initial, onSave, onClose }) {
         {/* Step Content */}
         <div style={{ flex: 1, overflowY: "auto", padding: "28px 32px" }}>
           {step === 0 && <StepBasics form={form} setField={setField} />}
-          {step === 1 && <StepAudience form={form} setField={setField} segments={SEGMENTS} totalReach={totalReach} />}
-          {step === 2 && <StepCategories form={form} setField={setField} categories={MCC_CATEGORIES} />}
+          {step === 1 && <StepAudience form={form} setField={setField} segments={segments} totalReach={totalReach} />}
+          {step === 2 && <StepCategories form={form} setField={setField} categories={mccCategories} />}
           {step === 3 && <StepBudget form={form} setField={setField} />}
-          {step === 4 && <StepReview form={form} segments={SEGMENTS} categories={MCC_CATEGORIES} totalReach={totalReach} onJump={i => setStep(i)} />}
+          {step === 4 && <StepReview form={form} segments={segments} categories={mccCategories} totalReach={totalReach} onJump={i => setStep(i)} />}
         </div>
 
         {/* Footer Nav */}
@@ -578,7 +600,7 @@ function CampaignWizard({ variant, initial, onSave, onClose }) {
 }
 
 // ── Step 1: Basics ─────────────────────────────────────────────────────────────
-function StepBasics({ form, setField }) {
+function StepBasics({ form, setField }: StepProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <Input label="Название кампании" value={form.name} onChange={v => setField("name", v)} placeholder="Например: Летний кэшбэк — Супермаркеты" required />
@@ -605,12 +627,13 @@ function StepBasics({ form, setField }) {
 }
 
 // ── Step 2: Audience ───────────────────────────────────────────────────────────
-function StepAudience({ form, setField, segments, totalReach }) {
-  function toggleSegment(id) {
+function StepAudience({ form, setField, segments, totalReach }: StepProps & {
+  segments: SegmentOption[]; totalReach: number;
+}) {
+  function toggleSegment(id: string) {
     const cur = form.segments;
     setField("segments", cur.includes(id) ? cur.filter(s => s !== id) : [...cur, id]);
   }
-  const fmt = n => n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : n;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -689,14 +712,14 @@ function StepAudience({ form, setField, segments, totalReach }) {
 }
 
 // ── Step 3: Categories ─────────────────────────────────────────────────────────
-function StepCategories({ form, setField, categories }) {
+function StepCategories({ form, setField, categories }: StepProps & { categories: MccOption[] }) {
   const [search, setSearch] = useState("");
-  function toggleCat(code) {
+  function toggleCat(code: string) {
     const cur = form.categories;
     if (cur.includes(code)) {
       setField("categories", cur.filter(c => c !== code));
-      const { [code]: _, ...rest } = form.minTxAmounts;
-      setField("minTxAmounts", rest);
+      setField("minTxAmounts", Object.fromEntries(
+        Object.entries(form.minTxAmounts).filter(([mcc]) => mcc !== code)));
     } else {
       setField("categories", [...cur, code]);
       setField("minTxAmounts", { ...form.minTxAmounts, [code]: 500 });
@@ -756,12 +779,11 @@ function StepCategories({ form, setField, categories }) {
 }
 
 // ── Step 4: Budget ────────────────────────────────────────────────────────────
-function StepBudget({ form, setField }) {
+function StepBudget({ form, setField }: StepProps) {
   const daysLeft = form.startDate && form.endDate
-    ? Math.max(0, Math.ceil((new Date(form.endDate) - new Date(form.startDate)) / 86400000))
+    ? Math.max(0, Math.ceil((Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000))
     : 0;
   const projectedSpend = form.dailyLimit * daysLeft;
-  const fmtRub = n => "₽" + n.toLocaleString("ru");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -812,50 +834,60 @@ function StepBudget({ form, setField }) {
 }
 
 // ── Step 5: Review ─────────────────────────────────────────────────────────────
-function StepReview({ form, segments, categories, totalReach, onJump }) {
-  const fmt = n => n >= 1000000 ? (n/1000000).toFixed(1) + "М" : n >= 1000 ? (n/1000).toFixed(0) + "К" : n;
-  const fmtRub = n => "₽" + n.toLocaleString("ru");
-  const segName = id => segments.find(s => s.id === id)?.name || id;
-  const catName = code => categories.find(c => c.code === code)?.name || code;
-
-  const Section = ({ title, stepIdx, children }) => (
+function ReviewSection({ title, onEdit, children }: {
+  title: string; onEdit: () => void; children: ReactNode;
+}) {
+  return (
     <div style={{ background: "#f8fafc", borderRadius: 12, padding: "16px 20px", marginBottom: 12 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <div style={{ fontSize: 13, fontWeight: 700, color: "#374151" }}>{title}</div>
-        <button onClick={() => onJump(stepIdx)} style={{ fontSize: 12, color: "oklch(0.55 0.18 230)", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}>Изменить</button>
+        <button onClick={onEdit} style={{ fontSize: 12, color: "oklch(0.55 0.18 230)", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}>Изменить</button>
       </div>
       {children}
     </div>
   );
+}
 
-  const Row = ({ label, value }) => (
+function ReviewRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
     <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
       <span style={{ fontSize: 13, color: "#8896a8" }}>{label}</span>
       <span style={{ fontSize: 13, fontWeight: 600, color: "#0d1929" }}>{value}</span>
     </div>
   );
+}
+
+function StepReview({ form, segments, categories, totalReach, onJump }: {
+  form: WizardForm;
+  segments: SegmentOption[];
+  categories: MccOption[];
+  totalReach: number;
+  onJump: (step: number) => void;
+}) {
+  const segName = (id: string) => segments.find(s => s.id === id)?.name || id;
+  const catName = (code: string) => categories.find(c => c.code === code)?.name || code;
 
   return (
     <div>
-      <Section title="Основные параметры" stepIdx={0}>
-        <Row label="Название" value={form.name || "—"} />
-        <Row label="Период" value={form.startDate && form.endDate ? `${form.startDate} — ${form.endDate}` : "—"} />
-        <Row label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{form.cashbackRate}%</span>} />
-      </Section>
-      <Section title="Аудитория" stepIdx={1}>
-        <Row label="Сегменты" value={form.segments.length > 0 ? form.segments.map(segName).join(", ") : "—"} />
-        <Row label="RFM-квантили" value={`${form.rfmMin} — ${form.rfmMax}`} />
-        <Row label="Охват" value={<span style={{ color: "oklch(0.45 0.18 230)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{fmt(totalReach)} клиентов</span>} />
-      </Section>
-      <Section title="Категории MCC" stepIdx={2}>
-        <Row label="Категории" value={form.categories.length > 0 ? form.categories.map(catName).join(", ") : "—"} />
-        <Row label="Мин. транзакция" value={form.categories.length > 0 ? `от ₽${Math.min(...Object.values(form.minTxAmounts || {500:500})).toLocaleString("ru")}` : "—"} />
-      </Section>
-      <Section title="Бюджет" stepIdx={3}>
-        <Row label="Общий бюджет" value={fmtRub(form.budget)} />
-        <Row label="Дневной лимит" value={fmtRub(form.dailyLimit) + " / день"} />
-        <Row label="При исчерпании лимита" value="без выплат до конца суток (UTC)" />
-      </Section>
+      <ReviewSection title="Основные параметры" onEdit={() => onJump(0)}>
+        <ReviewRow label="Название" value={form.name || "—"} />
+        <ReviewRow label="Период" value={form.startDate && form.endDate ? `${form.startDate} — ${form.endDate}` : "—"} />
+        <ReviewRow label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{form.cashbackRate}%</span>} />
+      </ReviewSection>
+      <ReviewSection title="Аудитория" onEdit={() => onJump(1)}>
+        <ReviewRow label="Сегменты" value={form.segments.length > 0 ? form.segments.map(segName).join(", ") : "—"} />
+        <ReviewRow label="RFM-квантили" value={`${form.rfmMin} — ${form.rfmMax}`} />
+        <ReviewRow label="Охват" value={<span style={{ color: "oklch(0.45 0.18 230)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{fmt(totalReach)} клиентов</span>} />
+      </ReviewSection>
+      <ReviewSection title="Категории MCC" onEdit={() => onJump(2)}>
+        <ReviewRow label="Категории" value={form.categories.length > 0 ? form.categories.map(catName).join(", ") : "—"} />
+        <ReviewRow label="Мин. транзакция" value={form.categories.length > 0 ? `от ₽${Math.min(...Object.values(form.minTxAmounts)).toLocaleString("ru")}` : "—"} />
+      </ReviewSection>
+      <ReviewSection title="Бюджет" onEdit={() => onJump(3)}>
+        <ReviewRow label="Общий бюджет" value={fmtRub(form.budget)} />
+        <ReviewRow label="Дневной лимит" value={fmtRub(form.dailyLimit) + " / день"} />
+        <ReviewRow label="При исчерпании лимита" value="без выплат до конца суток (UTC)" />
+      </ReviewSection>
       <div style={{ background: "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))", borderRadius: 12, padding: "16px 20px", border: "1px solid oklch(0.85 0.08 230)" }}>
         <div style={{ fontSize: 13, fontWeight: 700, color: "#0d1929", marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}><Icon name="rocket" size={15} color="#0d1929" /> Готово к запуску</div>
         <div style={{ fontSize: 13, color: "#64748b" }}>После нажатия «Запустить» кампания станет активной и предложения начнут рассылаться клиентам.</div>

@@ -1,0 +1,465 @@
+"""Integration: жизненный цикл оффера — SNOOZE и EXPIRED (B52).
+
+Postgres накатывается НАСТОЯЩИМИ миграциями db_migrations до head (011 —
+``snoozed_until``; повторный показ проверяет право на кампанию той же
+``eligible_campaigns``, что и выдача). recommendation_api подменён
+httpx.MockTransport, Redis — настоящий (активация принятого оффера).
+
+* «отложить» пишет срок в строку; после него GET показывает оффер снова —
+  один раз (и при параллельных запросах), с ``resurfaced``;
+* не показывается: срок не прошёл, кампания больше не положена, MCC уже
+  есть в свежей выдаче (тогда — позже), нет свободных мест в top_k;
+* sweep переводит открытые офферы с истёкшим сроком в EXPIRED, не трогая
+  остальные; отклик на них — 410.
+
+Инфраструктура (БД на alembic head, Redis) — tests/integration/conftest.py.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from tests.conftest import bearer, make_token
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def stack(pg_dsn, redis_url):
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    os.environ["POSTGRES_DSN"] = pg_dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
+    os.environ["REDIS_URL"] = redis_url
+    os.environ["RECOMMENDATION_API_URL"] = "http://recommendation-api:8001"
+    os.environ["KAFKA_BOOTSTRAP_SERVERS"] = "127.0.0.1:1"
+
+    from app.clients.recommendation_client import CircuitBreaker, RecommendationClient
+    from app.config import get_settings
+    from app.main import create_app
+
+    get_settings.cache_clear()
+    # Свежая выдача апстрима: user_id → список элементов (по умолчанию пусто).
+    fresh: dict[str, list[dict]] = {}
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        uid = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(
+            200,
+            json={
+                "user_id": uid,
+                "recommendations": fresh.get(uid, []),
+                "model_version": "42",
+            },
+        )
+
+    app = create_app()
+    engine = create_async_engine(os.environ["POSTGRES_DSN"])
+    async with app.router.lifespan_context(app):
+        app.state.offer_sweeper.shutdown()  # sweep — явно, в тестах
+        mock_http = httpx.AsyncClient(transport=httpx.MockTransport(upstream), base_url="http://up")
+        app.state.recommendation_client = RecommendationClient(
+            "http://up",
+            mock_http,
+            breaker=CircuitBreaker(),
+            max_attempts=1,
+            auth_header_provider=app.state.recommendation_client._auth,
+        )
+        app.state.kafka_producer = None
+        yield {"app": app, "db": engine, "fresh": fresh}
+        await mock_http.aclose()
+    await engine.dispose()
+    get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+async def _sql(stack, sql: str, params: dict | None = None):
+    from sqlalchemy import text
+
+    async with stack["db"].begin() as conn:
+        result = await conn.execute(text(sql), params or {})
+        return result.fetchall() if result.returns_rows else None
+
+
+async def _user(stack) -> uuid.UUID:
+    uid = uuid.uuid4()
+    await _sql(
+        stack,
+        "INSERT INTO users (user_id, external_id, segment_id) " "VALUES (:u, :e, 3)",
+        {"u": uid, "e": f"t_{uid}"},
+    )
+    await _sql(
+        stack,
+        "INSERT INTO user_consents (consent_id, user_id, consent_type, "
+        "status, document_version, created_at) VALUES (:c, :u, "
+        "'personalised_cashback', 'GRANTED', 'v1', now() - interval '10 days')",
+        {"c": uuid.uuid4(), "u": uid},
+    )
+    return uid
+
+
+async def _campaign(stack, mcc: str, *, rate: str = "7.00", status: str = "ACTIVE") -> str:
+    cid = uuid.uuid4()
+    await _sql(
+        stack,
+        """
+        INSERT INTO cashback_campaigns (campaign_id, name, cashback_rate, budget_total,
+                                        status, start_date, end_date, allowed_channels)
+        VALUES (:c, :n, CAST(:r AS numeric), 100000, 'ACTIVE', now() - interval '1 day',
+                now() + interval '30 days', ARRAY['PUSH', 'IN_APP'])
+    """,
+        {"c": cid, "n": f"Promo {mcc}", "r": rate},
+    )
+    await _sql(
+        stack,
+        "INSERT INTO campaign_categories (campaign_id, mcc_code) " "VALUES (:c, :m)",
+        {"c": cid, "m": mcc},
+    )
+    if status != "ACTIVE":
+        await _sql(
+            stack,
+            "UPDATE cashback_campaigns SET status = CAST(:s AS campaign_status) "
+            "WHERE campaign_id = :c",
+            {"c": cid, "s": status},
+        )
+    return str(cid)
+
+
+async def _offer(
+    stack,
+    uid,
+    cid: str,
+    mcc: str,
+    *,
+    status: str = "SNOOZE",
+    snoozed: timedelta | None = timedelta(minutes=-1),
+    expires: timedelta = timedelta(days=2),
+) -> str:
+    """Строка recommendations; ``snoozed`` — срок SNOOZE относительно now()."""
+    rid = uuid.uuid4()
+    await _sql(
+        stack,
+        """
+        INSERT INTO recommendations (recommendation_id, user_id, campaign_id, mcc_code,
+                                     model_score, generated_at, response_status,
+                                     responded_at, expires_at, snoozed_until)
+        VALUES (:r, :u, :c, :m, 0.5, now() - interval '4 days',
+                CAST(:s AS recommendation_response_status), now() - interval '3 days',
+                now() + CAST(:exp AS interval),
+                now() + CAST(:snz AS interval))
+    """,
+        {
+            "r": rid,
+            "u": uid,
+            "c": uuid.UUID(cid),
+            "m": mcc,
+            "s": status,
+            "exp": expires,
+            "snz": snoozed,
+        },
+    )
+    return str(rid)
+
+
+async def _row(stack, rid: str):
+    (row,) = await _sql(
+        stack,
+        "SELECT response_status::text AS status, snoozed_until "
+        "FROM recommendations WHERE recommendation_id = :r",
+        {"r": uuid.UUID(rid)},
+    )
+    return row
+
+
+def _client(stack, uid) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=stack["app"]),
+        base_url="http://test",
+        headers=bearer(make_token(sub=str(uid))),
+    )
+
+
+async def _get(stack, uid, top_k: int = 5) -> list[dict]:
+    async with _client(stack, uid) as ac:
+        resp = await ac.get(f"/v1/mobile/recommendations/{uid}?top_k={top_k}")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["recommendations"]
+
+
+async def _respond(stack, uid, rid: str, action: str) -> httpx.Response:
+    async with _client(stack, uid) as ac:
+        return await ac.post(f"/v1/mobile/recommendations/{rid}/respond", json={"action": action})
+
+
+# ---------------------------------------------------------------------------
+async def test_snoozed_offer_resurfaces_once_after_its_term(stack):
+    uid = await _user(stack)
+    cid = await _campaign(stack, "5812", rate="7.00")
+    rid = await _offer(stack, uid, cid, "5812")
+
+    (item,) = await _get(stack, uid)
+    assert item["recommendation_id"] == rid
+    assert item["resurfaced"] is True
+    assert item["cashback_rate"] == "7%"
+    assert item["campaign_id"] == cid
+    assert item["category_name"] == "Рестораны"
+    row = await _row(stack, rid)
+    assert (row.status, row.snoozed_until) == ("SNOOZE", None)  # отклик учтён
+
+    assert await _get(stack, uid) == []  # второй раз — нет
+
+    accept = await _respond(stack, uid, rid, "ACCEPTED")
+    assert accept.status_code == 200, accept.text
+    assert (await _row(stack, rid)).status == "ACCEPTED"
+
+
+async def test_snooze_writes_the_term_and_offer_comes_back_after_it(stack):
+    uid = await _user(stack)
+    cid = await _campaign(stack, "5411")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5411", "score": 0.8, "campaign_id": cid}]
+    (shown,) = await _get(stack, uid)
+    assert shown["resurfaced"] is False
+
+    snooze = await _respond(stack, uid, shown["recommendation_id"], "SNOOZE")
+    assert snooze.status_code == 200, snooze.text
+    row = await _row(stack, shown["recommendation_id"])
+    assert row.status == "SNOOZE"
+    due = datetime.fromisoformat(snooze.json()["snooze_until"])
+    assert due == row.snoozed_until
+    assert timedelta(days=3) - timedelta(minutes=1) < due - datetime.now(UTC) <= timedelta(days=3)
+
+    stack["fresh"][str(uid)] = []
+    assert await _get(stack, uid) == []  # срок не прошёл
+    # «Прошло три дня» — без задач в памяти процесса: только строка в БД.
+    await _sql(
+        stack,
+        "UPDATE recommendations SET snoozed_until = now() - interval '1 second' "
+        "WHERE recommendation_id = :r",
+        {"r": uuid.UUID(shown["recommendation_id"])},
+    )
+    (back,) = await _get(stack, uid)
+    assert (back["recommendation_id"], back["resurfaced"]) == (shown["recommendation_id"], True)
+
+
+async def test_not_resurfaced_when_not_due_ineligible_or_mcc_is_taken(stack):
+    uid = await _user(stack)
+    later = await _offer(
+        stack, uid, await _campaign(stack, "5541"), "5541", snoozed=timedelta(hours=1)
+    )
+    paused = await _offer(stack, uid, await _campaign(stack, "5912", status="PAUSED"), "5912")
+    grocery = await _campaign(stack, "5411")
+    taken = await _offer(stack, uid, grocery, "5411")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5411", "score": 0.9, "campaign_id": grocery}]
+
+    items = await _get(stack, uid)
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5411", False)]
+    for rid in (later, paused, taken):
+        assert (await _row(stack, rid)).snoozed_until is not None  # ждут своего
+
+    # MCC больше нет в свежей выдаче — отложенный оффер показывается.
+    stack["fresh"][str(uid)] = []
+    assert [i["recommendation_id"] for i in await _get(stack, uid)] == [taken]
+
+
+async def test_resurfaced_offers_take_only_free_slots_one_per_mcc(stack):
+    uid = await _user(stack)
+    first = await _offer(
+        stack, uid, await _campaign(stack, "5814"), "5814", snoozed=timedelta(hours=-3)
+    )
+    dup_cid = await _campaign(stack, "5814")
+    dup = await _offer(stack, uid, dup_cid, "5814", snoozed=timedelta(hours=-2))
+    second = await _offer(
+        stack, uid, await _campaign(stack, "5651"), "5651", snoozed=timedelta(hours=-1)
+    )
+    fresh_cid = await _campaign(stack, "5732")
+    stack["fresh"][str(uid)] = [{"mcc_code": "5732", "score": 0.9, "campaign_id": fresh_cid}]
+
+    items = await _get(stack, uid, top_k=2)
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5732", False), ("5814", True)]
+    assert items[1]["recommendation_id"] == first  # самый давний срок
+    items = await _get(stack, uid, top_k=2)
+    assert [i["recommendation_id"] for i in items if i["resurfaced"]] == [dup]
+    items = await _get(stack, uid, top_k=2)
+    assert [i["recommendation_id"] for i in items if i["resurfaced"]] == [second]
+
+
+async def test_parallel_requests_show_a_resurfaced_offer_once(stack):
+    uid = await _user(stack)
+    rid = await _offer(stack, uid, await _campaign(stack, "5311"), "5311")
+
+    responses = await asyncio.gather(*[_get(stack, uid) for _ in range(6)])
+    shown = Counter(i["recommendation_id"] for items in responses for i in items)
+    assert shown == Counter({rid: 1})
+
+
+async def test_sweep_expires_only_open_offers_past_their_term(stack):
+    from app.scheduling import expire_offers
+
+    uid = await _user(stack)
+    cid = await _campaign(stack, "4121")
+    past = timedelta(minutes=-5)
+    pending_old = await _offer(
+        stack, uid, cid, "4121", status="PENDING", snoozed=None, expires=past
+    )
+    snoozed_old = await _offer(stack, uid, cid, "4121", expires=past, snoozed=timedelta(days=-1))
+    pending_live = await _offer(stack, uid, cid, "4121", status="PENDING", snoozed=None)
+    accepted_old = await _offer(
+        stack, uid, cid, "4121", status="ACCEPTED", snoozed=None, expires=past
+    )
+
+    assert await expire_offers(stack["db"], batch=1) >= 2  # батчами до пустого
+    assert (await _row(stack, pending_old)).status == "EXPIRED"
+    row = await _row(stack, snoozed_old)
+    assert (row.status, row.snoozed_until) == ("EXPIRED", None)
+    assert (await _row(stack, pending_live)).status == "PENDING"
+    assert (await _row(stack, accepted_old)).status == "ACCEPTED"
+
+    late = await _respond(stack, uid, pending_old, "ACCEPTED")
+    assert late.status_code == 410, late.text
+    assert await expire_offers(stack["db"]) == 0  # идемпотентно
+
+
+# ---------------------------------------------------------------------------
+# Входящие in-app уведомления (B52)
+# ---------------------------------------------------------------------------
+async def test_inbox_lists_only_open_own_offers_newest_first(stack):
+    import json
+
+    import redis.asyncio as aioredis
+
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812", rate="6.50")
+    open_pending = await _offer(stack, uid, cid, "5812", status="PENDING", snoozed=None)
+    snoozed = await _offer(stack, uid, cid, "5812", snoozed=timedelta(days=1))
+    accepted = await _offer(stack, uid, cid, "5812", status="ACCEPTED", snoozed=None)
+    expired = await _offer(
+        stack, uid, cid, "5812", status="PENDING", snoozed=None, expires=timedelta(minutes=-1)
+    )
+    foreign = await _offer(stack, other, cid, "5812", status="PENDING", snoozed=None)
+
+    def entry(rid, at):
+        # Форма записи — как у InAppAdapter (transaction_listener).
+        return json.dumps(
+            {
+                "recommendation_id": rid,
+                "campaign_id": cid,
+                "campaign_name": "из события",
+                "mcc_code": "5812",
+                "cashback_rate": 1.0,
+                "score": 0.5,
+                "expires_at": None,
+                "delivered_at": f"2026-12-22T10:0{at}:00+00:00",
+            }
+        )
+
+    r = aioredis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    key = f"in_app_queue:{uid}"
+    try:
+        # LPUSH: последняя запись — первая в списке.
+        for value in (
+            entry(open_pending, 0),
+            entry(snoozed, 1),
+            entry(accepted, 2),
+            entry(expired, 3),
+            entry(foreign, 4),
+            "{broken",
+            json.dumps({"mcc_code": "5411"}),
+            entry(open_pending, 5),
+        ):
+            await r.lpush(key, value)
+        async with _client(stack, uid) as ac:
+            resp = await ac.get(f"/v1/mobile/notifications/{uid}")
+    finally:
+        await r.delete(key)
+        await r.aclose()
+
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["notifications"]
+    assert [i["recommendation_id"] for i in items] == [open_pending, snoozed]
+    first = items[0]
+    assert first["delivered_at"] == "2026-12-22T10:05:00Z"  # самая свежая запись
+    assert (first["cashback_rate"], first["campaign_name"]) == ("6.5%", "Promo 5812")
+    assert first["deeplink"] == f"cashback://offer/{open_pending}"
+
+    async with _client(stack, other) as ac:  # чужие входящие — 403
+        assert (await ac.get(f"/v1/mobile/notifications/{uid}")).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Один действующий принятый оффер на категорию клиента (P2, этап F)
+# ---------------------------------------------------------------------------
+_TAKEN = "another accepted offer in this category is still active"
+
+
+async def _pending(stack, uid, cid: str, mcc: str) -> str:
+    return await _offer(stack, uid, cid, mcc, status="PENDING", snoozed=None)
+
+
+async def test_second_accept_in_the_category_is_refused_while_the_first_is_active(stack):
+    uid = await _user(stack)
+    first = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    second = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    other_mcc = await _pending(stack, uid, await _campaign(stack, "5541"), "5541")
+    assert (await _respond(stack, uid, first, "ACCEPTED")).status_code == 200
+
+    refused = await _respond(stack, uid, second, "ACCEPTED")
+
+    assert (refused.status_code, refused.json()["detail"]) == (409, _TAKEN)
+    assert (await _row(stack, second)).status == "PENDING"
+    key = await stack["app"].state.redis.get(f"accepted_offers:{uid}:5411")
+    assert first in key  # ключ первого не заменён
+    # Отказаться от второго и принять оффер другой категории — можно.
+    assert (await _respond(stack, uid, second, "DECLINED")).status_code == 200
+    assert (await _respond(stack, uid, other_mcc, "ACCEPTED")).status_code == 200
+
+
+async def test_category_is_free_again_after_payout_or_when_the_campaign_stops(stack):
+    uid = await _user(stack)
+    cid, paused = await _campaign(stack, "5912"), await _campaign(stack, "5912")
+    first, second, third = [await _pending(stack, uid, c, "5912") for c in (cid, paused, cid)]
+    assert (await _respond(stack, uid, first, "ACCEPTED")).status_code == 200
+    await _sql(
+        stack,
+        """
+        INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
+            transaction_id, mcc_code, transaction_amount, cashback_amount)
+        VALUES (:u, :c, :r, :t, '5912', 1000, 70)
+    """,
+        {"u": uid, "c": uuid.UUID(cid), "r": uuid.UUID(first), "t": f"tx-{uid}"},
+    )
+
+    assert (await _respond(stack, uid, second, "ACCEPTED")).status_code == 200
+    assert (await _respond(stack, uid, third, "ACCEPTED")).status_code == 409
+    await _sql(
+        stack,
+        "UPDATE cashback_campaigns SET status = 'PAUSED' WHERE campaign_id = :c",
+        {"c": uuid.UUID(paused)},
+    )
+    assert (await _respond(stack, uid, third, "ACCEPTED")).status_code == 200
+
+
+async def test_parallel_accepts_of_two_offers_in_one_category(stack):
+    uid = await _user(stack)
+    offers = [await _pending(stack, uid, await _campaign(stack, "5732"), "5732") for _ in range(4)]
+
+    responses = await asyncio.gather(*[_respond(stack, uid, r, "ACCEPTED") for r in offers])
+
+    assert Counter(r.status_code for r in responses) == Counter({200: 1, 409: 3})
+
+
+async def test_first_request_after_a_redis_restart_succeeds(stack):
+    """Соединения пула мертвы, а Redis жив: клиент переподключается сам."""
+    redis = stack["app"].state.redis
+    await redis.ping()
+    killer = redis.client()
+    async with killer:
+        await killer.execute_command("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes")
+    assert await redis.ping()

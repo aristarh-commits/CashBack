@@ -11,6 +11,7 @@
 Usage:
     python scripts/dump_openapi.py campaign_manager > out.json
 """
+
 from __future__ import annotations
 
 import json
@@ -25,15 +26,21 @@ def _install_stubs() -> None:
     """Подменяем тяжёлые модули на no-op стабы (только для генерации схемы)."""
     if "faiss" not in sys.modules:
         faiss = types.ModuleType("faiss")
-        for name in ("IndexFlatIP", "read_index", "write_index",
-                     "normalize_L2", "IndexIDMap"):
+        for name in ("IndexFlatIP", "read_index", "write_index", "normalize_L2", "IndexIDMap"):
             setattr(faiss, name, lambda *a, **k: None)
         sys.modules["faiss"] = faiss
     if "tenacity" not in sys.modules:
         tenacity = types.ModuleType("tenacity")
-        for name in ("AsyncRetrying", "retry_if_exception_type",
-                     "stop_after_attempt", "wait_exponential_jitter",
-                     "Retrying", "retry", "stop_after_delay", "wait_fixed"):
+        for name in (
+            "AsyncRetrying",
+            "retry_if_exception_type",
+            "stop_after_attempt",
+            "wait_exponential_jitter",
+            "Retrying",
+            "retry",
+            "stop_after_delay",
+            "wait_fixed",
+        ):
             setattr(tenacity, name, lambda *a, **k: None)
         sys.modules["tenacity"] = tenacity
 

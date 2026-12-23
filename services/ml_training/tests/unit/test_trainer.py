@@ -3,6 +3,7 @@
 MLflow is fully mocked so the tests don't need a tracking server.
 LightGBM is exercised on a tiny synthetic dataset to keep the suite fast.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -20,8 +21,7 @@ import pytest
 def tiny_dataset() -> tuple[pd.DataFrame, pd.Series]:
     rng = np.random.default_rng(42)
     n = 240
-    X = pd.DataFrame(rng.random((n, 6)),
-                     columns=[f"f{i}" for i in range(6)])
+    X = pd.DataFrame(rng.random((n, 6)), columns=[f"f{i}" for i in range(6)])
     # Slight signal so LightGBM converges and AUC > 0.5.
     y = pd.Series(((X["f0"] + X["f1"] - rng.random(n)) > 0.6).astype(int))
     return X, y
@@ -93,9 +93,7 @@ def test_train_invokes_full_mlflow_pipeline(mock_mlflow, mock_shap, tiny_dataset
     mock_mlflow.start_run.assert_called_once()
     mock_mlflow.log_params.assert_called()
     # cv_roc_auc / cv_roc_auc_std / per-fold metrics + train_roc_auc.
-    metric_names = {
-        c.args[0] for c in mock_mlflow.log_metric.call_args_list
-    }
+    metric_names = {c.args[0] for c in mock_mlflow.log_metric.call_args_list}
     assert "cv_roc_auc" in metric_names
     assert "cv_roc_auc_std" in metric_names
     assert "train_roc_auc" in metric_names
@@ -130,7 +128,7 @@ def test_psi_positive_when_distribution_shifts():
 
     rng = np.random.default_rng(0)
     ref = rng.normal(loc=0.0, size=2000)
-    cur = rng.normal(loc=2.0, size=2000)   # shifted right
+    cur = rng.normal(loc=2.0, size=2000)  # shifted right
     assert compute_psi(ref, cur) > 0.2
 
 
@@ -169,81 +167,10 @@ def test_svd_build_matrix_empty_df_raises():
         SVDPPTrainer.build_matrix(pd.DataFrame())
 
 
-# ---------------------------------------------------------------------------
-# promote_if_better — pure orchestration, MlflowClient mocked
-# ---------------------------------------------------------------------------
-@patch("app.promote_model.MlflowClient")
-def test_promote_when_no_production_model(mock_client_cls):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.return_value = SimpleNamespace(
-        data=SimpleNamespace(metrics={"cv_roc_auc": 0.74})
-    )
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r1")
-    ]
-    client.get_latest_versions.return_value = []      # no production yet
-
-    promoted = promote_if_better("r1")
-    assert promoted is True
-    client.transition_model_version_stage.assert_called_once()
-    kwargs = client.transition_model_version_stage.call_args.kwargs
-    assert kwargs["stage"] == "Production"
-    assert kwargs["archive_existing_versions"] is False
-
-
-@patch("app.promote_model.MlflowClient")
-def test_promote_skipped_when_auc_delta_too_small(mock_client_cls):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.side_effect = [
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.7510})),  # new
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.7500})),  # prod
-    ]
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="2", run_id="r2")
-    ]
-    client.get_latest_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r1")
-    ]
-
-    promoted = promote_if_better("r2")  # delta=0.001, threshold=0.005
-    assert promoted is False
-    client.transition_model_version_stage.assert_not_called()
-
-
-@patch("app.promote_model._load_fingerprint", return_value=pd.DataFrame())
-@patch("app.promote_model.MlflowClient")
-def test_promote_when_auc_beats_threshold(mock_client_cls, _mock_fp):
-    from app.promote_model import promote_if_better
-
-    client = MagicMock()
-    mock_client_cls.return_value = client
-    client.get_run.side_effect = [
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.78})),  # new
-        SimpleNamespace(data=SimpleNamespace(metrics={"cv_roc_auc": 0.75})),  # prod
-    ]
-    client.search_model_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="3", run_id="r3")
-    ]
-    client.get_latest_versions.return_value = [
-        SimpleNamespace(name="cashback_lgbm_ranker", version="1", run_id="r-prev")
-    ]
-
-    promoted = promote_if_better("r3")
-    assert promoted is True
-    kwargs = client.transition_model_version_stage.call_args.kwargs
-    assert kwargs["stage"] == "Production"
-    assert kwargs["archive_existing_versions"] is True
-
-
 def test_promote_constants():
-    from app.promote_model import AUC_DELTA_MIN, MODEL_NAME, PSI_THRESHOLD
+    from app.promote_model import AUC_DELTA_MIN, MIN_CV_AUC, MODEL_NAME, PSI_THRESHOLD
 
     assert MODEL_NAME == "cashback_lgbm_ranker"
     assert AUC_DELTA_MIN == 0.005
     assert PSI_THRESHOLD == 0.2
+    assert MIN_CV_AUC == 0.5

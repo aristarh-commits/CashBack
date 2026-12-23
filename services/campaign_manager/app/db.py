@@ -1,4 +1,5 @@
 """SQLAlchemy async engine + Base for the Campaign Manager."""
+
 from __future__ import annotations
 
 from typing import AsyncIterator

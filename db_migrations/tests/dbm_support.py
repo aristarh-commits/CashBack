@@ -1,4 +1,5 @@
 """Общие помощники тестов миграций: запуск alembic, БД, фабрики строк."""
+
 from __future__ import annotations
 
 import json
@@ -29,17 +30,25 @@ def alembic_env(dsn: str) -> dict[str, str]:
     """Окружение alembic-подпроцесса для БД ``dsn``."""
     # 002/008 генерируют случайный пароль bootstrap-админа, если переменная
     # не задана; чужое (возможно, слабое) значение из окружения не берём.
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")
+    }
     env["POSTGRES_DSN"] = dsn
     return env
 
 
 def run_alembic(dsn: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     """alembic подпроцессом, как ``scripts/init_db.sh``."""
-    proc = subprocess.run([sys.executable, "-m", "alembic", *args],
-                          cwd=MIGRATIONS_DIR, env=alembic_env(dsn),
-                          capture_output=True, text=True, timeout=300)
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=MIGRATIONS_DIR,
+        env=alembic_env(dsn),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
     if check:
         assert proc.returncode == 0, proc.stdout + proc.stderr
     return proc
@@ -106,34 +115,67 @@ class Pg:
         raise AssertionError(f"no error from: {sql} {params}")
 
     # -- фабрики -------------------------------------------------------------
-    def user(self, *, segment_id: int | None = 3, rfm_score: int | None = None,
-             consent: str | None = "GRANTED") -> str:
+    def user(
+        self,
+        *,
+        segment_id: int | None = 3,
+        rfm_score: int | None = None,
+        consent: str | None = "GRANTED",
+    ) -> str:
         user_id = str(uuid.uuid4())
-        self.rows("INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
-                  "VALUES (%s, %s, %s, %s)",
-                  user_id, f"t_{user_id}", segment_id, rfm_score)
+        self.rows(
+            "INSERT INTO users (user_id, external_id, segment_id, rfm_score) "
+            "VALUES (%s, %s, %s, %s)",
+            user_id,
+            f"t_{user_id}",
+            segment_id,
+            rfm_score,
+        )
         if consent is not None:
             self.consent(user_id, consent, NOW - timedelta(days=10))
         return user_id
 
-    def consent(self, user_id: str, status: str, created_at: datetime, *,
-                consent_type: str = "personalised_cashback",
-                consent_id: str | None = None) -> str:
+    def consent(
+        self,
+        user_id: str,
+        status: str,
+        created_at: datetime,
+        *,
+        consent_type: str = "personalised_cashback",
+        consent_id: str | None = None,
+    ) -> str:
         consent_id = consent_id or str(uuid.uuid4())
-        self.rows("INSERT INTO user_consents (consent_id, user_id, consent_type, "
-                  "status, document_version, created_at) "
-                  "VALUES (%s, %s, %s, %s, 'v1', %s)",
-                  consent_id, user_id, consent_type, status, created_at)
+        self.rows(
+            "INSERT INTO user_consents (consent_id, user_id, consent_type, "
+            "status, document_version, created_at) "
+            "VALUES (%s, %s, %s, %s, 'v1', %s)",
+            consent_id,
+            user_id,
+            consent_type,
+            status,
+            created_at,
+        )
         return consent_id
 
-    def campaign(self, *, mccs: dict[str, float | None] | None = None,
-                 status: str = "ACTIVE", rate: float = 5.0,
-                 min_amount: float | None = None, budget_total: float = 100000,
-                 budget_spent: float = 0, daily_limit: float | None = None,
-                 start: datetime | None = None, end: datetime | None = None,
-                 segments: list[int] | None = None, rfm_min: int | None = None,
-                 rfm_max: int | None = None, tiers: list | None = None,
-                 archived_at: datetime | None = None, name: str = "test") -> str:
+    def campaign(
+        self,
+        *,
+        mccs: dict[str, float | None] | None = None,
+        status: str = "ACTIVE",
+        rate: float = 5.0,
+        min_amount: float | None = None,
+        budget_total: float = 100000,
+        budget_spent: float = 0,
+        daily_limit: float | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        segments: list[int] | None = None,
+        rfm_min: int | None = None,
+        rfm_max: int | None = None,
+        tiers: list | None = None,
+        archived_at: datetime | None = None,
+        name: str = "test",
+    ) -> str:
         """Кампания и её категории: ``mccs`` — MCC → минимум категории."""
         campaign_id = str(uuid.uuid4())
         self.rows(
@@ -146,35 +188,71 @@ class Pg:
             VALUES (%s, %s, %s::int[], %s, %s, %s, %s, %s, %s, %s,
                     ARRAY['PUSH', 'IN_APP'], %s, %s, %s, %s, %s)
             """,
-            campaign_id, name, segments or [], rate, min_amount, budget_total,
-            budget_spent, status, start or NOW - timedelta(days=30),
+            campaign_id,
+            name,
+            segments or [],
+            rate,
+            min_amount,
+            budget_total,
+            budget_spent,
+            status,
+            start or NOW - timedelta(days=30),
             end or NOW + timedelta(days=30),
             json.dumps(tiers) if tiers is not None else None,
-            daily_limit, rfm_min, rfm_max, archived_at,
+            daily_limit,
+            rfm_min,
+            rfm_max,
+            archived_at,
         )
         for mcc, mcc_min in (mccs if mccs is not None else {"5411": None}).items():
-            self.rows("INSERT INTO campaign_categories (campaign_id, mcc_code, "
-                      "min_transaction_amount) VALUES (%s, %s, %s)",
-                      campaign_id, mcc, mcc_min)
+            self.rows(
+                "INSERT INTO campaign_categories (campaign_id, mcc_code, "
+                "min_transaction_amount) VALUES (%s, %s, %s)",
+                campaign_id,
+                mcc,
+                mcc_min,
+            )
         return campaign_id
 
-    def recommendation(self, user_id: str, campaign_id: str, *, mcc: str = "5411",
-                       status: str = "ACCEPTED") -> str:
+    def recommendation(
+        self, user_id: str, campaign_id: str, *, mcc: str = "5411", status: str = "ACCEPTED"
+    ) -> str:
         rec_id = str(uuid.uuid4())
-        self.rows("INSERT INTO recommendations (recommendation_id, user_id, "
-                  "campaign_id, mcc_code, model_score, response_status, expires_at) "
-                  "VALUES (%s, %s, %s, %s, 0.9, %s, %s)",
-                  rec_id, user_id, campaign_id, mcc, status, NOW + timedelta(days=7))
+        self.rows(
+            "INSERT INTO recommendations (recommendation_id, user_id, "
+            "campaign_id, mcc_code, model_score, response_status, expires_at) "
+            "VALUES (%s, %s, %s, %s, 0.9, %s, %s)",
+            rec_id,
+            user_id,
+            campaign_id,
+            mcc,
+            status,
+            NOW + timedelta(days=7),
+        )
         return rec_id
 
-    ACCRUAL_SQL = ("INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, "
-                   "mcc_code, transaction_amount, cashback_amount, accrued_at, "
-                   "recommendation_id) VALUES (%s, %s, %s, '5411', 1000, %s, %s, %s)")
+    ACCRUAL_SQL = (
+        "INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, "
+        "mcc_code, transaction_amount, cashback_amount, accrued_at, "
+        "recommendation_id) VALUES (%s, %s, %s, '5411', 1000, %s, %s, %s)"
+    )
 
-    def accrual(self, user_id: str, campaign_id: str, *, cashback: float = 50,
-                accrued_at: datetime | None = None,
-                recommendation_id: str | None = None,
-                transaction_id: str | None = None) -> None:
-        self.rows(self.ACCRUAL_SQL, user_id, campaign_id,
-                  transaction_id or f"tx-{uuid.uuid4()}", cashback,
-                  accrued_at or NOW, recommendation_id)
+    def accrual(
+        self,
+        user_id: str,
+        campaign_id: str,
+        *,
+        cashback: float = 50,
+        accrued_at: datetime | None = None,
+        recommendation_id: str | None = None,
+        transaction_id: str | None = None,
+    ) -> None:
+        self.rows(
+            self.ACCRUAL_SQL,
+            user_id,
+            campaign_id,
+            transaction_id or f"tx-{uuid.uuid4()}",
+            cashback,
+            accrued_at or NOW,
+            recommendation_id,
+        )

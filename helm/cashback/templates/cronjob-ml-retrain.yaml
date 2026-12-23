@@ -21,7 +21,7 @@ spec:
             {{- include "cashback.commonLabels" (dict "root" . "component" $name) | nindent 12 }}
         spec:
           restartPolicy: OnFailure
-          serviceAccountName: {{ include "cashback.serviceAccount" . }}
+          {{- include "cashback.podDefaults" . | nindent 10 }}
           securityContext:
             {{- toYaml .Values.global.podSecurityContext | nindent 12 }}
           containers:
@@ -33,15 +33,22 @@ spec:
               envFrom:
                 - configMapRef: { name: {{ include "cashback.configMapName" . }} }
                 - secretRef:    { name: {{ include "cashback.secretName" . }} }
-              {{- with $job.env }}
               env:
-              {{- range $k, $v := . }}
+                # uid 1000 has no home directory in the image.
+                - name: HOME
+                  value: /tmp
+              {{- range $k, $v := $job.env }}
                 - name: {{ $k }}
                   value: {{ $v | quote }}
-              {{- end }}
               {{- end }}
               resources:
                 {{- toYaml $job.resources | nindent 16 }}
               securityContext:
                 {{- toYaml .Values.global.containerSecurityContext | nindent 16 }}
+              volumeMounts:
+                # ARTIFACT_DIR: root's in the image, the pod runs as uid 1000.
+                - { name: artifacts, mountPath: /data/ml-artifacts }
+          volumes:
+            - name: artifacts
+              emptyDir: {}
 {{- end }}

@@ -12,6 +12,7 @@ Lifespan не запускается (``TestClient`` без ``with``): он по
 Postgres/Redis/ClickHouse/Kafka-клиенты; вместо этого ``app.state``
 заполняется фейками.
 """
+
 from __future__ import annotations
 
 import os
@@ -19,8 +20,7 @@ import os
 # Settings без секретов не создаются (B19), а app.main строит приложение при
 # импорте — тестовые ключи нужны ДО импорта модулей app.
 os.environ.setdefault("JWT_SECRET", "unit-test-jwt-secret-0123456789abcdef")
-os.environ.setdefault("SERVICE_JWT_SECRET",
-                      "unit-test-service-secret-0123456789abcdef")
+os.environ.setdefault("SERVICE_JWT_SECRET", "unit-test-service-secret-0123456789abcdef")
 
 import uuid
 from collections.abc import Callable
@@ -77,20 +77,24 @@ def auth(db: FakeSession) -> Callable[..., dict[str, str]]:
     фикстура заводит её в ``db`` (или берёт уже положенную тестом с тем же
     ``user_id`` — тогда её роль должна совпадать с запрошенной).
     """
-    def _auth(role: str = "ADMIN", *, user_id: str | None = None,
-              email: str | None = None) -> dict[str, str]:
+
+    def _auth(
+        role: str = "ADMIN", *, user_id: str | None = None, email: str | None = None
+    ) -> dict[str, str]:
         uid = uuid.UUID(user_id) if user_id else DEFAULT_USER_IDS[role]
         user = db.tables.get(AdminUser, {}).get(uid)
         if user is None:
             user = AdminUser(
                 user_id=uid,
-                email=email or ("admin@bank.ru" if role == "ADMIN"
-                                else f"{role.lower()}@bank.ru"),
+                email=email or ("admin@bank.ru" if role == "ADMIN" else f"{role.lower()}@bank.ru"),
                 password_hash=DUMMY_PASSWORD_HASH,
-                full_name=role.title(), role=role, is_active=True,
+                full_name=role.title(),
+                role=role,
+                is_active=True,
                 created_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
             db.put(user)
         assert user.role == role, f"user {uid} has role {user.role}, not {role}"
         return {"Authorization": f"Bearer {make_access_token(user)}"}
+
     return _auth

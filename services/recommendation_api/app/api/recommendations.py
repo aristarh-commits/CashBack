@@ -20,6 +20,7 @@ Three-stage pipeline:
 ``eligible_campaigns`` (миграция 009, stage C): кандидат без положенной
 клиенту кампании отбрасывается до BRE.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -65,6 +66,11 @@ class RecommendationItem(BaseModel):
     # Фаза 18: сырые значения тех же топ-5 признаков — чтобы waterfall
     # в UI показывал не только вклад, но и «12 транзакций», «₽42 800».
     feature_values: dict[str, float] = Field(default_factory=dict)
+    # B29: строка ``recommendations`` этого показа — её пишет боевая выдача
+    # (с model_version), mobile_api отвечает на неё же. None — explain (без
+    # записи), кандидат без кампании или запись не удалась.
+    recommendation_id: str | None = None
+    expires_at: datetime | None = None
 
 
 class RecommendationResponse(BaseModel):
@@ -85,11 +91,52 @@ class RecommendationResponse(BaseModel):
     rationale: str = ""
     alt_recs: list[str] = Field(default_factory=list)
     feature_interpretations: dict[str, str] = Field(default_factory=dict)
+    # B30: признаков клиента ещё нет (новый клиент до прогона ETL или feature
+    # store недоступен) — популярные категории с базовой вероятностью модели
+    # вместо 404.
+    cold_start: bool = False
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# B31: признак, которого модель ждёт, а выдача не знает, молча становится 0
+# (так model_score/age_seconds из обучения были нулями при выдаче). Паритет
+# держат тесты ml_training/etl против DDL user_rfm_features; здесь — сигнал
+# в лог, если в проде всё же разошлось (раз на версию модели).
+_feature_gap_reported: set[str] = set()
+
+
+def _warn_feature_gap(version: str, columns: list[str], features: dict) -> None:
+    if version in _feature_gap_reported:
+        return
+    missing = [c for c in columns if c != "mcc_code_int" and c not in features]
+    if missing:
+        _feature_gap_reported.add(version)
+        log.warning(
+            "feature_parity_gap",
+            model_version=version,
+            n_missing=len(missing),
+            missing=missing[:20],
+        )
+
+
+def _user_segment(campaign: dict, features: dict) -> int | None:
+    """Сегмент (дециль 1–10) клиента для R7 (B32).
+
+    Источник — ``users.segment_id`` (столбец user_segment_id запроса
+    кампаний): ETL не кладёт сегмент в features:*, и R7 раньше всегда
+    получал None → SKIP — лимиты по сегментам не применялись. ``segment_id``
+    из признаков — запасной путь, если он там всё же есть."""
+    for raw in (campaign.get("user_segment_id"), features.get("segment_id")):
+        if raw is not None:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def _build_feature_matrix(
     user_features: dict,
     mcc_codes: list[str],
@@ -137,14 +184,15 @@ def _feature_values_for(factors: dict[str, float], row) -> dict[str, float]:
 def _to_prob(x: float) -> float:
     """Число из explainer → вероятность [0.01, 0.99].
 
-    TreeExplainer.expected_value для классификатора обычно в лог-оддсах →
-    sigmoid; если значение уже похоже на вероятность (0..1) — берём как есть."""
+    TreeExplainer LightGBM-классификатора всегда отдаёт expected_value в
+    лог-оддсах (model_output="raw") → всегда sigmoid. B42: раньше значение
+    из [0, 1] считалось уже вероятностью — log-odds 0.3 (p≈0.57) выдавался
+    как 0.30."""
     try:
         v = float(x)
     except (TypeError, ValueError):
         return 0.18
-    if not (0.0 <= v <= 1.0):
-        v = 1.0 / (1.0 + np.exp(-v))
+    v = 1.0 / (1.0 + np.exp(-v))
     return max(0.01, min(0.99, v))
 
 
@@ -164,7 +212,7 @@ def _confidence(items: list[RecommendationItem]) -> float:
 def _expected_roi(score: float, campaign: dict | None) -> float:
     """Прокси ROI: выше вероятность принятия → выше ROI; дороже ставка → ниже."""
     rate = float((campaign or {}).get("cashback_rate") or 5.0)
-    base = 1.5 + score * 3.5           # 1.5..5.0 по score
+    base = 1.5 + score * 3.5  # 1.5..5.0 по score
     return round(base * (5.0 / max(rate, 5.0)), 1)
 
 
@@ -180,11 +228,18 @@ def _rationale(top: RecommendationItem) -> str:
     pos = sum(1 for v in factors.values() if v > 0)
     neg = len(factors) - pos
     pct = round(top.score * 100)
-    lead = ("преобладают усиливающие факторы" if pos >= neg
-            else "есть сдерживающие факторы, но score остаётся высоким")
-    return (f"Ранжирующая модель оценила вероятность принятия в {pct}%: "
-            f"{lead} (топ-{len(factors)} по |SHAP|).")
+    lead = (
+        "преобладают усиливающие факторы"
+        if pos >= neg
+        else "есть сдерживающие факторы, но score остаётся высоким"
+    )
+    return (
+        f"Ранжирующая модель оценила вероятность принятия в {pct}%: "
+        f"{lead} (топ-{len(factors)} по |SHAP|)."
+    )
 
+
+KAFKA_SEND_TIMEOUT_S = 2.0
 
 # B21/B26: «кому положена кампания» решает только eligible_campaigns
 # (статус и архив, окно дат, категория, таргет-сегменты, последнее согласие,
@@ -203,12 +258,36 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
            e.budget_total,
            e.budget_spent,
            e.daily_limit,
-           e.spent_today
+           e.spent_today,
+           e.end_date,
+           -- B32: сегмент клиента для R7 — из users (в feature store его нет).
+           (SELECT u.segment_id FROM users u
+             WHERE u.user_id = CAST(:user_id AS uuid)) AS user_segment_id
       FROM unnest(CAST(:mccs AS text[])) AS m(mcc_code)
      CROSS JOIN LATERAL (
            SELECT ec.*
              FROM eligible_campaigns(CAST(:user_id AS uuid), m.mcc_code,
-                                     NULL, CAST(:at AS timestamptz)) AS ec
+                                     CAST(:amount AS numeric),
+                                     CAST(:at AS timestamptz)) AS ec
+            -- B42: лучшая кампания среди подходящих по сумме (p_amount) и
+            -- каналу — иначе лучшую по ставке отсекали R2/R5, хотя
+            -- подходящая кампания с меньшей ставкой была.
+            WHERE (CAST(:channel AS text) IS NULL
+                   OR CAST(:channel AS text) = ANY(ec.allowed_channels))
+              -- В категории уже есть действующий принятый оффер: второй
+              -- mobile_api не примет (409, _OTHER_ACCEPTED_SQL) — не предлагаем.
+              AND NOT EXISTS (
+                  SELECT 1
+                    FROM recommendations o
+                    JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
+                   WHERE o.user_id = CAST(:user_id AS uuid)
+                     AND o.mcc_code = m.mcc_code
+                     AND o.response_status = 'ACCEPTED'
+                     AND o.expires_at > now()
+                     AND c.status = 'ACTIVE'
+                     AND c.end_date > now()
+                     AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                      WHERE a.recommendation_id = o.recommendation_id))
             ORDER BY ec.cashback_rate DESC, ec.start_date DESC, ec.campaign_id
             LIMIT 1
      ) AS e
@@ -217,7 +296,13 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
 
 
 async def _fetch_campaigns_for_mccs(
-    db_engine: Any, user_id: str, mccs: list[str], at: datetime | None = None,
+    db_engine: Any,
+    user_id: str,
+    mccs: list[str],
+    at: datetime | None = None,
+    *,
+    amount: float | None = None,
+    channel: str | None = None,
 ) -> dict[str, dict]:
     """Лучшая положенная клиенту кампания на каждый MCC-кандидат.
 
@@ -226,7 +311,13 @@ async def _fetch_campaigns_for_mccs(
     пустой ответ (ни одного оффера), а не оффер без проверки."""
     if not mccs:
         return {}
-    params = {"user_id": user_id, "mccs": mccs, "at": at or datetime.now(UTC)}
+    params = {
+        "user_id": user_id,
+        "mccs": mccs,
+        "at": at or datetime.now(UTC),
+        "amount": amount,
+        "channel": channel,
+    }
     out: dict[str, dict] = {}
     try:
         async with db_engine.connect() as conn:
@@ -254,11 +345,11 @@ async def _fetch_campaigns_for_mccs(
 # прогревает его только боевая выдача.
 # ---------------------------------------------------------------------------
 EXPLAIN_RULES: list[tuple[str, RuleFn]] = [
-    ("R1_category_exclusion",    category_exclusion.evaluate),
-    ("R2_min_transaction",       min_transaction.evaluate),
-    ("R7_ml_rate_cap",           ml_rate_cap.evaluate),
+    ("R1_category_exclusion", category_exclusion.evaluate),
+    ("R2_min_transaction", min_transaction.evaluate),
+    ("R7_ml_rate_cap", ml_rate_cap.evaluate),
     ("R5_channel_applicability", channel_applicability.evaluate),
-    ("R6_budget_reservation",    budget_reservation.evaluate),
+    ("R6_budget_reservation", budget_reservation.evaluate),
 ]
 _explain_bre = BusinessRulesEngine(EXPLAIN_RULES)
 
@@ -273,6 +364,7 @@ async def _recommend(
     channel: str | None,
     bre: BusinessRulesEngine,
     warm_cache: bool,
+    cold_start_ok: bool = False,
 ) -> tuple[RecommendationResponse, dict[str, dict]]:
     """Шаги 0–3 + расширенный контракт; сам ничего не пишет.
 
@@ -284,18 +376,30 @@ async def _recommend(
 
     # ---- 0. Feature lookup ------------------------------------------
     features = await state.feature_store.get(user_id, warm_cache=warm_cache)
-    if features is None:
+    cold_start = features is None
+    if cold_start and not cold_start_ok:
+        # Объяснять нечего: SHAP без признаков клиента — пустой (explain).
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"user '{user_id}' not found in the feature store",
         )
 
     # ---- 1. Retrieval ------------------------------------------------
-    candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
+    # B30: без признаков — cold-start, а не 404 (mobile_api считал 404
+    # отказом, и пять новых клиентов открывали breaker для всех): популярные
+    # MCC по убыванию популярности. Модель не вызывается — нулевые признаки
+    # («recency 0 дней») завысили бы score; score — базовая вероятность.
+    if cold_start:
+        log.info("cold_start", user_id=user_id)
+        features = {}
+        candidates = state.candidate_gen.popular(k=settings.candidate_top_k)
+    else:
+        candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
     log.info("retrieve_done", user_id=user_id, n_candidates=len(candidates))
     if not candidates:
         return RecommendationResponse(
-            user_id=user_id, recommendations=[],
+            user_id=user_id,
+            recommendations=[],
             model_version=state.model_watcher.version,
         ), {}
 
@@ -310,19 +414,29 @@ async def _recommend(
             detail="ranking model not loaded yet",
         )
 
-    cols = loaded.feature_columns or list(features.keys()) + ["mcc_code_int"]
+    # B41: порядок признаков — всегда из модели (ModelWatcher не загрузит
+    # версию, для которой он неизвестен).
+    cols = loaded.feature_columns
     X = _build_feature_matrix(features, candidates, cols)
+    if not cold_start:
+        _warn_feature_gap(loaded.version, cols, features)
 
-    proba = loaded.model.predict_proba(X)[:, 1]
-    shap_values = loaded.explainer.shap_values(X)
-    if isinstance(shap_values, list):
-        shap_values = shap_values[1]
-    shap_values = np.asarray(shap_values)
-
-    order = np.argsort(-proba)  # high→low score
+    if cold_start:
+        proba = np.full(len(candidates), _base_value(loaded.explainer))
+        shap_values = np.zeros((len(candidates), len(cols)))
+        order = np.arange(len(candidates))  # порядок популярности
+    else:
+        proba = loaded.model.predict_proba(X)[:, 1]
+        shap_values = loaded.explainer.shap_values(X)
+        if isinstance(shap_values, list):
+            shap_values = shap_values[1]
+        shap_values = np.asarray(shap_values)
+        order = np.argsort(-proba)  # high→low score
 
     # ---- 3. Campaign join + BRE filtering ---------------------------
-    campaigns = await _fetch_campaigns_for_mccs(state.db_engine, user_id, candidates)
+    campaigns = await _fetch_campaigns_for_mccs(
+        state.db_engine, user_id, candidates, amount=transaction_amount, channel=channel
+    )
 
     accepted: list[RecommendationItem] = []
     considered = 0
@@ -333,16 +447,20 @@ async def _recommend(
         if campaign is None:
             # Нет положенной клиенту кампании — предлагать нечего: в BRE не
             # идёт и не тратит лимит показов R4.
-            log.info("candidate_filtered", user_id=user_id, mcc=mcc,
-                     rule="eligible_campaigns", reason="no eligible campaign")
+            log.info(
+                "candidate_filtered",
+                user_id=user_id,
+                mcc=mcc,
+                rule="eligible_campaigns",
+                reason="no eligible campaign",
+            )
             continue
 
         ctx = RuleContext(
             user_id=user_id,
             candidate_mcc=mcc,
             campaign_id=campaign["campaign_id"],
-            user_segment_id=int(features.get("segment_id"))
-                            if features.get("segment_id") is not None else None,
+            user_segment_id=_user_segment(campaign, features),
             transaction_amount=transaction_amount,
             channel=channel,
             campaign=campaign,
@@ -354,11 +472,14 @@ async def _recommend(
         if verdict.outcome is not RuleOutcome.PASS:
             log.info(
                 "candidate_filtered",
-                user_id=user_id, mcc=mcc, rule=verdict.rule, reason=verdict.reason,
+                user_id=user_id,
+                mcc=mcc,
+                rule=verdict.rule,
+                reason=verdict.reason,
             )
             continue
 
-        factors = _shap_top5(shap_values[idx], list(X.columns))
+        factors = {} if cold_start else _shap_top5(shap_values[idx], list(X.columns))
         accepted.append(
             RecommendationItem(
                 mcc_code=str(mcc),
@@ -382,14 +503,14 @@ async def _recommend(
         base_value = _base_value(loaded.explainer)
         confidence = _confidence(accepted)
         expected_roi = _expected_roi(top.score, campaigns.get(top.mcc_code))
-        rationale = _rationale(top)
-        interpretations = {
-            name: _interpretation(val) for name, val in top.top_factors.items()
-        }
-        alt_recs = [
-            f"MCC {it.mcc_code} — score {round(it.score * 100)}%"
-            for it in accepted[1:4]
-        ]
+        rationale = (
+            "Новый клиент: истории покупок ещё нет — популярные категории, "
+            "оценка — базовая вероятность модели."
+            if cold_start
+            else _rationale(top)
+        )
+        interpretations = {name: _interpretation(val) for name, val in top.top_factors.items()}
+        alt_recs = [f"MCC {it.mcc_code} — score {round(it.score * 100)}%" for it in accepted[1:4]]
 
     response = RecommendationResponse(
         user_id=user_id,
@@ -403,25 +524,31 @@ async def _recommend(
         rationale=rationale,
         alt_recs=alt_recs,
         feature_interpretations=interpretations,
+        cold_start=cold_start,
     )
     return response, campaigns
 
 
-@router.get("/{user_id}", response_model=RecommendationResponse,
-            dependencies=[Depends(require_mobile_api)])
+@router.get(
+    "/{user_id}", response_model=RecommendationResponse, dependencies=[Depends(require_mobile_api)]
+)
 async def get_recommendations(
     request: Request,
     user_id: str,
     top_k: int = Query(default=5, ge=1, le=20),
     transaction_amount: float | None = Query(default=None, ge=0),
-    channel: str | None = Query(default=None,
-                                pattern="^(ONLINE|POS|ATM|MOBILE)$"),
+    channel: str | None = Query(default=None, pattern="^(ONLINE|POS|ATM|MOBILE)$"),
 ) -> RecommendationResponse:
     """Боевая выдача клиенту (mobile_api)."""
     response, campaigns = await _recommend(
-        request, user_id, top_k=top_k,
-        transaction_amount=transaction_amount, channel=channel,
-        bre=request.app.state.bre, warm_cache=True,
+        request,
+        user_id,
+        top_k=top_k,
+        transaction_amount=transaction_amount,
+        channel=channel,
+        bre=request.app.state.bre,
+        warm_cache=True,
+        cold_start_ok=True,
     )
 
     # ---- Side-effects: persist + emit Kafka events --------------------
@@ -435,8 +562,11 @@ async def get_recommendations(
     return response
 
 
-@router.get("/{user_id}/explain", response_model=RecommendationResponse,
-            dependencies=[Depends(require_campaign_manager)])
+@router.get(
+    "/{user_id}/explain",
+    response_model=RecommendationResponse,
+    dependencies=[Depends(require_campaign_manager)],
+)
 async def explain_recommendations(
     request: Request,
     user_id: str,
@@ -450,8 +580,12 @@ async def explain_recommendations(
     кэша Redis. Кампании — тем же read-only запросом к
     ``eligible_campaigns``, что и в боевой выдаче."""
     response, _ = await _recommend(
-        request, user_id, top_k=top_k,
-        transaction_amount=None, channel=None, bre=_explain_bre,
+        request,
+        user_id,
+        top_k=top_k,
+        transaction_amount=None,
+        channel=None,
+        bre=_explain_bre,
         warm_cache=False,
     )
     return response
@@ -478,45 +612,61 @@ async def _persist_and_emit(
     producer = getattr(state, "kafka_producer", None)
 
     now = datetime.now(UTC)
-    expires_at = now + timedelta(days=7)
+    default_expiry = now + timedelta(days=7)
 
-    # 1) Persist each recommendation row in Postgres.
+    # 1) B29: одна строка на показ — здесь, с model_version; её id уходит в
+    # ответ, и mobile_api отвечает на эту же строку (раньше mobile писал
+    # вторую, без версии модели, и отклики не доходили до строки с версией).
+    # Канал — IN_APP: боевую выдачу вызывает только mobile_api, оффер
+    # показан в приложении (B33: канал известен при отправке, а не только у
+    # ответивших). Срок оффера — 7 дней, но не дольше кампании.
     insert_sql = text(
         """
         INSERT INTO recommendations (
             recommendation_id, user_id, campaign_id, mcc_code,
             model_score, generated_at, response_status, expires_at,
-            model_version
+            model_version, channel
         )
         VALUES (
             :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at,
-            :model_version
+            :model_version, 'IN_APP'
         )
         """
     )
-    rows = []
+    rows: list[tuple[RecommendationItem, dict]] = []
     for item in items:
         if item.campaign_id is None:
             continue
-        rows.append({
-            "rid": uuid.uuid4(),
-            "uid": uuid.UUID(str(user_id)),
-            "cid": uuid.UUID(item.campaign_id),
-            "mcc": item.mcc_code,
-            "score": float(item.score),
-            "gen_at": now,
-            "exp_at": expires_at,
-            # Миграция 005: версия модели атрибуцирует онлайн-CTR
-            # (gauge ml_online_ctr в campaign_manager).
-            "model_version": model_version,
-        })
+        end_date = (campaigns_by_mcc.get(item.mcc_code) or {}).get("end_date")
+        rows.append(
+            (
+                item,
+                {
+                    "rid": uuid.uuid4(),
+                    "uid": uuid.UUID(str(user_id)),
+                    "cid": uuid.UUID(item.campaign_id),
+                    "mcc": item.mcc_code,
+                    "score": float(item.score),
+                    "gen_at": now,
+                    "exp_at": min(default_expiry, end_date) if end_date else default_expiry,
+                    # Миграция 005: версия модели атрибуцирует онлайн-CTR
+                    # (gauge ml_online_ctr в campaign_manager).
+                    "model_version": model_version,
+                },
+            )
+        )
     if rows:
         try:
             async with db_engine.begin() as conn:
-                for row in rows:
+                for _, row in rows:
                     await conn.execute(insert_sql, row)
         except Exception as exc:  # noqa: BLE001
+            # Без id mobile_api запишет строку сам — показ не потеряется.
             log.warning("persist_recommendations_failed", error=str(exc))
+        else:
+            for item, row in rows:
+                item.recommendation_id = str(row["rid"])
+                item.expires_at = row["exp_at"]
 
     # 2) Publish recommendations.created events.
     if producer is None:
@@ -531,8 +681,9 @@ async def _persist_and_emit(
             "cashback_rate": float(campaign.get("cashback_rate") or 0),
             "campaign_name": campaign.get("name", "Cashback offer"),
             "model_version": model_version,
+            "recommendation_id": item.recommendation_id,
             "generated_at": now.isoformat(),
-            "expires_at": expires_at.isoformat(),
+            "expires_at": (item.expires_at or default_expiry).isoformat(),
             "preferences": {
                 # Default channel mix — production would look this up by user.
                 "allowed_channels": ["push", "in_app", "email"],
@@ -540,10 +691,16 @@ async def _persist_and_emit(
         }
         try:
             import json as _json
-            await producer.send(
-                settings.recommendations_topic,
-                key=str(user_id).encode("utf-8"),
-                value=_json.dumps(payload).encode("utf-8"),
+
+            # Без тайм-аута send() ждёт метаданные топика до 40 с, если
+            # брокер пропал, — и вместе с ним ждёт клиент.
+            await asyncio.wait_for(
+                producer.send(
+                    settings.recommendations_topic,
+                    key=str(user_id).encode("utf-8"),
+                    value=_json.dumps(payload).encode("utf-8"),
+                ),
+                timeout=KAFKA_SEND_TIMEOUT_S,
             )
         except Exception as exc:  # noqa: BLE001
-            log.warning("recommendations_publish_failed", error=str(exc))
+            log.warning("recommendations_publish_failed", error=f"{type(exc).__name__}: {exc}")

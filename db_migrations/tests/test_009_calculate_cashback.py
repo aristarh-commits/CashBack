@@ -1,4 +1,5 @@
 """009: ``calculate_cashback(campaign, mcc, amount)`` (B21, §1.6)."""
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -35,15 +36,18 @@ def test_mcc_outside_campaign_categories_pays_nothing(pg):
     campaign_id = pg.campaign(mccs={"5411": None, "5812": None})
     assert _cashback(pg, campaign_id, "5812", 1000) == Decimal("50.00")
     assert _cashback(pg, campaign_id, "5541", 1000) == 0
-    assert _cashback(pg, campaign_id, "54110", 1000) == 0      # не обрезается до 5411
+    assert _cashback(pg, campaign_id, "54110", 1000) == 0  # не обрезается до 5411
     assert _cashback(pg, campaign_id, None, 1000) == 0
 
 
-@pytest.mark.parametrize(("amount", "expected"), [
-    (499.99, Decimal("0")),
-    (500, Decimal("25.00")),
-    (800, Decimal("40.00")),
-])
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [
+        (499.99, Decimal("0")),
+        (500, Decimal("25.00")),
+        (800, Decimal("40.00")),
+    ],
+)
 def test_category_minimum_wins_over_lower_campaign_minimum(pg, amount, expected):
     """Фронт ставит общий минимум = наименьшему из категорий (B21)."""
     campaign_id = pg.campaign(min_amount=100, mccs={"5411": 500, "5812": 100})
@@ -75,10 +79,10 @@ def test_category_minimum_also_gates_tiers(pg):
 
 
 def test_unknown_campaign_raises(pg):
-    exc = pg.error("SELECT calculate_cashback(%s, '5411', 100)",
-                   "00000000-0000-0000-0000-000000000002")
-    assert exc.diag.message_primary == (
-        "campaign 00000000-0000-0000-0000-000000000002 not found")
+    exc = pg.error(
+        "SELECT calculate_cashback(%s, '5411', 100)", "00000000-0000-0000-0000-000000000002"
+    )
+    assert exc.diag.message_primary == ("campaign 00000000-0000-0000-0000-000000000002 not found")
 
 
 def test_two_argument_version_is_gone(pg):
@@ -86,6 +90,7 @@ def test_two_argument_version_is_gone(pg):
     campaign_id = pg.campaign()
     exc = pg.error("SELECT calculate_cashback(%s::uuid, 100::numeric)", campaign_id)
     assert exc.pgcode == UNDEFINED_FUNCTION
-    assert pg.rows("SELECT pg_get_function_identity_arguments(oid) FROM pg_proc "
-                   "WHERE proname = 'calculate_cashback'") == [
-        ("p_campaign_id uuid, p_mcc text, p_amount numeric",)]
+    assert pg.rows(
+        "SELECT pg_get_function_identity_arguments(oid) FROM pg_proc "
+        "WHERE proname = 'calculate_cashback'"
+    ) == [("p_campaign_id uuid, p_mcc text, p_amount numeric",)]

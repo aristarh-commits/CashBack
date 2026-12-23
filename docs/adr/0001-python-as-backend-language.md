@@ -33,7 +33,8 @@ lifting (LightGBM, FAISS) is delegated to native libraries, and the API
 surface is built with FastAPI on uvicorn (uvloop) — typically benchmarked
 at 30–50 k RPS per process which exceeds the SLOs from chapter 3.3.
 
-Type-checked with mypy (`--ignore-missing-imports --no-strict-optional`),
+Type-checked with mypy (`mypy.ini`, strict `Optional`, each service in its own
+environment),
 linted with ruff. CI runs the matrix `python:3.11 + 3.12` to catch
 upcoming-version issues early.
 

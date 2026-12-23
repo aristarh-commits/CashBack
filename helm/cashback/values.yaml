@@ -10,17 +10,15 @@ nameOverride: ""
 fullnameOverride: ""
 
 # Our application images: {registry}/{repository}/<component>:<tag>.
-# Not under `global`: Bitnami subcharts apply global.imageRegistry to
-# their own images as well (it wins over their image.registry), which
-# would send them to ghcr.io instead of docker.io/bitnamilegacy.
+# CI pushes them to ghcr.io/<owner>/<repo>, tagged with the commit sha.
 image:
   registry: ghcr.io
-  repository: aristarkhpanin-ctrl/cashback
+  repository: aristarkhpanin-ctrl/cashback   # a fork: its own <owner>/<repo>, lower case
+  tag: ""                                    # required: the commit sha
 
 global:
   environment: production
-  # Unset on purpose. If set, it overrides the registry of every image —
-  # ours and the subcharts' (Bitnami semantics, e.g. a pull-through mirror).
+  # If set, replaces image.registry (e.g. a pull-through mirror).
   imageRegistry: ""
   imagePullSecrets: []
   imagePullPolicy: IfNotPresent
@@ -40,11 +38,6 @@ global:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-  # Read by the Bitnami subcharts only: the pinned versions merely warn
-  # about the bitnamilegacy/* overrides below, newer ones refuse to render
-  # non-bitnami/* images unless this is set (keeps a chart bump working).
-  security:
-    allowInsecureImages: true
 
 # Common environment variables — exposed via ConfigMap.
 config:
@@ -52,13 +45,21 @@ config:
   postgresHost: postgres
   postgresPort: "5432"
   postgresDb: cashback
+  postgresSslMode: ""          # PGSSLMODE: require, verify-full, …; empty — driver default (prefer)
   redisHost: redis
   redisPort: "6379"
+  redisTls: false              # rediss:// (e.g. ElastiCache with in-transit encryption)
   clickhouseHost: clickhouse
   clickhouseHttpPort: "8123"
+  clickhouseDb: cashback
   kafkaBootstrapServers: kafka:9092
   schemaRegistryUrl: http://schema-registry:8081
   mlflowTrackingUri: http://mlflow:5000
+  pushgatewayUrl: ""           # empty: http://pushgateway:9091; a failed push is only logged
+  # Airflow's metadata DB: its own database and role on the same Postgres.
+  airflowPostgresDb: airflow
+  airflowPostgresUser: airflow
+  # Topics must exist unless the broker creates them (README → Kafka topics).
   kafkaTopicTransactions: transactions.raw
   kafkaTopicAccruals: cashback.accrued
   kafkaTopicRecommendations: recommendations.created
@@ -70,17 +71,22 @@ config:
   # `iss` of the customer tokens mobile-api accepts: the bank IdP in
   # production, scripts/mint_customer_token.py in the demo (ADR-0013).
   mobileJwtIssuer: cashback-demo-idp
+  # Push sender; empty — pushes are only logged.
+  fcmEndpoint: ""
 
 # Sensitive values are referenced by name; populate via external-secrets
 # operator or `helm install --set-file ...`.
 externalSecrets:
   enabled: false
+  apiVersion: external-secrets.io/v1     # v1beta1 for an operator older than 0.16
   secretStoreRef: aws-secrets-manager
   refreshInterval: 1h
 secrets:
   postgresUser: cashback
-  postgresPassword: ""
-  redisPassword: ""
+  postgresPassword: ""        # required
+  redisPassword: ""           # empty — no AUTH
+  clickhouseUser: cashback
+  clickhousePassword: ""
   # Stage B (ADR-0013): no defaults. Unless externalSecrets.enabled=true the
   # chart refuses to render until all four are set. Keys: ≥ 32 bytes, all
   # different (`openssl rand -hex 32`); they go to separate Secret keys and
@@ -88,10 +94,29 @@ secrets:
   jwtSecret: ""               # campaign-manager: admin access/refresh/SSE tokens
   serviceJwtSecret: ""        # campaign-manager + mobile-api sign, recommendation-api verifies
   mobileJwtSecret: ""         # mobile-api verifies customer tokens (signed by the IdP)
-  # Initial password of admin@bank.ru, read by the DB migration job only
+  # Initial password of admin@bank.ru, read by the DB migration Job only
   # (≥ 12 characters; see README → Secrets).
   adminBootstrapPassword: ""
-  fcmServerKey: ""
+  # Airflow, required while etlWorker.enabled: password of its Postgres role,
+  # session key (≥ 32 bytes) and the UI password of `admin` (≥ 12 characters).
+  airflowPostgresPassword: ""
+  airflowSecretKey: ""
+  airflowAdminPassword: ""
+  fcmToken: ""
+
+# ---- DB migrations ---------------------------------------------------
+# A Job per release revision applies db_migrations/ (Alembic) and the
+# ClickHouse SQL; the services' pods wait for the schema in an initContainer.
+# Off: apply the migrations yourself before every upgrade.
+migrations:
+  enabled: true
+  image:
+    repository: ""               # defaults to {image.registry}/{image.repository}/db-migrations
+    tag: ""
+  retries: 6
+  resources:
+    requests: { cpu: "50m", memory: "128Mi" }
+    limits:   { cpu: "500m", memory: "256Mi" }
 
 # ---- Recommendation API ---------------------------------------------
 # table 27 — replicas {min:2, max:10}, hpa.cpu 70 %
@@ -99,7 +124,7 @@ recommendationApi:
   enabled: true
   image:
     repository: ""               # defaults to {image.registry}/{image.repository}/recommendation-api
-    tag: ""                      # defaults to Chart.appVersion
+    tag: ""                      # defaults to image.tag
   replicas: 2
   port: 8001
   resources:
@@ -200,16 +225,25 @@ transactionListener:
 etlWorker:
   enabled: true
   image:
-    repository: ""               # airflow/etl:0.1
+    repository: ""
     tag: ""
-  replicas: 1
+  # The Airflow image's own user; group 0 owns its directories.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 50000
+    runAsGroup: 0
+    fsGroup: 0
   resources:
     requests: { cpu: "500m", memory: "1Gi" }
     limits:   { cpu: "2000m", memory: "2Gi" }
-  hpa:
-    enabled: false
+  # /data: staging files between tasks and the quarantine
+  # (dead_letter_*, rejected_*, ch_rejected_*).
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""             # empty — the cluster's default
   env: {}
-  webserver:
+  webserver:                     # not on the ingress: kubectl port-forward
     enabled: true
     port: 8080
     replicas: 1
@@ -221,7 +255,7 @@ etlWorker:
 mlTraining:
   enabled: true
   image:
-    repository: ""               # cashback/ml-training
+    repository: ""
     tag: ""
   schedule: "0 3 * * 1"          # Mondays 03:00 UTC
   resources:
@@ -230,8 +264,10 @@ mlTraining:
   retries: 1
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 1
+  # Retraining pipeline (B44): train → fail-closed gates → promote; exit 0
+  # also when a gate refuses (JSON says why), non-zero on errors.
   command: ["python", "-m", "app.cli", "train-all"]
-  env: {}
+  env: {}                        # e.g. ML_MIN_CV_AUC: "0.7" — AUC floor (default 0.5)
 
 # ---- Frontend (web) -------------------------------------------------
 webFrontend:
@@ -239,6 +275,10 @@ webFrontend:
   image:
     repository: ""
     tag: ""
+  podSecurityContext:            # the nginx-unprivileged user
+    runAsNonRoot: true
+    runAsUser: 101
+    fsGroup: 101
   replicas: 2
   port: 3000
   resources:
@@ -257,18 +297,35 @@ webFrontend:
 ingress:
   enabled: true
   className: nginx
+  # On all three Ingress objects (UI, API, event stream) …
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+  # … and per object. Both API objects cut the /api/<service> prefix.
+  apiAnnotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
     nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+  # SSE: a long-lived unbuffered response; no access log — the short-lived
+  # token travels in ?token= (EventSource cannot send headers).
+  eventsAnnotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /events/$1
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/enable-access-log: "false"
   host: cashback.example.com
   tls:
     enabled: true
     secretName: cashback-tls
   paths:
     web:        /
-    recoApi:    /api/recommendations(/|$)(.*)
-    campaignApi: /api/campaigns(/|$)(.*)
-    mobileApi:  /api/mobile(/|$)(.*)
+    # /metrics and the API schema stay inside the cluster; recommendation_api
+    # has no public path at all: it accepts only service tokens.
+    campaignApi: /api/campaigns(/|$)((?!metrics|docs|redoc|openapi\.json|events/).*)
+    mobileApi:  /api/mobile(/|$)((?!metrics|docs|redoc|openapi\.json).*)
+    # Must stay excluded above: nginx takes the first regex that matches and
+    # ingress-nginx puts the longer pattern first, i.e. campaignApi.
+    campaignEvents: /api/campaigns/events/(.*)
 
 # ---- NetworkPolicy --------------------------------------------------
 networkPolicy:
@@ -277,84 +334,66 @@ networkPolicy:
   monitoringNamespace: monitoring
   # External traffic from the ingress controller's namespace.
   ingressNamespace: ingress-nginx
+  # Outgoing traffic besides DNS and the release's own pods. Narrow the CIDRs
+  # to your datastores for production; add their ports if they differ
+  # (e.g. Kafka over TLS 9093/9096/9098, ClickHouse over TLS 8443).
+  egress:
+    cidrs: ["0.0.0.0/0"]
+    ports:
+      - 5432                     # Postgres
+      - 6379                     # Redis
+      - 9092                     # Kafka
+      - 9094
+      - 8123                     # ClickHouse HTTP
+      - 5000                     # MLflow
+      - 8081                     # Schema Registry
+      - 9091                     # Pushgateway
+      - 443
+      - 80
 
-# ---- Subcharts (off by default) -------------------------------------
-# Self-contained dev/demo clusters only. The versioned docker.io/bitnami/*
-# images the pinned charts reference were deleted in 2025; identical tags
-# remain in docker.io/bitnamilegacy/* (frozen, unsupported, no security
-# fixes), so every image a subchart can start is redirected there.
-# Production: keep these disabled and point `config.*` at managed services.
-# The registry stays the charts' default docker.io: our own registry is
-# `image.registry`, not `global.imageRegistry` (see the top of this file).
-postgresql:
+# ---- Demo datastores (off by default) -------------------------------
+# Single-replica Postgres, Redis, Kafka, Schema Registry, ClickHouse and
+# MLflow inside the release, on the images of docker-compose.yml: a
+# self-contained demo cluster (values-demo.yaml), nothing for production.
+# An enabled store replaces its config.* address; the others keep theirs.
+demoDatastores:
   enabled: false
-  image:
-    repository: bitnamilegacy/postgresql
-  volumePermissions:
-    image:
-      repository: bitnamilegacy/os-shell
-  metrics:
-    image:
-      repository: bitnamilegacy/postgres-exporter
-  auth:
-    username: cashback
-    database: cashback
-
-redis:
-  enabled: false
-  image:
-    repository: bitnamilegacy/redis
-  sentinel:
-    image:
-      repository: bitnamilegacy/redis-sentinel
-  metrics:
-    image:
-      repository: bitnamilegacy/redis-exporter
-  volumePermissions:
-    image:
-      repository: bitnamilegacy/os-shell
-  sysctl:
-    image:
-      repository: bitnamilegacy/os-shell
-  kubectl:
-    image:
-      repository: bitnamilegacy/kubectl
-  auth:
-    enabled: false
-
-kafka:
-  enabled: false
-  image:
-    repository: bitnamilegacy/kafka
-  volumePermissions:
-    image:
-      repository: bitnamilegacy/os-shell
-  externalAccess:
-    autoDiscovery:
-      image:
-        repository: bitnamilegacy/kubectl
-  metrics:
-    # bitnami/kafka-exporter was never archived to bitnamilegacy, so
-    # metrics.kafka must stay disabled (use kafka-exporter from the
-    # observability stack instead).
-    jmx:
-      image:
-        repository: bitnamilegacy/jmx-exporter
-  controller:
-    replicaCount: 1
-
-clickhouse:
-  enabled: false
-  image:
-    repository: bitnamilegacy/clickhouse
-  volumePermissions:
-    image:
-      repository: bitnamilegacy/os-shell
-  zookeeper:
-    image:
-      repository: bitnamilegacy/zookeeper
-    volumePermissions:
-      image:
-        repository: bitnamilegacy/os-shell
-  shards: 1
-  replicaCount: 1
+  storageClass: ""               # empty — the cluster's default
+  storageSize: 2Gi               # per store
+  postgres:
+    enabled: true
+    image: docker.io/library/postgres:16-alpine
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { memory: "512Mi" }
+  redis:
+    enabled: true
+    image: docker.io/library/redis:7.2-alpine
+    resources:
+      requests: { cpu: "20m", memory: "32Mi" }
+      limits:   { memory: "256Mi" }
+  kafka:
+    enabled: true
+    image: docker.io/apache/kafka:3.7.2
+    heapOpts: "-Xms256m -Xmx512m"
+    resources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { memory: "1Gi" }
+  schemaRegistry:
+    enabled: true
+    image: docker.io/confluentinc/cp-schema-registry:7.6.1
+    resources:
+      requests: { cpu: "50m", memory: "256Mi" }
+      limits:   { memory: "512Mi" }
+  clickhouse:
+    enabled: true
+    image: docker.io/clickhouse/clickhouse-server:24.3-alpine
+    resources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { memory: "2Gi" }
+  mlflow:
+    enabled: true
+    image: ghcr.io/mlflow/mlflow:v2.13.0
+    resources:
+      requests: { cpu: "50m", memory: "256Mi" }
+      limits:   { memory: "1Gi" }

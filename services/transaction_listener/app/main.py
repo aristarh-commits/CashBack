@@ -10,6 +10,7 @@ Lifecycle:
       start, a broker error …) is restarted with a pause of 1 s doubling up
       to 30 s, and never takes the other loop down with it (B45).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +18,7 @@ import contextlib
 import json
 import logging
 import signal
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
@@ -80,8 +82,9 @@ async def supervise(
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — restart, never die silently
-            log.error("loop_crashed", loop=name, error=f"{type(exc).__name__}: {exc}",
-                      retry_in=delay)
+            log.error(
+                "loop_crashed", loop=name, error=f"{type(exc).__name__}: {exc}", retry_in=delay
+            )
         else:
             if stop.is_set():
                 return
@@ -94,6 +97,17 @@ async def supervise(
 
 
 # ---------------------------------------------------------------------------
+def _parse_dt(value: Any) -> datetime | None:
+    """ISO-время события (``expires_at`` оффера); битое — нет срока."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 class NotificationConsumer:
     """Consumes ``recommendations.created`` and dispatches via ChannelSelector."""
 
@@ -106,7 +120,7 @@ class NotificationConsumer:
         self._settings = settings
         self._selector = selector
         self._scheduler = scheduler
-        self._consumer: Optional[AIOKafkaConsumer] = None
+        self._consumer: Any = None  # AIOKafkaConsumer между start() и stop()
         self._stop = asyncio.Event()
 
     async def start(self) -> None:
@@ -145,8 +159,10 @@ class NotificationConsumer:
             score=float(payload.get("score", 0)),
             campaign_id=payload.get("campaign_id"),
             cashback_rate=payload.get("cashback_rate"),
-            campaign_name=payload.get("campaign_name", "Cashback offer"),
+            campaign_name=payload.get("campaign_name") or "Cashback offer",
+            expires_at=_parse_dt(payload.get("expires_at")),
             metadata=payload.get("metadata") or {},
+            recommendation_id=payload.get("recommendation_id"),
         )
 
     @staticmethod
@@ -154,8 +170,9 @@ class NotificationConsumer:
         prefs = payload.get("preferences") or {}
         return UserPreferences(
             user_id=str(payload["user_id"]),
-            allowed_channels=list(prefs.get("allowed_channels",
-                                            ["push", "in_app", "email", "sms"])),
+            allowed_channels=list(
+                prefs.get("allowed_channels", ["push", "in_app", "email", "sms"])
+            ),
             email=prefs.get("email"),
             phone=prefs.get("phone"),
             push_token=prefs.get("push_token"),
@@ -188,8 +205,7 @@ class NotificationConsumer:
             # would re-pick deferred items). For demo purposes we still
             # deliver via in-app (no user-facing intrusion).
             log.info("deferred_by_ost", user_id=rec.user_id)
-            prefs.allowed_channels = [c for c in prefs.allowed_channels
-                                      if c == "in_app"]
+            prefs.allowed_channels = [c for c in prefs.allowed_channels if c == "in_app"]
 
         chan = await self._selector.deliver(rec, prefs)
         if chan is None:
@@ -210,8 +226,11 @@ class NotificationConsumer:
                             await self._process(msg)
                         except Exception as exc:  # noqa: BLE001 — best effort, per message
                             NOTIF_EVENTS.labels(outcome="error").inc()
-                            log.warning("notification_failed", offset=msg.offset,
-                                        error=f"{type(exc).__name__}: {exc}")
+                            log.warning(
+                                "notification_failed",
+                                offset=msg.offset,
+                                error=f"{type(exc).__name__}: {exc}",
+                            )
         finally:
             await self._close()
 
@@ -220,15 +239,24 @@ class NotificationConsumer:
 async def _build_components(settings: Settings):
     db_engine = create_async_engine(
         settings.postgres_dsn,
-        pool_pre_ping=True, pool_size=10, max_overflow=20,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
         connect_args={"command_timeout": settings.postgres_command_timeout_s},
     )
 
     from redis.asyncio import Redis
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
     redis = Redis.from_url(
-        settings.redis_url, decode_responses=True,
+        settings.redis_url,
+        decode_responses=True,
         socket_timeout=settings.redis_socket_timeout_s,
         socket_connect_timeout=settings.redis_socket_timeout_s,
+        # Соединения пула мертвы после рестарта Redis — один повтор без паузы.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
     )
 
     producer = AIOKafkaProducer(
@@ -248,27 +276,30 @@ async def _build_components(settings: Settings):
     )
 
     http_client = httpx.AsyncClient()
-    selector = ChannelSelector([
-        PushAdapter(
-            http_client=http_client,
-            endpoint=settings.fcm_endpoint,
-            token=settings.fcm_token,
-        ),
-        InAppAdapter(redis_client=redis),
-        EmailAdapter(
-            template_dir=settings.template_dir,
-            sent_dir=settings.sent_emails_dir,
-        ),
-        SmsAdapter(
-            http_client=http_client,
-            endpoint=settings.sms_endpoint,
-        ),
-    ])
+    selector = ChannelSelector(
+        [
+            PushAdapter(
+                http_client=http_client,
+                endpoint=settings.fcm_endpoint,
+                token=settings.fcm_token,
+            ),
+            InAppAdapter(redis_client=redis),
+            EmailAdapter(
+                template_dir=settings.template_dir,
+                sent_dir=settings.sent_emails_dir,
+            ),
+            SmsAdapter(
+                http_client=http_client,
+                endpoint=settings.sms_endpoint,
+            ),
+        ]
+    )
     scheduler = DeliveryScheduler(
         redis_client=redis,
         key_fmt=settings.ost_key_fmt,
         default_active_hours=settings.ost_default_active_hours,
         max_defer_hours=settings.ost_max_defer_hours,
+        tz=settings.ost_timezone,
     )
 
     # The listener owns its DLQ producer (acks=all): once a dead letter is
@@ -280,8 +311,7 @@ async def _build_components(settings: Settings):
         log.info("shutting_down")
         await listener.stop()
         await notif.stop()
-        for close in (producer.stop, http_client.aclose, redis.aclose,
-                      db_engine.dispose):
+        for close in (producer.stop, http_client.aclose, redis.aclose, db_engine.dispose):
             with contextlib.suppress(Exception):
                 await close()
 
@@ -317,19 +347,27 @@ async def amain() -> None:
     await _serve(settings, listener, notif, shutdown, stop_event)
 
 
-async def _serve(settings: Settings, listener: Any, notif: Any,
-                 shutdown: Callable[[], Awaitable[None]], stop_event: asyncio.Event) -> None:
+async def _serve(
+    settings: Settings,
+    listener: Any,
+    notif: Any,
+    shutdown: Callable[[], Awaitable[None]],
+    stop_event: asyncio.Event,
+) -> None:
     """Both loops under the supervisor until ``stop_event``; then shut down."""
-    backoff = {"initial_delay": settings.retry_backoff_initial_s,
-               "max_delay": settings.retry_backoff_max_s}
+    backoff = {
+        "initial_delay": settings.retry_backoff_initial_s,
+        "max_delay": settings.retry_backoff_max_s,
+    }
     listener_task = asyncio.create_task(
-        supervise("listener", listener.run, stop_event, **backoff), name="listener")
+        supervise("listener", listener.run, stop_event, **backoff), name="listener"
+    )
     notif_task = asyncio.create_task(
-        supervise("notification", notif.run, stop_event, **backoff), name="notification")
+        supervise("notification", notif.run, stop_event, **backoff), name="notification"
+    )
 
     done, pending = await asyncio.wait(
-        {listener_task, notif_task,
-         asyncio.create_task(stop_event.wait(), name="stop")},
+        {listener_task, notif_task, asyncio.create_task(stop_event.wait(), name="stop")},
         return_when=asyncio.FIRST_COMPLETED,
     )
     for t in pending:

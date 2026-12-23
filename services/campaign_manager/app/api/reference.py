@@ -10,6 +10,7 @@ ml_rate_cap.py). Оба эндпоинта read-only, доступны любо�
 роли. Размер аудитории кэшируется в процессе на 60 с — агрегат по всей
 таблице ``users`` не нужно считать на каждый заход в визард.
 """
+
 from __future__ import annotations
 
 import time
@@ -26,7 +27,8 @@ from app.security import get_current_user
 from app.segments import BUCKET_ORDER, SEGMENT_BUCKETS, bucket_of
 
 router = APIRouter(
-    prefix="/reference", tags=["reference"],
+    prefix="/reference",
+    tags=["reference"],
     dependencies=[Depends(get_current_user)],
 )
 
@@ -42,15 +44,17 @@ def _reset_cache() -> None:
 
 async def _load_segments(session: AsyncSession) -> list[SegmentRef]:
     """Свернуть децильные размеры аудитории в 5 витринных корзин."""
-    rows = (await session.execute(
-        select(User.segment_id, func.count())
-        .where(User.segment_id.is_not(None))
-        .group_by(User.segment_id)
-    )).all()
+    rows = (
+        await session.execute(
+            select(User.segment_id, func.count())
+            .where(User.segment_id.is_not(None))
+            .group_by(User.segment_id)
+        )
+    ).all()
 
     counts: dict[str, int] = {b: 0 for b in BUCKET_ORDER}
     for segment_id, n in rows:
-        bucket = bucket_of(int(segment_id))
+        bucket = bucket_of(segment_id)
         if bucket is not None:
             counts[bucket] += int(n)
 

@@ -1,0 +1,78 @@
+# =====================================================================
+# k8s-smoke: Helm-чарт на настоящем Kubernetes (kind) — установка с нуля,
+# обучение модели, e2e денежного пути, helm upgrade, UI и API через
+# ingress-nginx, прогон ETL. Всё делает scripts/k8s-smoke.sh, тот же
+# сценарий запускается локально (make k8s-smoke).
+#
+# `helm lint` и тесты рендера (tests/integration/test_helm_chart.py) идут в
+# ci.yml на каждый push; кластер — раз в сутки, вручную и когда меняется
+# то, из чего он собирается.
+# =====================================================================
+name: k8s-smoke
+
+on:
+  schedule:
+    - cron: "10 3 * * *"
+  workflow_dispatch:
+  push:
+    paths:
+      - "helm/**"
+      - "db_migrations/**"
+      - "infrastructure/clickhouse/migrations/**"
+      - "**/Dockerfile"
+      - "**/.dockerignore"
+      - "frontend/nginx/**"
+      - "scripts/k8s-smoke.sh"
+      - ".github/workflows/k8s-smoke.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-kind:
+    name: helm install on kind + model + e2e + ingress
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      K8S_SMOKE_DIR: ${{ github.workspace }}/.k8s-smoke
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: tests/requirements-integration.txt
+
+      - name: Install seeder and e2e dependencies
+        run: pip install -r tests/requirements-integration.txt
+
+      # kind, kubectl и helm есть в образе ubuntu-latest.
+      - name: Cluster, images, helm install
+        run: |
+          scripts/k8s-smoke.sh up
+          df -h /
+
+      - name: Data, model, e2e, upgrade, ingress, ETL
+        run: scripts/k8s-smoke.sh test
+
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          export KUBECONFIG="$K8S_SMOKE_DIR/kubeconfig"
+          df -h /
+          kubectl get pods -A -o wide
+          kubectl -n cashback get events --sort-by=.lastTimestamp | tail -60
+          for pod in $(kubectl -n cashback get pods -o name); do
+            echo "::group::$pod"
+            kubectl -n cashback describe "$pod" | tail -25
+            kubectl -n cashback logs "$pod" --all-containers --tail=80
+            echo "::endgroup::"
+          done
+          tail -50 "$K8S_SMOKE_DIR/port-forward.log" || true

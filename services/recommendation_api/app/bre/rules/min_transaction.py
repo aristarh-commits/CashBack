@@ -1,4 +1,5 @@
 """R2 — minimum transaction amount (priority 2)."""
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult
@@ -17,8 +18,7 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
     if float(ctx.transaction_amount) < float(threshold):
         return RuleResult.reject(
             RULE_NAME,
-            reason=(f"amount {ctx.transaction_amount} below "
-                    f"campaign minimum {threshold}"),
+            reason=(f"amount {ctx.transaction_amount} below " f"campaign minimum {threshold}"),
             min_required=float(threshold),
         )
     return RuleResult.passed_(RULE_NAME)

@@ -12,6 +12,7 @@ Usage::
     python -m app.simulator backfill   --days 90 --rate 1000
     python -m app.simulator stream     --rate 50
 """
+
 from __future__ import annotations
 
 import json
@@ -27,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, cast
 
 import click
 import numpy as np
@@ -84,9 +85,36 @@ TOPIC_REPLICATION = int(os.getenv("KAFKA_TOPIC_REPLICATION", "1"))
 # Distributions
 # ---------------------------------------------------------------------------
 TOP30_MCC: list[int] = [
-    5411, 5812, 5814, 5541, 5499, 5912, 5311, 5651, 5732, 5942,
-    5921, 5462, 4111, 4121, 4131, 4814, 4829, 4900, 7832, 7011,
-    7299, 7211, 7230, 7538, 7995, 8011, 8021, 8062, 8099, 8211,
+    5411,
+    5812,
+    5814,
+    5541,
+    5499,
+    5912,
+    5311,
+    5651,
+    5732,
+    5942,
+    5921,
+    5462,
+    4111,
+    4121,
+    4131,
+    4814,
+    4829,
+    4900,
+    7832,
+    7011,
+    7299,
+    7211,
+    7230,
+    7538,
+    7995,
+    8011,
+    8021,
+    8062,
+    8099,
+    8211,
 ]
 assert len(TOP30_MCC) == 30 and len(set(TOP30_MCC)) == 30
 
@@ -116,10 +144,30 @@ MCC_CODES, MCC_BASE_PROBS = _build_mcc_distribution()
 # Hourly activity (24 buckets). Peaks at 12–14 (lunch) and 18–21 (evening).
 HOUR_WEIGHTS: np.ndarray = np.array(
     [
-        0.10, 0.05, 0.05, 0.05, 0.05, 0.05,   # 00-05
-        0.10, 0.30, 0.50, 0.60, 0.70, 0.90,   # 06-11
-        1.50, 1.50, 1.30, 0.80, 0.80, 0.90,   # 12-17
-        1.80, 1.80, 1.80, 1.50, 0.90, 0.40,   # 18-23
+        0.10,
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05,  # 00-05
+        0.10,
+        0.30,
+        0.50,
+        0.60,
+        0.70,
+        0.90,  # 06-11
+        1.50,
+        1.50,
+        1.30,
+        0.80,
+        0.80,
+        0.90,  # 12-17
+        1.80,
+        1.80,
+        1.80,
+        1.50,
+        0.90,
+        0.40,  # 18-23
     ],
     dtype=np.float64,
 )
@@ -144,25 +192,25 @@ def sample_hour_minute_second(rng: np.random.Generator, dow: int) -> tuple[int, 
 
 # Lognormal (mu, sigma) per MCC for amount in RUB.
 MCC_AMOUNT_PARAMS: dict[int, tuple[float, float]] = {
-    5411: (float(np.log(800)),  0.60),
+    5411: (float(np.log(800)), 0.60),
     5812: (float(np.log(1500)), 0.70),
-    5814: (float(np.log(500)),  0.60),
+    5814: (float(np.log(500)), 0.60),
     5541: (float(np.log(2500)), 0.40),
-    5499: (float(np.log(700)),  0.65),
-    5912: (float(np.log(400)),  0.60),
+    5499: (float(np.log(700)), 0.65),
+    5912: (float(np.log(400)), 0.60),
     5311: (float(np.log(2000)), 0.70),
     5651: (float(np.log(3000)), 0.80),
     5732: (float(np.log(8000)), 1.00),
-    5942: (float(np.log(800)),  0.70),
+    5942: (float(np.log(800)), 0.70),
     5921: (float(np.log(1200)), 0.60),
-    5462: (float(np.log(600)),  0.55),
-    4111: (float(np.log(60)),   0.60),
-    4121: (float(np.log(400)),  0.70),
-    4131: (float(np.log(50)),   0.50),
-    4814: (float(np.log(500)),  0.60),
+    5462: (float(np.log(600)), 0.55),
+    4111: (float(np.log(60)), 0.60),
+    4121: (float(np.log(400)), 0.70),
+    4131: (float(np.log(50)), 0.50),
+    4814: (float(np.log(500)), 0.60),
     4829: (float(np.log(2000)), 1.00),
     4900: (float(np.log(3500)), 0.50),
-    7832: (float(np.log(600)),  0.50),
+    7832: (float(np.log(600)), 0.50),
     7011: (float(np.log(5000)), 0.90),
 }
 DEFAULT_AMOUNT = (float(np.log(1000)), 0.70)
@@ -182,11 +230,11 @@ CHANNEL_BASE_PROBS = np.array([0.30, 0.45, 0.05, 0.20])
 
 def sample_channel(mcc: int, rng: np.random.Generator) -> str:
     probs = CHANNEL_BASE_PROBS.copy()
-    if mcc == 5411:           # groceries — mostly POS
+    if mcc == 5411:  # groceries — mostly POS
         probs = np.array([0.20, 0.65, 0.02, 0.13])
     elif mcc in (4111, 4121, 4131):  # transport — mostly mobile/online
         probs = np.array([0.40, 0.10, 0.00, 0.50])
-    elif mcc == 4900:         # utilities — online
+    elif mcc == 4900:  # utilities — online
         probs = np.array([0.70, 0.05, 0.00, 0.25])
     return CHANNELS[int(rng.choice(len(CHANNELS), p=probs))]
 
@@ -232,26 +280,25 @@ class UserProfile:
 
 
 def generate_profile(idx: int, rng: np.random.Generator) -> UserProfile:
-    user_id = str(uuid.uuid4())
+    # Из rng, а не uuid4(): один --seed — одни и те же пользователи.
+    user_id = str(uuid.UUID(bytes=rng.bytes(16), version=4))
     external_id = f"sim_{idx:08d}"
     segment_id = int(rng.integers(1, 11))
     # Three favourite MCCs, sampled by the global probability (so popular MCCs
     # get over-represented as favourites but not exclusively).
     fav_idx = rng.choice(len(MCC_CODES), size=3, replace=False, p=MCC_BASE_PROBS)
     favourites = [int(MCC_CODES[i]) for i in fav_idx]
-    avg_ticket = float(np.exp(rng.normal(np.log(900), 0.5)))     # ~ median 900
+    avg_ticket = float(np.exp(rng.normal(np.log(900), 0.5)))  # ~ median 900
     freq_per_day = float(np.clip(rng.gamma(shape=2.0, scale=1.0), 0.2, 12.0))
     return UserProfile(user_id, external_id, segment_id, favourites, avg_ticket, freq_per_day)
 
 
 def load_profiles(path: Path) -> list[UserProfile]:
     if not path.exists():
-        raise click.ClickException(
-            f"Profiles file not found at {path}. Run `init-users` first."
-        )
+        raise click.ClickException(f"Profiles file not found at {path}. Run `init-users` first.")
     profiles: list[UserProfile] = []
     with path.open("rb") as f:
-        for rec in avro_reader(f):
+        for rec in cast(Iterable[dict[str, Any]], avro_reader(f)):
             profiles.append(
                 UserProfile(
                     user_id=rec["user_id"],
@@ -367,7 +414,7 @@ def make_avro_serializer() -> AvroSerializer:
     return AvroSerializer(sr, _load_avro_schema_str())
 
 
-def _delivery_report_factory(counter: dict) -> callable:
+def _delivery_report_factory(counter: dict) -> Callable[[Any, Any], None]:
     def _on_delivery(err, msg):
         if err is not None:
             counter["err"] += 1
@@ -375,6 +422,7 @@ def _delivery_report_factory(counter: dict) -> callable:
                 logger.warning("delivery failed: %s", err)
         else:
             counter["ok"] += 1
+
     return _on_delivery
 
 
@@ -395,6 +443,11 @@ def pg_conn() -> Iterator[psycopg2.extensions.connection]:
 
 
 def insert_users(profiles: list[UserProfile]) -> None:
+    """Создаёт недостающих пользователей; профили получают ``user_id`` из БД.
+
+    Пользователь с таким external_id уже есть (повторный init-users) — его
+    user_id в БД другой, и транзакции шли бы несуществующему клиенту.
+    """
     sql = (
         "INSERT INTO users (user_id, external_id, segment_id) "
         "VALUES (%s, %s, %s) ON CONFLICT (external_id) DO NOTHING"
@@ -402,6 +455,13 @@ def insert_users(profiles: list[UserProfile]) -> None:
     rows = [(p.user_id, p.external_id, p.segment_id) for p in profiles]
     with pg_conn() as conn, conn.cursor() as cur:
         execute_batch(cur, sql, rows, page_size=1000)
+        cur.execute(
+            "SELECT external_id, user_id::text FROM users " "WHERE external_id = ANY(%s)",
+            ([p.external_id for p in profiles],),
+        )
+        stored = dict(cur.fetchall())
+    for profile in profiles:
+        profile.user_id = stored[profile.external_id]
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +562,12 @@ def iter_backfill_events(
             # Reweight: rejection-resample hour with the joint weight.
             h, m, s = sample_hour_minute_second(rng, ts.weekday())
             ts = ts.replace(hour=h, minute=m, second=s)
+            # Час выбран заново — первый и последний день могли выйти за окно
+            # (сегодня вечером — «будущее», ETL такое отвергает).
+            if ts > end:
+                ts -= timedelta(days=1)
+            elif ts < start:
+                ts += timedelta(days=1)
             yield build_transaction(profile, ts, rng, mcc_probs)
 
 
@@ -548,15 +614,19 @@ def init_users_cmd(count: int, seed: int, profiles_path: str, skip_postgres: boo
     logger.info("writing profiles avro to %s", target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("wb") as f:
-        avro_writer(f, PROFILE_AVRO_SCHEMA,
-                    (p.to_dict() for p in profiles), codec="deflate")
+        avro_writer(f, PROFILE_AVRO_SCHEMA, (p.to_dict() for p in profiles), codec="deflate")
     logger.info("done — %d profiles persisted", count)
 
 
 @cli.command("backfill")
 @click.option("--days", default=90, show_default=True, type=int)
-@click.option("--rate", default=1000.0, show_default=True, type=float,
-              help="Events per second (producer pacing).")
+@click.option(
+    "--rate",
+    default=1000.0,
+    show_default=True,
+    type=float,
+    help="Events per second (producer pacing).",
+)
 @click.option("--seed", default=None, type=int)
 @click.option("--profiles-path", default=str(PROFILES_PATH), show_default=True)
 def backfill_cmd(days: int, rate: float, seed: int | None, profiles_path: str) -> None:
@@ -573,8 +643,7 @@ def backfill_cmd(days: int, rate: float, seed: int | None, profiles_path: str) -
 
 
 @cli.command("stream")
-@click.option("--rate", default=50.0, show_default=True, type=float,
-              help="Events per second.")
+@click.option("--rate", default=50.0, show_default=True, type=float, help="Events per second.")
 @click.option("--seed", default=None, type=int)
 @click.option("--profiles-path", default=str(PROFILES_PATH), show_default=True)
 def stream_cmd(rate: float, seed: int | None, profiles_path: str) -> None:

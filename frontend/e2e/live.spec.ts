@@ -97,6 +97,12 @@ test('ML-объяснения: ростер из /ml/customers + force plot (ф�
   // Расширенный контракт (фаза 25): expected_roi с сервера (3.4×).
   await expect(page.getByText('Ожидаемый ROI')).toBeVisible();
   await expect(page.getByText('3.4×')).toBeVisible();
+  // B51: SHAP из API — log-odds; на экране — п.п. вероятности (0.21 · Δp/Δlogit
+  // при базе 18% и предсказании 78%), хвост вне топ-5 — отдельной строкой.
+  await expect(page.getByText('+4.5 п.п.').first()).toBeVisible();
+  await expect(page.getByText('+21.0%')).toHaveCount(0);
+  await expect(page.getByText('Остальные признаки').first()).toBeVisible();
+  await expect(page.getByText('+50.3 п.п.').first()).toBeVisible();
 });
 
 test('ML-объяснения: 404 для клиента не из feature store (фаза 25)', async () => {
@@ -106,11 +112,75 @@ test('ML-объяснения: 404 для клиента не из feature store
   await expect(page.getByText(/не найден в feature store/).first()).toBeVisible();
 });
 
+// Ответ API подменяется в браузере: стабу незачем знать про каждый отказ.
+/** Страница открывается при отвечающем 500 `path`; возвращает «починку». */
+async function openWithFailure(label: string, path: string): Promise<() => Promise<void>> {
+  const match = (u: URL) => u.pathname === `/api/campaigns${path}`;
+  await page.route(match, r => r.fulfill({
+    status: 500, contentType: 'application/json', body: '{"detail":"Internal Server Error"}',
+  }));
+  // Перезагрузка: кэш react-query прежних тестов скрыл бы ошибку.
+  await page.reload();
+  await page.locator(`aside >> text=${label}`).first().click();
+  return () => page.unroute(match);
+}
+const retryLive = () => page.getByTestId('live-error').first()
+  .getByRole('button', { name: 'Повторить' }).click();
+
+test('ML-объяснения: ростер не загрузился → ошибка, а не демо-клиенты (B50)', async () => {
+  const repair = await openWithFailure('ML-объяснения', '/ml/customers');
+  try {
+    await expect(page.getByText('Список клиентов не загрузился')).toBeVisible();
+    await expect(page.getByText('Force plot — вклад факторов')).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('u-10293').first()).toBeVisible();
+  await expect(page.getByText('Force plot — вклад факторов')).toBeVisible();
+});
+
+test('A/B: список не загрузился → ошибка, а не «экспериментов нет» (B10)', async () => {
+  const repair = await openWithFailure('Эксперименты', '/experiments');
+  try {
+    await expect(page.getByText('Список экспериментов не загрузился')).toBeVisible();
+    await expect(page.getByText(/Экспериментов пока нет/)).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
+});
+
+test('ML-лимиты: пока не загружены — формы нет, дефолты не сохранить поверх БД (B10)', async () => {
+  const repair = await openWithFailure('ML-лимиты', '/ml-limits');
+  try {
+    await expect(page.getByText(/ML-лимиты не загрузились/)).toBeVisible();
+    await expect(page.getByText('Лимиты по сегментам')).toHaveCount(0);
+    await expect(page.getByText(/ML-рекомендации (включены|отключены) глобально/)).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByText('Лимиты по сегментам')).toBeVisible();
+});
+
 test('A/B-эксперименты: серверный z-тест рендерится', async () => {
   await page.locator('aside >> text=Эксперименты').first().click();
   await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
   await expect(page.getByText('p-value')).toBeVisible();
   await expect(page.getByText('Статистически значимо')).toBeVisible();
+  await expect(page.getByTestId('ab-verdict')).toContainText('«treatment» лучше контроля «control»');
+});
+
+test('A/B: значимо, но тест хуже контроля — «катить не стоит», а не «в прод» (B34)', async () => {
+  await page.locator('aside >> text=Эксперименты').first().click();
+  await page.getByText('Промо-ранкер v2 vs v1').first().click();
+  // Контроль — явная роль из API (is_control), ровно один вариант.
+  await expect(page.getByTestId('ab-control')).toHaveCount(1);
+  await expect(page.getByTestId('ab-verdict')).toContainText('«ranker-v2» хуже контроля «ranker-v1»');
+  await expect(page.getByTestId('ab-verdict')).not.toContainText('катить в прод');
+  await expect(page.getByText('-3.50 п.п.')).toBeVisible();
 });
 
 test('ML-лимиты читаются из API и сохраняются через PUT', async () => {
@@ -209,6 +279,14 @@ test('ростер пользователей из /auth/users', async () => {
   // ADMIN может назначить роль ADMIN (этап B: не-ADMIN — нет).
   const analystRow = page.locator('tr', { hasText: 'd.ivanov@bank.ru' });
   await expect(analystRow.locator('select option', { hasText: 'Администратор' })).toHaveCount(1);
+  // B51: email — логин, сервер его не меняет: в форме правки он только для чтения
+  // (раньше правка «успешна», а email молча оставался прежним).
+  await analystRow.getByTitle('Редактировать').click();
+  const email = page.locator('input[type=email]');
+  await expect(email).toHaveValue('d.ivanov@bank.ru');
+  await expect(email).toHaveAttribute('readonly', '');
+  await expect(page.getByText('Email — это логин, он не меняется.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click();
 });
 
 test('матрица прав редактируется через /roles/:role/permissions (фаза 26)', async () => {
@@ -243,8 +321,8 @@ test('визард кампании берёт MCC-категории из сп�
   await page.getByRole('button', { name: /Далее/ }).click();     // → аудитория
   await page.getByText('Премиум').first().click();               // сегмент из справочника
   await page.getByRole('button', { name: /Далее/ }).click();     // → категории
-  await expect(page.getByText('Косметика')).toBeVisible();       // MCC 5122 из reference API
-  await expect(page.getByText('MCC 5122')).toBeVisible();
+  await expect(page.getByText('Книги')).toBeVisible();       // MCC 5942 из reference API
+  await expect(page.getByText('MCC 5942')).toBeVisible();
   // закрываем визард, чтобы модалка не перехватывала клики следующих тестов
   await page.locator('button:has-text("×")').first().click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
@@ -262,7 +340,7 @@ test('визард сохраняет дневной лимит; он виден
   await page.getByText('Премиум').first().click();
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 3: категория
-  await page.getByText('Косметика').first().click();
+  await page.getByText('Книги').first().click();
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 4: бюджет — задаём отличимый дневной лимит 80 000 (2-й number-инпут)
   await page.locator('input[type="number"]').nth(1).fill('80000');
@@ -586,6 +664,8 @@ test('KPI дашборда берутся из /analytics/kpis (единый и�
     .toBe(true);
   await page.locator('aside >> text=Дашборд').first().click();
   await expect(page.getByText('1.2М').first()).toBeVisible();
+  // Сводка — активные и на паузе: плитка считает те же кампании, что и суммы.
+  await expect(page.getByText(/активные и на паузе, из \d+ всего/)).toBeVisible();
 });
 
 test('аналитика: выбор сегмента сужает цифры на сервере (фаза 24)', async () => {
@@ -597,6 +677,125 @@ test('аналитика: выбор сегмента сужает цифры н
   await page.locator('select').nth(1).selectOption('premium');
   await expect(page.getByText('Фильтры активны')).toBeVisible();
   await expect(page.getByText('3К').first()).toBeVisible();
+});
+
+// ── B10 / B50: ошибка ≠ «нет данных», в live — никаких мок-данных ───────────
+/** Стаб отвечает 500 / «пусто» на перечисленных эндпоинтах аналитики. */
+async function analyticsStub(cfg: { fail?: string[]; empty?: string[] }) {
+  await stubControl('config', { analytics_fail: cfg.fail ?? [], analytics_empty: cfg.empty ?? [] });
+}
+const NAN = /\bNaN\b/;
+/** Страница заново (фильтры по умолчанию): уход на другую и возврат. */
+async function openFresh(label: 'Аналитика' | 'Дашборд') {
+  await page.locator(`aside >> text=${label === 'Аналитика' ? 'Дашборд' : 'Кампании'}`).first().click();
+  await page.locator(`aside >> text=${label}`).first().click();
+}
+
+test('аналитика: 500 /channels → ошибка с «Повторить», а не демо-каналы (B10)', async () => {
+  await analyticsStub({ fail: ['channels'] });
+  try {
+    await openFresh('Аналитика');
+    await page.getByRole('button', { name: '7 дн.' }).click();   // новый ключ запроса
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByTestId('live-error').first()).toBeVisible();
+    await expect(page.getByText('модельные')).toHaveCount(0);
+    await expect(page.getByText('Отправлено / Открыто / Конверсия')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+  // Сервер ожил → «Повторить» загружает настоящие каналы.
+  await page.getByTestId('live-error').first().getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByText('Данные каналов — из /analytics/channels (live API)')).toBeVisible();
+  await expect(page.getByTestId('live-error')).toHaveCount(0);
+  await expect(page.locator('main')).not.toContainText(NAN);
+});
+
+test('аналитика: кампания без каналов — «нет данных», а не NaN из демо-генератора (B50)', async () => {
+  // Раньше пустой ответ подменялся buildChannels(seededRng(uuid * 13)) → NaN
+  // во всех карточках каналов выбранной кампании.
+  await analyticsStub({ empty: ['channels'] });
+  try {
+    await openFresh('Аналитика');
+    await page.locator('select').first().selectOption({ index: 1 });
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByText('Нет данных о каналах доставки за выбранный период')).toBeVisible();
+    await expect(page.locator('main')).not.toContainText(NAN);
+  } finally {
+    await analyticsStub({});
+  }
+  // С данными — каналы из API (PUSH: 4 200 отправлено в стабе).
+  await page.getByRole('button', { name: '90 дн.' }).click();
+  await expect(page.getByText('Данные каналов — из /analytics/channels (live API)')).toBeVisible();
+  await expect(page.getByText(/^4\s200$/).first()).toBeVisible();
+  await expect(page.locator('main')).not.toContainText(NAN);
+});
+
+test('аналитика: пустой ответ → «нет данных», а не демо-матрица и каналы (B10)', async () => {
+  await analyticsStub({ empty: ['channels', 'segment-matrix'] });
+  try {
+    await openFresh('Аналитика');
+    // Ещё не запрошенные фильтры: ответ из кэша react-query тест бы не проверил.
+    await page.locator('select').nth(1).selectOption('young');
+    await page.getByRole('button', { name: '90 дн.' }).click();
+    await page.getByText('Эффективность каналов').click();
+    await expect(page.getByText('Нет данных о каналах доставки за выбранный период')).toBeVisible();
+    await page.getByText('Матрица сегмент × категория').first().click();
+    await expect(page.getByText('Нет показов предложений за выбранный период')).toBeVisible();
+    await expect(page.getByTestId('live-error')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+});
+
+test('дашборд: 500 /kpis → «ошибка загрузки» и «Повторить», без чужих цифр (B10)', async () => {
+  await analyticsStub({ fail: ['kpis'] });
+  try {
+    await openFresh('Дашборд');
+    // Ключ /kpis общий с аналитикой — берём ещё не запрошенный (кампания + 7 дн.).
+    await page.locator('select').first().selectOption({ index: 1 });
+    await page.getByRole('button', { name: '7 дн.' }).click();
+    await expect(page.getByText('Сводные показатели не загрузились: сервер ответил ошибкой.')).toBeVisible();
+    await expect(page.getByText('ошибка загрузки').first()).toBeVisible();
+    await expect(page.getByText('1.2М')).toHaveCount(0);
+  } finally {
+    await analyticsStub({});
+  }
+  await page.getByTestId('live-error').first().getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByText('1.2М').first()).toBeVisible();
+});
+
+test('дашборд: тренд без базы — «—» с подписью периода, а не ▲1286% (B11)', async () => {
+  await analyticsStub({ empty: ['kpis'] });
+  try {
+    await openFresh('Дашборд');
+    await page.getByRole('button', { name: '90 дн.' }).click();
+    const trend = page.getByTestId('stat-trend').first();
+    await expect(trend).toContainText('—');
+    await expect(trend).toContainText('vs пред. 90 дн.');
+  } finally {
+    await analyticsStub({});
+  }
+});
+
+// ── B51: правка черновика не затирает то, чего нет в мастере ────────────────
+test('правка черновика сохраняет каналы, шкалу ставок и точные децили (B51)', async () => {
+  await page.locator('aside >> text=Кампании').first().click();
+  await page.getByText('Кафе черновик с историей (live)').first().click();
+  await page.getByRole('button', { name: 'Редактировать' }).click();
+  for (let i = 0; i < 4; i++) await page.getByRole('button', { name: 'Далее →' }).click();
+  const patch = page.waitForRequest(r => r.method() === 'PATCH'
+    && /\/api\/campaigns\/campaigns\/[0-9a-f-]{36}$/.test(new URL(r.url()).pathname));
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  const body = (await patch).postDataJSON();
+  // Стаб: децили 5–6 (часть «массового» 5–8), POS, своя шкала, require_existing.
+  expect(body.target_segment_ids).toEqual([5, 6]);
+  expect(body.allowed_channels).toEqual(['POS']);
+  expect(body.require_existing_behavior).toBe(true);
+  expect(body.rate_tiers).toEqual([
+    { min_amount: '0', max_amount: '1000', rate: '4.00' },
+    { min_amount: '1000', rate: '6.00' },
+  ]);
+  await expect(page.getByText('Кампания обновлена')).toBeVisible();
 });
 
 test('logout возвращает на страницу логина; в live нет демо-переключателя (фаза 27)', async () => {

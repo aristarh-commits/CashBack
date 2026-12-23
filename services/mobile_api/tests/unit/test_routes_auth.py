@@ -10,6 +10,7 @@
   принимает rec_api (SERVICE_JWT_SECRET, iss mobile-api, aud
   recommendation-api).
 """
+
 from __future__ import annotations
 
 import uuid
@@ -40,6 +41,8 @@ PROTECTED = {
     ("POST", "/v1/mobile/recommendations/{recommendation_id}/respond"): {CUSTOMER},
     ("GET", "/v1/mobile/cashback/history/{user_id}"): {CUSTOMER, OWN_USER_ID},
     ("GET", "/v1/mobile/cashback/balance/{user_id}"): {CUSTOMER, OWN_USER_ID},
+    # B52: входящие in-app — только свои.
+    ("GET", "/v1/mobile/notifications/{user_id}"): {CUSTOMER, OWN_USER_ID},
 }
 
 
@@ -83,6 +86,7 @@ USER_ROUTES = [
     "/v1/mobile/recommendations/{uid}",
     "/v1/mobile/cashback/history/{uid}",
     "/v1/mobile/cashback/balance/{uid}",
+    "/v1/mobile/notifications/{uid}",
 ]
 
 
@@ -96,7 +100,8 @@ async def test_no_token_is_401(mobile, template):
 
 async def test_respond_without_token_is_401(mobile):
     resp = await mobile.client.post(
-        f"/v1/mobile/recommendations/{uuid.uuid4()}/respond", json={"action": "ACCEPTED"},
+        f"/v1/mobile/recommendations/{uuid.uuid4()}/respond",
+        json={"action": "ACCEPTED"},
     )
 
     assert resp.status_code == 401, resp.text
@@ -107,8 +112,9 @@ async def test_respond_without_token_is_401(mobile):
 async def test_other_users_id_is_403_before_any_data_access(mobile, template):
     me, victim = uuid.uuid4(), uuid.uuid4()
 
-    resp = await mobile.client.get(template.format(uid=victim),
-                                   headers=bearer(make_token(sub=str(me))))
+    resp = await mobile.client.get(
+        template.format(uid=victim), headers=bearer(make_token(sub=str(me)))
+    )
 
     assert resp.status_code == 403, resp.text
     assert resp.json() == {"detail": "forbidden"}
@@ -130,8 +136,9 @@ async def test_own_balance_and_history_query_only_own_rows(mobile):
 async def test_own_recommendations_are_fetched_and_stored_for_self(mobile):
     me = uuid.uuid4()
 
-    resp = await mobile.client.get(f"/v1/mobile/recommendations/{me}",
-                                   headers=bearer(make_token(sub=str(me))))
+    resp = await mobile.client.get(
+        f"/v1/mobile/recommendations/{me}", headers=bearer(make_token(sub=str(me)))
+    )
 
     assert resp.status_code == 200, resp.text
     assert mobile.upstream.calls == [str(me)]
@@ -139,9 +146,40 @@ async def test_own_recommendations_are_fetched_and_stored_for_self(mobile):
     assert insert["uid"] == me
 
 
+async def test_resurfaced_offer_fills_free_slots_for_self(mobile):
+    """B52: отложенный оффер, срок SNOOZE которого прошёл, — в свободные места
+    выдачи (top_k минус свежие), не на MCC свежей выдачи, только свой."""
+    from datetime import UTC, datetime, timedelta
+
+    me = uuid.uuid4()
+    rid = uuid.uuid4()
+    expires = datetime.now(UTC) + timedelta(days=1)
+    mobile.db.resurfaced = [
+        SimpleNamespace(
+            recommendation_id=rid,
+            campaign_id="22222222-3333-4444-5555-666666666666",
+            mcc_code="5812",
+            expires_at=expires,
+        )
+    ]
+
+    resp = await mobile.client.get(
+        f"/v1/mobile/recommendations/{me}?top_k=3", headers=bearer(make_token(sub=str(me)))
+    )
+
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["recommendations"]
+    assert [(i["mcc_code"], i["resurfaced"]) for i in items] == [("5411", False), ("5812", True)]
+    assert items[1]["recommendation_id"] == str(rid)
+    assert items[1]["deeplink"] == f"cashback://offer/{rid}"
+    [claim] = mobile.db.params_of("WITH due AS")
+    assert claim == {"uid": me, "taken": ["5411"], "limit": 2}
+
+
 async def test_malformed_user_id_with_valid_token_is_422(mobile):
-    resp = await mobile.client.get("/v1/mobile/cashback/balance/not-a-uuid",
-                                   headers=bearer(make_token(sub=str(uuid.uuid4()))))
+    resp = await mobile.client.get(
+        "/v1/mobile/cashback/balance/not-a-uuid", headers=bearer(make_token(sub=str(uuid.uuid4())))
+    )
 
     assert resp.status_code == 422, resp.text
     assert mobile.untouched()
@@ -176,8 +214,11 @@ async def _preflight(app, origin: str) -> httpx.Response:
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await client.options(
             f"/v1/mobile/cashback/balance/{uuid.uuid4()}",
-            headers={"Origin": origin, "Access-Control-Request-Method": "GET",
-                     "Access-Control-Request-Headers": "authorization"},
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
         )
 
 
@@ -214,9 +255,16 @@ def _rec_api_accepts(authorization: str) -> dict:
     scheme, _, token = authorization.partition(" ")
     assert scheme == "Bearer"
     claims = jwt.decode(
-        token, service_secret(), algorithms=["HS256"], audience="recommendation-api",
-        options={"require_exp": True, "require_iat": True,
-                 "require_iss": True, "require_aud": True},
+        token,
+        service_secret(),
+        algorithms=["HS256"],
+        audience="recommendation-api",
+        options={
+            "require_exp": True,
+            "require_iat": True,
+            "require_iss": True,
+            "require_aud": True,
+        },
     )
     assert claims["type"] == "service"
     assert claims["iss"] == "mobile-api"
@@ -234,18 +282,27 @@ async def test_lifespan_signs_upstream_calls_with_service_token(monkeypatch):
         return httpx.Response(200, json={"recommendations": [], "model_version": "7"})
 
     real_client = httpx.AsyncClient
-    monkeypatch.setattr(main, "httpx", SimpleNamespace(
-        AsyncClient=lambda **kw: real_client(transport=httpx.MockTransport(upstream), **kw),
-    ))
+    monkeypatch.setattr(
+        main,
+        "httpx",
+        SimpleNamespace(
+            AsyncClient=lambda **kw: real_client(transport=httpx.MockTransport(upstream), **kw),
+        ),
+    )
     monkeypatch.setattr(aiokafka, "AIOKafkaProducer", _NoKafka)
 
     app = main.create_app()
     me = uuid.uuid4()
-    async with app.router.lifespan_context(app), real_client(
-        transport=httpx.ASGITransport(app=app), base_url="http://test",
-    ) as client:
-        resp = await client.get(f"/v1/mobile/recommendations/{me}",
-                                headers=bearer(make_token(sub=str(me))))
+    async with (
+        app.router.lifespan_context(app),
+        real_client(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client,
+    ):
+        resp = await client.get(
+            f"/v1/mobile/recommendations/{me}", headers=bearer(make_token(sub=str(me)))
+        )
 
     assert resp.status_code == 200, resp.text
     [request] = seen

@@ -1,0 +1,147 @@
+"""Старт и остановка сервиса с настоящим реестром MLflow (файловым).
+
+Redis, Postgres и ClickHouse подключаются лениво, поэтому lifespan проходит
+и без них; Kafka подменена. Проверяется то, чего не видят тесты маршрутов
+(они собирают app.state руками): что именно lifespan кладёт в app.state,
+как подхватывается новая Production-модель и что всё закрыто при остановке.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import aiokafka
+import pytest
+from app.config import get_settings
+from app.main import create_app
+from app.model_registry import ModelWatcher
+from httpx import ASGITransport, AsyncClient
+
+MODEL = "unit_ranker"
+COLUMNS = ["recency_days", "mcc_code_int"]
+
+
+class _Producer:
+    made: list[_Producer] = []
+
+    def __init__(self, **kw) -> None:
+        self.kw, self.started, self.stopped = kw, False, False
+        _Producer.made.append(self)
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+@pytest.fixture()
+def env(monkeypatch, tmp_path):
+    """Настройки сервиса на файловый реестр; кэш get_settings сброшен."""
+    uri = f"file://{tmp_path}/mlruns"
+    _Producer.made = []
+    monkeypatch.setattr(aiokafka, "AIOKafkaProducer", _Producer)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    monkeypatch.setenv("MODEL_NAME", MODEL)
+    monkeypatch.setenv("MODEL_POLL_INTERVAL_SECONDS", "1")
+    get_settings.cache_clear()
+    yield uri
+    get_settings.cache_clear()
+
+
+def _publish(uri: str) -> str:
+    """Обучить маленькую модель и сделать её Production; вернуть версию."""
+    import lightgbm as lgb
+    import mlflow
+    import mlflow.lightgbm
+    import numpy as np
+    import pandas as pd
+    from mlflow.tracking import MlflowClient
+
+    mlflow.set_tracking_uri(uri)
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.random((60, 2)), columns=COLUMNS)
+    model = lgb.LGBMClassifier(n_estimators=3, verbose=-1)
+    model.fit(X, (X["recency_days"] > 0.5).astype(int))
+    mlflow.set_experiment("unit")
+    with mlflow.start_run():
+        mlflow.lightgbm.log_model(
+            model, "model", registered_model_name=MODEL, pip_requirements=["lightgbm"]
+        )
+    client = MlflowClient()
+    version = max(
+        client.search_model_versions(f"name='{MODEL}'"), key=lambda v: int(v.version)
+    ).version
+    client.transition_model_version_stage(
+        MODEL, version, "Production", archive_existing_versions=True
+    )
+    return str(version)
+
+
+async def _until(check, timeout: float = 20.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not check():
+        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
+        await asyncio.sleep(0.05)
+
+
+async def test_serves_production_model_and_picks_up_the_next_one(env):
+    first = await asyncio.to_thread(_publish, env)
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        st = app.state
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            root = await client.get("/", headers={"X-Request-ID": "req-1"})
+            assert root.json()["model_version"] == first
+            assert root.headers["X-Request-ID"] == root.json()["request_id"] == "req-1"
+            assert (await client.get("/metrics")).status_code == 200
+
+        loaded = await st.model_watcher.get()
+        assert loaded.feature_columns == COLUMNS
+        assert not st.candidate_gen.loaded  # ранов SVD++ нет → популярное
+        assert st.candidate_gen.popular(3)
+        assert st.kafka_producer is _Producer.made[0] and st.kafka_producer.started
+
+        # Новая Production подхватывается опросом, без перезапуска; прежняя
+        # становится holdout-моделью.
+        second = await asyncio.to_thread(_publish, env)
+        assert second != first
+        await _until(
+            lambda: st.model_watcher.version == second
+            and st.model_watcher._holdout_model is not None
+        )
+        assert st.model_watcher._holdout_model.version == first
+
+    assert _Producer.made[0].stopped
+    leftovers = {t.get_name() for t in asyncio.all_tasks()}
+    assert not leftovers & {"model-watcher", "retrieval-watcher"}
+
+
+async def test_starts_without_model_registry(env, monkeypatch):
+    """Пустой реестр — не повод не подняться: рекомендации по популярному."""
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        assert app.state.model_watcher.version is None
+        assert await app.state.model_watcher.get_for_user("u") == (None, "prod")
+        assert app.state.candidate_gen.popular(3)
+
+
+async def test_registry_failure_keeps_the_loaded_model(env):
+    """Недоступный MLflow при опросе не выбивает уже загруженную модель."""
+    version = await asyncio.to_thread(_publish, env)
+    w = ModelWatcher(env, MODEL, poll_interval_seconds=0)
+    await w.start()
+    try:
+        assert w.version == version
+        calls = 0
+
+        def down():
+            nonlocal calls
+            calls += 1
+            raise ConnectionError("mlflow is down")
+
+        w._fetch_production_version = down  # type: ignore[method-assign]
+        await _until(lambda: calls >= 2)  # опрос пережил сбой и повторился
+        assert w.version == version and w.loaded
+    finally:
+        await w.stop()

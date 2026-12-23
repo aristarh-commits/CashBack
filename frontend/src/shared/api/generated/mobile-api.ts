@@ -109,6 +109,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mobile/notifications/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Notifications Inbox */
+        get: operations["notifications_inbox_v1_mobile_notifications__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mobile/recommendations/{recommendation_id}/respond": {
         parameters: {
             query?: never;
@@ -217,6 +234,49 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * MobileNotification
+         * @description Входящее in-app уведомление об оффере (B52): то, что доставил
+         *     transaction_listener, и только по офферам, на которые ещё можно ответить.
+         */
+        MobileNotification: {
+            /** Campaign Id */
+            campaign_id?: string | null;
+            /** Campaign Name */
+            campaign_name?: string | null;
+            /** Cashback Rate */
+            cashback_rate: string;
+            /** Category Icon Url */
+            category_icon_url: string;
+            /** Category Name */
+            category_name: string;
+            /** Deeplink */
+            deeplink: string;
+            /** Delivered At */
+            delivered_at?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Recommendation Id
+             * Format: uuid
+             */
+            recommendation_id: string;
+        };
+        /** MobileNotificationsResponse */
+        MobileNotificationsResponse: {
+            /** Notifications */
+            notifications: components["schemas"]["MobileNotification"][];
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
+        /**
          * MobileRecommendation
          * @description Mobile-friendly recommendation payload — no model internals.
          */
@@ -242,6 +302,11 @@ export interface components {
             mcc_code: string;
             /** Recommendation Id */
             recommendation_id?: string | null;
+            /**
+             * Resurfaced
+             * @default false
+             */
+            resurfaced: boolean;
             /** Terms Summary */
             terms_summary: string;
         };
@@ -442,6 +507,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CashbackHistoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    notifications_inbox_v1_mobile_notifications__user_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MobileNotificationsResponse"];
                 };
             };
             /** @description Validation Error */

@@ -1,29 +1,17 @@
-// @ts-nocheck
-/* eslint-disable */
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import * as Recharts from "recharts";
-import {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-} from "@/data/mockData";
-import {
-  StatusBadge, Card, StatCard, ProgressBar, Table,
-  Button, Input, Select, SectionHeader, Tabs, Modal, Toast,
-  STATUS_CONFIG,
-} from "../UI";
+import { useState } from "react";
+import type { ReactNode } from "react";
+import { Button, LiveStatus, SectionHeader, Toast } from "../UI";
 import { Icon } from "../Icon";
+import type { UiMlLimits } from "@/shared/api/adapters";
+import {
+  useReferenceData, type CurrentUser, type LiveMlLimits, type SegmentOption, type ToastMessage,
+} from "@/shared/model";
 
-const AppData = {
-  USERS, ROLE_LABELS, PERMISSIONS, MCC_CATEGORIES, SEGMENTS,
-  CAMPAIGNS, generateTrendData, MCC_HEATMAP, FUNNEL_DATA,
-  MATRIX_DATA, CHANNEL_DATA, computeActivityMatrix,
-};
-
-
+type SegmentLimit = UiMlLimits[string];
+type RiskLevel = SegmentLimit["riskLevel"];
 
 // ── Defaults stored in localStorage ───────────────────────────────────────────
-const DEFAULT_LIMITS = {
+const DEFAULT_LIMITS: UiMlLimits = {
   premium:  { maxCashback: 15, minCashback: 3, dailyBudget: 200000, autoApprove: true,  riskLevel: "medium" },
   business: { maxCashback: 12, minCashback: 3, dailyBudget: 150000, autoApprove: true,  riskLevel: "medium" },
   young:    { maxCashback: 10, minCashback: 2, dailyBudget: 100000, autoApprove: false, riskLevel: "high"   },
@@ -31,7 +19,9 @@ const DEFAULT_LIMITS = {
   senior:   { maxCashback: 8,  minCashback: 2, dailyBudget: 60000,  autoApprove: true,  riskLevel: "low"    },
 };
 
-const SEGMENT_COLORS = {
+interface SegmentColor { bg: string; color: string; accent: string }
+
+const SEGMENT_COLORS: Record<string, SegmentColor> = {
   premium:  { bg: "oklch(0.96 0.04 280)", color: "oklch(0.40 0.18 280)", accent: "oklch(0.55 0.20 280)" },
   business: { bg: "oklch(0.96 0.04 230)", color: "oklch(0.40 0.18 230)", accent: "oklch(0.55 0.20 230)" },
   young:    { bg: "oklch(0.96 0.05 40)",  color: "oklch(0.45 0.18 40)",  accent: "oklch(0.60 0.20 40)"  },
@@ -39,49 +29,62 @@ const SEGMENT_COLORS = {
   senior:   { bg: "oklch(0.96 0.03 200)", color: "oklch(0.40 0.15 200)", accent: "oklch(0.55 0.18 200)" },
 };
 
-const RISK_OPTIONS = [
+const RISK_OPTIONS: Array<{ value: RiskLevel; label: string; desc: string; color: string }> = [
   { value: "low",    label: "Низкий риск",   desc: "Консервативные рекомендации",      color: "oklch(0.55 0.18 160)" },
   { value: "medium", label: "Средний риск",  desc: "Балансная стратегия",              color: "oklch(0.55 0.18 230)" },
   { value: "high",   label: "Высокий риск",  desc: "Агрессивные предложения, высокий ROI", color: "oklch(0.55 0.20 30)"  },
 ];
 
-function MlLimits({ currentUser, liveLimits, segments }) {
-  // Фаза 21: сегменты из единого источника (live → API, иначе mock).
-  if (segments) AppData.SEGMENTS = segments;
-  const { SEGMENTS } = AppData;
-  const isLive = !!liveLimits?.enabled;
+/** Демо-режим хранит форму в localStorage; испорченная запись — дефолты. */
+function readStored<T>(key: string, fallback: T): T {
+  try { return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? fallback; }
+  catch { return fallback; }
+}
 
-  // Демо-режим: localStorage; live-режим: стартуем с дефолтов и
-  // подменяем стейт данными из GET /ml-limits, когда они приходят.
-  const [limits, setLimits] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("ml_limits"));
-      return saved || DEFAULT_LIMITS;
-    } catch { return DEFAULT_LIMITS; }
-  });
+/** live: форма — только по ответу GET /ml-limits. Раньше до ответа (и при его
+ *  ошибке) страница показывала демо-лимиты, и «Сохранить» записал бы их в БД. */
+function MlLimits({ currentUser, liveLimits }: {
+  currentUser: CurrentUser; liveLimits: LiveMlLimits | null;
+}) {
+  if (liveLimits && !liveLimits.initial) {
+    return (
+      <LiveStatus state={liveLimits.state === "error" ? "error" : "loading"} onRetry={liveLimits.retry}
+                  errorText="ML-лимиты не загрузились: сервер ответил ошибкой. Менять их до загрузки нельзя." />
+    );
+  }
+  return <MlLimitsForm currentUser={currentUser} liveLimits={liveLimits} />;
+}
+
+function MlLimitsForm({ currentUser, liveLimits }: {
+  currentUser: CurrentUser; liveLimits: LiveMlLimits | null;
+}) {
+  const { segments } = useReferenceData();
+  const liveInitial = liveLimits?.initial ?? null;
+
+  const [limits, setLimits] = useState<UiMlLimits>(
+    () => liveInitial?.limits ?? readStored("ml_limits", DEFAULT_LIMITS));
   const [savedLimits, setSavedLimits] = useState(limits);
-  const [toast, setToast] = useState(null);
-  const [globalEnabled, setGlobalEnabled] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("ml_global_enabled")) ?? true; }
-    catch { return true; }
-  });
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [globalEnabled, setGlobalEnabled] = useState<boolean>(
+    () => liveInitial?.globalEnabled ?? readStored("ml_global_enabled", true));
   const [savedGlobal, setSavedGlobal] = useState(globalEnabled);
 
-  // Live-инициализация из БД (фаза 18): единожды на приход данных.
-  const liveInitial = liveLimits?.initial;
-  useEffect(() => {
-    if (!isLive || !liveInitial) return;
+  // Новый ответ API (после сохранения или повтора) — новая форма: React
+  // повторит рендер сразу, без кадра со старыми значениями.
+  const [loadedFrom, setLoadedFrom] = useState(liveInitial);
+  if (liveInitial && liveInitial !== loadedFrom) {
+    setLoadedFrom(liveInitial);
     setLimits(liveInitial.limits);
     setSavedLimits(liveInitial.limits);
     setGlobalEnabled(liveInitial.globalEnabled);
     setSavedGlobal(liveInitial.globalEnabled);
-  }, [isLive, liveInitial]);
+  }
 
   const isAdmin = currentUser.role === "admin";
   const isDirty = JSON.stringify(limits) !== JSON.stringify(savedLimits)
     || globalEnabled !== savedGlobal;
 
-  function updateLimit(segId, field, value) {
+  function updateLimit<K extends keyof SegmentLimit>(segId: string, field: K, value: SegmentLimit[K]) {
     setLimits(prev => ({
       ...prev,
       [segId]: { ...prev[segId], [field]: value }
@@ -89,7 +92,7 @@ function MlLimits({ currentUser, liveLimits, segments }) {
   }
 
   async function saveAll() {
-    if (isLive) {
+    if (liveLimits) {
       const res = await liveLimits.save(limits, globalEnabled);
       if (!res.saved) return; // ошибка показана интерцептором API-клиента
       // B39: 503 — лимиты уже в БД, но в serving-путь (снапшот R7) не попали;
@@ -161,7 +164,7 @@ function MlLimits({ currentUser, liveLimits, segments }) {
       }}>
         <ToggleSwitch
           value={globalEnabled}
-          onChange={isAdmin ? setGlobalEnabled : null}
+          onChange={isAdmin ? setGlobalEnabled : undefined}
         />
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 14, fontWeight: 700, color: "#0d1929" }}>
@@ -201,12 +204,13 @@ function MlLimits({ currentUser, liveLimits, segments }) {
             }}>Восстановить значения по умолчанию</button>
           )}
         />
-        {SEGMENTS.map(seg => (
+        {/* Строки корзины в ml_limits может не быть — тогда нет и карточки. */}
+        {segments.filter(seg => limits[seg.id]).map(seg => (
           <SegmentLimitCard
             key={seg.id}
             segment={seg}
             limit={limits[seg.id]}
-            color={SEGMENT_COLORS[seg.id]}
+            color={SEGMENT_COLORS[seg.id] ?? SEGMENT_COLORS.mass}
             onUpdate={(field, value) => updateLimit(seg.id, field, value)}
             readOnly={!isAdmin}
           />
@@ -243,12 +247,14 @@ function MlLimits({ currentUser, liveLimits, segments }) {
 }
 
 // ── Summary Card ──────────────────────────────────────────────────────────────
-function SummaryCard({ label, value, sub, icon, color }) {
+function SummaryCard({ label, value, sub, icon, color }: {
+  label: string; value: ReactNode; sub: string; icon: string; color: string;
+}) {
   return (
     <div style={{ background: "white", borderRadius: 12, padding: "18px 22px", border: "1px solid #e8edf4" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
         <div style={{ fontSize: 11, fontWeight: 700, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px" }}>{label}</div>
-        <div style={{ fontSize: 18, opacity: 0.6 }}>{icon}</div>
+        <Icon name={icon} size={18} color={color} style={{ opacity: 0.6 }} />
       </div>
       <div style={{ fontSize: 26, fontWeight: 700, color, fontFamily: "'JetBrains Mono', monospace", letterSpacing: "-0.5px", marginTop: 4 }}>{value}</div>
       <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>{sub}</div>
@@ -257,9 +263,16 @@ function SummaryCard({ label, value, sub, icon, color }) {
 }
 
 // ── Segment Limit Card ────────────────────────────────────────────────────────
-function SegmentLimitCard({ segment, limit, color, onUpdate, readOnly }) {
-  const fmtNum = n => n >= 1000 ? (n/1000).toFixed(0) + "К" : n;
-  const fmtRub = n => "₽" + n.toLocaleString("ru");
+interface SegmentLimitCardProps {
+  segment: SegmentOption;
+  limit: SegmentLimit;
+  color: SegmentColor;
+  onUpdate: <K extends keyof SegmentLimit>(field: K, value: SegmentLimit[K]) => void;
+  readOnly: boolean;
+}
+
+function SegmentLimitCard({ segment, limit, color, onUpdate, readOnly }: SegmentLimitCardProps) {
+  const fmtNum = (n: number) => n >= 1000 ? (n/1000).toFixed(0) + "К" : n;
 
   // Validation
   const minMaxConflict = limit.minCashback >= limit.maxCashback;
@@ -349,7 +362,7 @@ function SegmentLimitCard({ segment, limit, color, onUpdate, readOnly }) {
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
             <ToggleSwitch
               value={limit.autoApprove}
-              onChange={readOnly ? null : v => onUpdate("autoApprove", v)}
+              onChange={readOnly ? undefined : v => onUpdate("autoApprove", v)}
               size="sm"
             />
             <span style={{ fontSize: 12, color: "#64748b" }}>
@@ -362,7 +375,7 @@ function SegmentLimitCard({ segment, limit, color, onUpdate, readOnly }) {
           </div>
           <RiskSelector
             value={limit.riskLevel}
-            onChange={readOnly ? null : v => onUpdate("riskLevel", v)}
+            onChange={readOnly ? undefined : v => onUpdate("riskLevel", v)}
           />
         </div>
       </div>
@@ -371,7 +384,11 @@ function SegmentLimitCard({ segment, limit, color, onUpdate, readOnly }) {
 }
 
 // ── Dual Slider — single track with two thumbs ────────────────────────────────
-function DualSlider({ min, max, valueMin, valueMax, onChangeMin, onChangeMax, color, disabled }) {
+function DualSlider({ min, max, valueMin, valueMax, onChangeMin, onChangeMax, color, disabled }: {
+  min: number; max: number; valueMin: number; valueMax: number;
+  onChangeMin: (v: number) => void; onChangeMax: (v: number) => void;
+  color: string; disabled: boolean;
+}) {
   const pctMin = ((valueMin - min) / (max - min)) * 100;
   const pctMax = ((valueMax - min) / (max - min)) * 100;
 
@@ -451,7 +468,10 @@ function DualSlider({ min, max, valueMin, valueMax, onChangeMin, onChangeMax, co
 }
 
 // ── Toggle Switch ─────────────────────────────────────────────────────────────
-function ToggleSwitch({ value, onChange, size = "md" }) {
+// Без onChange — только просмотр.
+function ToggleSwitch({ value, onChange, size = "md" }: {
+  value: boolean; onChange?: (v: boolean) => void; size?: "sm" | "md";
+}) {
   const dims = size === "sm" ? { w: 36, h: 20, thumb: 14, offset: 18 } : { w: 44, h: 24, thumb: 18, offset: 22 };
   const disabled = !onChange;
 
@@ -479,7 +499,10 @@ function ToggleSwitch({ value, onChange, size = "md" }) {
 }
 
 // ── Numeric Input with stepper ────────────────────────────────────────────────
-function NumericInput({ value, onChange, min = 0, step = 1, suffix, disabled }) {
+function NumericInput({ value, onChange, min = 0, step = 1, suffix, disabled }: {
+  value: number; onChange: (v: number) => void; min?: number; step?: number;
+  suffix?: string; disabled: boolean;
+}) {
   return (
     <div style={{
       display: "flex", alignItems: "center", gap: 0,
@@ -524,7 +547,7 @@ function NumericInput({ value, onChange, min = 0, step = 1, suffix, disabled }) 
 }
 
 // ── Risk Badge ─────────────────────────────────────────────────────────────
-function RiskBadge({ value }) {
+function RiskBadge({ value }: { value: RiskLevel }) {
   const opt = RISK_OPTIONS.find(o => o.value === value);
   if (!opt) return null;
   return (
@@ -541,7 +564,7 @@ function RiskBadge({ value }) {
 }
 
 // ── Risk Selector — 3 buttons ─────────────────────────────────────────────────
-function RiskSelector({ value, onChange }) {
+function RiskSelector({ value, onChange }: { value: RiskLevel; onChange?: (v: RiskLevel) => void }) {
   const disabled = !onChange;
   return (
     <div style={{ display: "flex", gap: 0, background: "#f8fafc", borderRadius: 8, padding: 3, border: "1px solid #e2e8f0" }}>

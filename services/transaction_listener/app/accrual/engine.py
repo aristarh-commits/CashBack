@@ -34,6 +34,7 @@ Infrastructure errors (Postgres / Redis down, deadlock, timeout …) are
 raised to the caller: the listener does not commit the Kafka offset and
 retries, which is safe because a replay ends in ``duplicate``.
 """
+
 from __future__ import annotations
 
 import json
@@ -173,8 +174,10 @@ def _accepted_by(offer: Any, transaction_at: datetime) -> bool:
     (tx_simulator, the e2e producer): a purchase in the second of the accept
     counts as after it. Unknown acceptance time → no.
     """
-    return (offer.responded_at is not None
-            and offer.responded_at.replace(microsecond=0) <= transaction_at)
+    return (
+        offer.responded_at is not None
+        and offer.responded_at.replace(microsecond=0) <= transaction_at
+    )
 
 
 class AccrualEngine:
@@ -214,22 +217,30 @@ class AccrualEngine:
 
         async with self._db.begin() as conn:
             # ---- 1) the accepted offer, locked --------------------------
-            offer = (await conn.execute(
-                _LOCK_OFFER_SQL, {"rid": recommendation_id},
-            )).first()
-            if (offer is None
-                    or not _same_uuid(offer.user_id, user_id)
-                    or not _same_uuid(offer.campaign_id, campaign_id)
-                    or offer.mcc_code.strip() != mcc):
+            offer = (
+                await conn.execute(
+                    _LOCK_OFFER_SQL,
+                    {"rid": recommendation_id},
+                )
+            ).first()
+            if (
+                offer is None
+                or not _same_uuid(offer.user_id, user_id)
+                or not _same_uuid(offer.campaign_id, campaign_id)
+                or offer.mcc_code.strip() != mcc
+            ):
                 return self._skip("offer_mismatch", recommendation_id=recommendation_id)
 
             paid = await self._paid(conn, recommendation_id, transaction_id)
             if paid:
                 # This offer paid (consumed: its key goes), or this purchase
                 # was paid by another offer — then this one stays unpaid.
-                result = self._skip("duplicate", recommendation_id=recommendation_id,
-                                    transaction_id=transaction_id,
-                                    accrual_id=paid[0].accrual_id)
+                result = self._skip(
+                    "duplicate",
+                    recommendation_id=recommendation_id,
+                    transaction_id=transaction_id,
+                    accrual_id=paid[0].accrual_id,
+                )
                 consumed = self._pays_offer(paid, recommendation_id)
             elif offer.response_status != "ACCEPTED":
                 return self._skip("offer_not_accepted", status=offer.response_status)
@@ -239,16 +250,21 @@ class AccrualEngine:
                 return self._skip(
                     "accepted_after_purchase",
                     responded_at=offer.responded_at and offer.responded_at.isoformat(),
-                    transaction_at=transaction_at.isoformat())
+                    transaction_at=transaction_at.isoformat(),
+                )
             elif offer.expires_at <= transaction_at:
-                return self._skip("offer_expired",
-                                  expires_at=offer.expires_at.isoformat())
+                return self._skip("offer_expired", expires_at=offer.expires_at.isoformat())
             else:
                 result, consumed = await self._accrue_locked(
                     conn,
-                    accrual_id=accrual_id, accrued_at=accrued_at, user_id=user_id,
-                    campaign_id=campaign_id, recommendation_id=recommendation_id,
-                    transaction_id=transaction_id, mcc=mcc, amount=amount,
+                    accrual_id=accrual_id,
+                    accrued_at=accrued_at,
+                    user_id=user_id,
+                    campaign_id=campaign_id,
+                    recommendation_id=recommendation_id,
+                    transaction_id=transaction_id,
+                    mcc=mcc,
+                    amount=amount,
                     transaction_at=transaction_at,
                 )
         # ─── PG transaction commits here ───
@@ -262,68 +278,108 @@ class AccrualEngine:
             ACCRUED.labels(outcome="success").inc()
             log.info(
                 "accrual_committed",
-                accrual_id=str(result.accrual_id), user_id=user_id,
-                campaign_id=campaign_id, recommendation_id=recommendation_id,
-                transaction_id=transaction_id, cashback=str(result.cashback_amount),
+                accrual_id=str(result.accrual_id),
+                user_id=user_id,
+                campaign_id=campaign_id,
+                recommendation_id=recommendation_id,
+                transaction_id=transaction_id,
+                cashback=str(result.cashback_amount),
             )
         return result
 
     # ------------------------------------------------------------------
     async def _accrue_locked(
-        self, conn: Any, *, accrual_id: uuid.UUID, accrued_at: datetime,
-        user_id: str, campaign_id: str, recommendation_id: str,
-        transaction_id: str, mcc: str, amount: Decimal, transaction_at: datetime,
+        self,
+        conn: Any,
+        *,
+        accrual_id: uuid.UUID,
+        accrued_at: datetime,
+        user_id: str,
+        campaign_id: str,
+        recommendation_id: str,
+        transaction_id: str,
+        mcc: str,
+        amount: Decimal,
+        transaction_at: datetime,
     ) -> tuple[AccrualResult, bool]:
         """Steps 2–6 under the offer lock → (result, offer consumed?)."""
         # ---- 2) lock the campaign row: budget + daily limit -----------
         await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": campaign_id})
 
         # ---- 3) eligibility at the transaction time --------------------
-        elig = (await conn.execute(_ELIGIBLE_SQL, {
-            "uid": user_id, "mcc": mcc, "amount": amount,
-            "at": transaction_at, "cid": campaign_id,
-        })).first()
+        elig = (
+            await conn.execute(
+                _ELIGIBLE_SQL,
+                {
+                    "uid": user_id,
+                    "mcc": mcc,
+                    "amount": amount,
+                    "at": transaction_at,
+                    "cid": campaign_id,
+                },
+            )
+        ).first()
         if elig is None:
             return self._skip("not_eligible", campaign_id=campaign_id), False
 
         # ---- 4) cashback (category + its minimum, rate tiers) -----------
-        cashback = Decimal((await conn.execute(_CASHBACK_SQL, {
-            "cid": campaign_id, "mcc": mcc, "amount": amount,
-        })).scalar() or 0)
+        cashback = Decimal(
+            (
+                await conn.execute(
+                    _CASHBACK_SQL,
+                    {
+                        "cid": campaign_id,
+                        "mcc": mcc,
+                        "amount": amount,
+                    },
+                )
+            ).scalar()
+            or 0
+        )
         if cashback <= 0:
             return self._skip("zero_cashback"), False
 
         # ---- 5) daily limit and budget: all or nothing ------------------
-        if (elig.daily_limit is not None
-                and Decimal(elig.spent_today) + cashback > Decimal(elig.daily_limit)):
+        if elig.daily_limit is not None and Decimal(elig.spent_today) + cashback > Decimal(
+            elig.daily_limit
+        ):
             return self._skip(
-                "daily_limit_reached", needed=str(cashback),
-                spent_today=str(elig.spent_today), daily_limit=str(elig.daily_limit),
+                "daily_limit_reached",
+                needed=str(cashback),
+                spent_today=str(elig.spent_today),
+                daily_limit=str(elig.daily_limit),
             ), False
         remaining = Decimal(elig.budget_total) - Decimal(elig.budget_spent)
         if cashback > remaining:
-            return self._skip("budget_exhausted", remaining=str(remaining),
-                              needed=str(cashback)), False
+            return self._skip(
+                "budget_exhausted", remaining=str(remaining), needed=str(cashback)
+            ), False
 
         # ---- 6) the ledger row (one per offer, one per purchase) -------
-        inserted = (await conn.execute(_INSERT_ACCRUAL_SQL, {
-            "accrual_id": accrual_id,
-            "user_id": user_id,
-            "campaign_id": campaign_id,
-            "recommendation_id": recommendation_id,
-            "transaction_id": transaction_id,
-            "mcc_code": mcc,
-            "transaction_amount": amount,
-            "cashback_amount": cashback,
-            "accrued_at": accrued_at,
-        })).first()
+        inserted = (
+            await conn.execute(
+                _INSERT_ACCRUAL_SQL,
+                {
+                    "accrual_id": accrual_id,
+                    "user_id": user_id,
+                    "campaign_id": campaign_id,
+                    "recommendation_id": recommendation_id,
+                    "transaction_id": transaction_id,
+                    "mcc_code": mcc,
+                    "transaction_amount": amount,
+                    "cashback_amount": cashback,
+                    "accrued_at": accrued_at,
+                },
+            )
+        ).first()
         if inserted is None:
             # Paid meanwhile — the purchase by another offer (a concurrent
             # replay under a newer key) or this offer by a writer that did not
             # take the offer lock; only in the second case is it consumed.
             paid = await self._paid(conn, recommendation_id, transaction_id)
-            result = self._skip("duplicate", transaction_id=transaction_id,
-                                recommendation_id=recommendation_id)
+            result = self._skip(
+                "duplicate", transaction_id=transaction_id, recommendation_id=recommendation_id
+            )
             return result, self._pays_offer(paid, recommendation_id)
 
         await conn.execute(_UPDATE_BUDGET_SQL, {"amount": cashback, "cid": campaign_id})
@@ -340,14 +396,20 @@ class AccrualEngine:
             "transaction_at": transaction_at.isoformat(),
             "accrued_at": accrued_at.isoformat(),
         }
-        return AccrualResult(accrual_id=accrual_id, cashback_amount=cashback,
-                             metadata={"event": event}), True
+        return AccrualResult(
+            accrual_id=accrual_id, cashback_amount=cashback, metadata={"event": event}
+        ), True
 
     @staticmethod
     async def _paid(conn: Any, recommendation_id: str, transaction_id: str) -> list[Any]:
-        return list((await conn.execute(
-            _PAID_SQL, {"rid": recommendation_id, "tid": transaction_id},
-        )).all())
+        return list(
+            (
+                await conn.execute(
+                    _PAID_SQL,
+                    {"rid": recommendation_id, "tid": transaction_id},
+                )
+            ).all()
+        )
 
     @staticmethod
     def _pays_offer(paid: list[Any], recommendation_id: str) -> bool:

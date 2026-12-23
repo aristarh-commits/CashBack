@@ -14,6 +14,7 @@ rejected), when the remaining budget can't fund the minimum award, or when
 the campaign's daily limit is already used up (``spent_today >=
 daily_limit``, B22).
 """
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult
@@ -34,7 +35,8 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
     status = str(campaign.get("status", "ACTIVE"))
     if status != "ACTIVE":
         return RuleResult.reject(
-            RULE_NAME, reason=f"campaign status={status} is not ACTIVE",
+            RULE_NAME,
+            reason=f"campaign status={status} is not ACTIVE",
         )
 
     total = float(campaign["budget_total"])
@@ -53,10 +55,16 @@ async def evaluate(ctx: RuleContext) -> RuleResult:
         if spent_today >= float(daily_limit):
             return RuleResult.reject(
                 RULE_NAME,
-                reason=(f"daily limit reached: spent_today={spent_today:.2f} "
-                        f"≥ {float(daily_limit):.2f}"),
-                spent_today=spent_today, daily_limit=float(daily_limit),
+                reason=(
+                    f"daily limit reached: spent_today={spent_today:.2f} "
+                    f"≥ {float(daily_limit):.2f}"
+                ),
+                spent_today=spent_today,
+                daily_limit=float(daily_limit),
             )
     return RuleResult.passed_(
-        RULE_NAME, remaining=remaining, total=total, spent=spent,
+        RULE_NAME,
+        remaining=remaining,
+        total=total,
+        spent=spent,
     )

@@ -15,6 +15,7 @@ Highlights
 * ``DELETE`` removes only a DRAFT without history; anything else is archived
   (``POST …/archive``) — the accrual ledger is never deleted (B24).
 """
+
 from __future__ import annotations
 
 import uuid
@@ -24,6 +25,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from pydantic import ValidationError
 from sqlalchemy import delete, exists, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +49,7 @@ from app.schemas import (
     CampaignStats,
     CampaignSummary,
     CampaignUpdate,
+    RateTier,
     StatusActionResponse,
 )
 from app.security import get_current_user
@@ -84,18 +87,80 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+def _tiers_json(tiers: list[RateTier] | None) -> list[dict] | None:
+    return None if tiers is None else [t.model_dump(mode="json") for t in tiers]
+
+
+def _effective_min(draft: CampaignCreate) -> dict[str, Decimal]:
+    """Минимум каждой категории: свой, иначе общий (фаза 22)."""
+    own = draft.min_tx_amounts or {}
+    amounts = {c: own.get(c, draft.min_transaction_amount) for c in draft.mcc_codes}
+    return {c: amount for c, amount in amounts.items() if amount is not None}
+
+
+def _add_categories(session: AsyncSession, campaign_id: uuid.UUID, draft: CampaignCreate) -> None:
+    amounts = _effective_min(draft)
+    for code in draft.mcc_codes:
+        session.add(
+            CampaignCategory(
+                campaign_id=campaign_id, mcc_code=code, min_transaction_amount=amounts.get(code)
+            )
+        )
+
+
+def merged_draft(
+    row: CashbackCampaign, stored: dict[str, Decimal | None], payload: CampaignUpdate
+) -> CampaignCreate:
+    """Черновик, каким он станет после PATCH, — по правилам создания (B37).
+
+    Раньше PATCH проверял только даты и дневной лимит: ``rfm_min`` больше
+    ``rfm_max`` сохранялся и ронял список кампаний, явный ``null`` в
+    обязательном поле — 500 от БД. ``stored`` — минимумы категорий в БД:
+    они сохраняются у категорий, которые остаются, если патч не прислал
+    свои; категория с минимумом, равным общему, следует за общим."""
+    merged: dict[str, Any] = {
+        field: getattr(row, field)
+        for field in CampaignCreate.model_fields
+        if field not in ("mcc_codes", "min_tx_amounts")
+    }
+    merged["mcc_codes"] = list(stored)
+    merged.update(payload.model_dump(exclude_unset=True))
+    if "min_tx_amounts" not in payload.model_fields_set:
+        merged["min_tx_amounts"] = {
+            code: amount
+            for code, amount in stored.items()
+            if code in (merged["mcc_codes"] or [])
+            and amount is not None
+            and amount != row.min_transaction_amount
+        }
+    try:
+        return CampaignCreate.model_validate(merged)
+    except ValidationError as exc:
+        # Строка, а не список pydantic: UI показывает её в тосте.
+        detail = "; ".join(
+            ": ".join(
+                filter(None, (".".join(map(str, e["loc"])), e["msg"].removeprefix("Value error, ")))
+            )
+            for e in exc.errors()
+        )
+        raise HTTPException(status_code=422, detail=detail) from exc
+
+
 def status_guard_rejection(exc: DBAPIError) -> str | None:
     """Текст отказа ``trg_campaign_status_guard`` или None для любой другой
     ошибки БД (её не маскируем под 409)."""
     cause = getattr(exc.orig, "__cause__", None) or exc.orig
-    if (getattr(cause, "sqlstate", None) == "23514"
-            and getattr(cause, "constraint_name", None) == STATUS_GUARD):
+    if (
+        getattr(cause, "sqlstate", None) == "23514"
+        and getattr(cause, "constraint_name", None) == STATUS_GUARD
+    ):
         return getattr(cause, "message", None) or str(cause)
     return None
 
 
-def _to_response(c: CashbackCampaign, mccs: list[str],
-                 min_tx_amounts: dict[str, Any] | None = None) -> CampaignResponse:
+def _to_response(
+    c: CashbackCampaign, mccs: list[str], min_tx_amounts: dict[str, Any] | None = None
+) -> CampaignResponse:
     return CampaignResponse(
         campaign_id=c.campaign_id,
         name=c.name,
@@ -121,16 +186,15 @@ def _to_response(c: CashbackCampaign, mccs: list[str],
     )
 
 
-async def _load_with_mccs(session: AsyncSession, campaign_id: uuid.UUID
-                          ) -> CampaignResponse:
+async def _load_with_mccs(session: AsyncSession, campaign_id: uuid.UUID) -> CampaignResponse:
     row = await session.get(CashbackCampaign, campaign_id)
     if row is None:
         raise HTTPException(status_code=404, detail="campaign not found")
     cat_rows = (
         await session.execute(
-            select(CampaignCategory.mcc_code,
-                   CampaignCategory.min_transaction_amount)
-            .where(CampaignCategory.campaign_id == campaign_id)
+            select(CampaignCategory.mcc_code, CampaignCategory.min_transaction_amount).where(
+                CampaignCategory.campaign_id == campaign_id
+            )
         )
     ).all()
     mccs = [m.strip() for m, _ in cat_rows]
@@ -141,8 +205,9 @@ async def _load_with_mccs(session: AsyncSession, campaign_id: uuid.UUID
 # ---------------------------------------------------------------------------
 # Create / read / status
 # ---------------------------------------------------------------------------
-@router.post("", response_model=CampaignResponse, status_code=201,
-             dependencies=[Depends(_can_create)])
+@router.post(
+    "", response_model=CampaignResponse, status_code=201, dependencies=[Depends(_can_create)]
+)
 async def create_campaign(
     payload: CampaignCreate,
     current=Depends(get_current_user),
@@ -166,7 +231,7 @@ async def create_campaign(
         end_date=payload.end_date,
         allowed_channels=payload.allowed_channels,
         require_existing_behavior=payload.require_existing_behavior,
-        rate_tiers=payload.rate_tiers,
+        rate_tiers=_tiers_json(payload.rate_tiers),
         daily_limit=payload.daily_limit,
         auto_pause=payload.auto_pause,
         rfm_min=payload.rfm_min,
@@ -174,28 +239,17 @@ async def create_campaign(
         created_by=created_by,
     )
     session.add(campaign)
-    per_cat = payload.min_tx_amounts or {}
-    for code in payload.mcc_codes:
-        session.add(CampaignCategory(
-            campaign_id=campaign.campaign_id,
-            mcc_code=code,
-            # Per-категорийная мин. сумма, иначе общий фолбэк (фаза 22).
-            min_transaction_amount=per_cat.get(code, payload.min_transaction_amount),
-        ))
+    _add_categories(session, campaign.campaign_id, payload)
     await session.commit()
-    return _to_response(
-        campaign, payload.mcc_codes,
-        {c: per_cat.get(c, payload.min_transaction_amount)
-         for c in payload.mcc_codes
-         if per_cat.get(c, payload.min_transaction_amount) is not None},
-    )
+    return _to_response(campaign, payload.mcc_codes, _effective_min(payload))
 
 
-@router.get("", response_model=list[CampaignResponse],
-            dependencies=[Depends(_can_view)])
+@router.get("", response_model=list[CampaignResponse], dependencies=[Depends(_can_view)])
 async def list_campaigns(
     status_filter: str | None = Query(
-        default=None, alias="status", pattern="^(DRAFT|ACTIVE|PAUSED|COMPLETED)$",
+        default=None,
+        alias="status",
+        pattern="^(DRAFT|ACTIVE|PAUSED|COMPLETED)$",
     ),
     limit: int = Query(default=100, ge=1, le=500),
     include_archived: bool = Query(default=False),
@@ -203,11 +257,7 @@ async def list_campaigns(
 ) -> list[CampaignResponse]:
     """Full campaign list for the admin UI (any status, newest first);
     archived campaigns only with ``include_archived=true``."""
-    stmt = (
-        select(CashbackCampaign)
-        .order_by(CashbackCampaign.start_date.desc())
-        .limit(limit)
-    )
+    stmt = select(CashbackCampaign).order_by(CashbackCampaign.start_date.desc()).limit(limit)
     if status_filter:
         stmt = stmt.where(CashbackCampaign.status == status_filter)
     if not include_archived:
@@ -215,49 +265,74 @@ async def list_campaigns(
     rows = (await session.execute(stmt)).scalars().all()
 
     mcc_map: dict[uuid.UUID, list[str]] = {}
+    min_map: dict[uuid.UUID, dict[str, Decimal]] = {}
     ids = [c.campaign_id for c in rows]
     if ids:
         pairs = (
             await session.execute(
-                select(CampaignCategory.campaign_id, CampaignCategory.mcc_code)
-                .where(CampaignCategory.campaign_id.in_(ids))
+                select(
+                    CampaignCategory.campaign_id,
+                    CampaignCategory.mcc_code,
+                    CampaignCategory.min_transaction_amount,
+                ).where(CampaignCategory.campaign_id.in_(ids))
             )
         ).all()
-        for cid, code in pairs:
+        for cid, code, amount in pairs:
             mcc_map.setdefault(cid, []).append(code.strip())
-    return [_to_response(c, mcc_map.get(c.campaign_id, [])) for c in rows]
+            if amount is not None:
+                # Мастер правит черновик из этого списка: без минимумов
+                # категорий он сохранял вместо них общий (B37).
+                min_map.setdefault(cid, {})[code.strip()] = amount
+    return [
+        _to_response(c, mcc_map.get(c.campaign_id, []), min_map.get(c.campaign_id)) for c in rows
+    ]
 
 
-@router.get("/active", response_model=list[CampaignSummary],
-            dependencies=[Depends(_can_view)])
+@router.get("/active", response_model=list[CampaignSummary], dependencies=[Depends(_can_view)])
 async def list_active_campaigns(
     include_archived: bool = Query(default=False),
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[CampaignSummary]:
     now = datetime.now(UTC)
-    stmt = select(CashbackCampaign).where(
-        CashbackCampaign.status == "ACTIVE",
-        CashbackCampaign.start_date <= now,
-        CashbackCampaign.end_date >= now,
-    ).order_by(CashbackCampaign.start_date.desc())
+    stmt = (
+        select(CashbackCampaign)
+        .where(
+            CashbackCampaign.status == "ACTIVE",
+            CashbackCampaign.start_date <= now,
+            CashbackCampaign.end_date >= now,
+        )
+        .order_by(CashbackCampaign.start_date.desc())
+    )
     if not include_archived:
         stmt = stmt.where(CashbackCampaign.archived_at.is_(None))
     rows = (await session.execute(stmt)).scalars().all()
     out: list[CampaignSummary] = []
     for c in rows:
         mccs = (
-            await session.execute(
-                select(CampaignCategory.mcc_code)
-                .where(CampaignCategory.campaign_id == c.campaign_id)
+            (
+                await session.execute(
+                    select(CampaignCategory.mcc_code).where(
+                        CampaignCategory.campaign_id == c.campaign_id
+                    )
+                )
             )
-        ).scalars().all()
-        out.append(CampaignSummary(
-            campaign_id=c.campaign_id, name=c.name, status=str(c.status),
-            budget_total=c.budget_total, budget_spent=c.budget_spent,
-            cashback_rate=c.cashback_rate, start_date=c.start_date,
-            end_date=c.end_date, mcc_codes=[m.strip() for m in mccs],
-            archived_at=c.archived_at,
-        ))
+            .scalars()
+            .all()
+        )
+        out.append(
+            CampaignSummary(
+                campaign_id=c.campaign_id,
+                name=c.name,
+                status=str(c.status),
+                budget_total=c.budget_total,
+                budget_spent=c.budget_spent,
+                cashback_rate=c.cashback_rate,
+                start_date=c.start_date,
+                end_date=c.end_date,
+                mcc_codes=[m.strip() for m in mccs],
+                archived_at=c.archived_at,
+            )
+        )
     return out
 
 
@@ -287,24 +362,28 @@ APPLICABLE_SQL = text(
 )
 
 
-@router.get("/applicable/{user_id}", response_model=list[ApplicableCampaign],
-            dependencies=[Depends(_can_view)])
+@router.get(
+    "/applicable/{user_id}",
+    response_model=list[ApplicableCampaign],
+    dependencies=[Depends(_can_view)],
+)
 async def applicable_for_user(
     user_id: uuid.UUID,
     limit: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[ApplicableCampaign]:
     rows = (
-        await session.execute(APPLICABLE_SQL, {"user_id": user_id, "limit": limit})
-    ).mappings().all()
+        (await session.execute(APPLICABLE_SQL, {"user_id": user_id, "limit": limit}))
+        .mappings()
+        .all()
+    )
     return [ApplicableCampaign(**r) for r in rows]
 
 
 # ---------------------------------------------------------------------------
 # Single-campaign reads / FSM
 # ---------------------------------------------------------------------------
-@router.get("/{campaign_id}", response_model=CampaignResponse,
-            dependencies=[Depends(_can_view)])
+@router.get("/{campaign_id}", response_model=CampaignResponse, dependencies=[Depends(_can_view)])
 async def get_campaign(
     campaign_id: uuid.UUID = Path(...),
     session: AsyncSession = Depends(get_session_dep),
@@ -312,8 +391,7 @@ async def get_campaign(
     return await _load_with_mccs(session, campaign_id)
 
 
-@router.patch("/{campaign_id}", response_model=CampaignResponse,
-              dependencies=[Depends(_can_edit)])
+@router.patch("/{campaign_id}", response_model=CampaignResponse, dependencies=[Depends(_can_edit)])
 async def update_campaign(
     campaign_id: uuid.UUID,
     payload: CampaignUpdate,
@@ -327,8 +405,9 @@ async def update_campaign(
     статуса: параллельный activate либо ждёт конца правки, либо уже
     закоммичен — тогда здесь видно ACTIVE и ответ 409 (B38), а не правка
     ставки и категорий работающей кампании."""
-    row = await session.get(CashbackCampaign, campaign_id,
-                            with_for_update=True, populate_existing=True)
+    row = await session.get(
+        CashbackCampaign, campaign_id, with_for_update=True, populate_existing=True
+    )
     if row is None:
         raise HTTPException(status_code=404, detail="campaign not found")
     if str(row.status) != "DRAFT":
@@ -337,40 +416,34 @@ async def update_campaign(
             detail=f"only DRAFT campaigns are editable (status={row.status})",
         )
 
-    data = payload.model_dump(exclude_unset=True)
-    mcc_codes = data.pop("mcc_codes", None)
-    per_cat = data.pop("min_tx_amounts", None)  # не колонка кампании
-    for field, value in data.items():
-        setattr(row, field, value)
-
-    if _aware(row.end_date) <= _aware(row.start_date):
-        raise HTTPException(
-            status_code=422,
-            detail="end_date must be strictly after start_date",
-        )
-    if row.daily_limit is not None and row.daily_limit > row.budget_total:
-        raise HTTPException(
-            status_code=422,
-            detail="daily_limit must not exceed budget_total",
-        )
-    if mcc_codes is not None:
-        per_cat = per_cat or {}
+    stored = {
+        code.strip(): amount
+        for code, amount in (
+            await session.execute(
+                select(CampaignCategory.mcc_code, CampaignCategory.min_transaction_amount).where(
+                    CampaignCategory.campaign_id == campaign_id
+                )
+            )
+        ).all()
+    }
+    draft = merged_draft(row, stored, payload)
+    changed = payload.model_fields_set
+    for field in changed - {"mcc_codes", "min_tx_amounts", "rate_tiers"}:
+        setattr(row, field, getattr(draft, field))
+    if "rate_tiers" in changed:
+        row.rate_tiers = _tiers_json(draft.rate_tiers)
+    if changed & {"mcc_codes", "min_tx_amounts", "min_transaction_amount"}:
         await session.execute(
-            delete(CampaignCategory)
-            .where(CampaignCategory.campaign_id == campaign_id)
+            delete(CampaignCategory).where(CampaignCategory.campaign_id == campaign_id)
         )
-        for code in mcc_codes:
-            session.add(CampaignCategory(
-                campaign_id=campaign_id,
-                mcc_code=code,
-                min_transaction_amount=per_cat.get(code, row.min_transaction_amount),
-            ))
+        _add_categories(session, campaign_id, draft)
     await session.commit()
     return await _load_with_mccs(session, campaign_id)
 
 
-@router.delete("/{campaign_id}", status_code=204, response_model=None,
-               dependencies=[Depends(_can_delete)])
+@router.delete(
+    "/{campaign_id}", status_code=204, response_model=None, dependencies=[Depends(_can_delete)]
+)
 async def delete_campaign(
     campaign_id: uuid.UUID,
     session: AsyncSession = Depends(get_session_dep),
@@ -394,29 +467,33 @@ async def delete_campaign(
     if status_ is None:
         raise HTTPException(status_code=404, detail="campaign not found")
     has_history = (
-        await session.execute(select(or_(
-            exists().where(Recommendation.campaign_id == campaign_id),
-            exists().where(CashbackAccrual.campaign_id == campaign_id),
-        )))
+        await session.execute(
+            select(
+                or_(
+                    exists().where(Recommendation.campaign_id == campaign_id),
+                    exists().where(CashbackAccrual.campaign_id == campaign_id),
+                )
+            )
+        )
     ).scalar_one()
     if str(status_) != "DRAFT" or has_history:
         await session.rollback()
         raise HTTPException(status_code=409, detail=_HAS_HISTORY)
     try:
         await session.execute(
-            delete(CashbackCampaign).where(
-                CashbackCampaign.campaign_id == campaign_id)
+            delete(CashbackCampaign).where(CashbackCampaign.campaign_id == campaign_id)
         )
         await session.commit()
-    except IntegrityError as exc:       # FK RESTRICT: история всё-таки есть
+    except IntegrityError as exc:  # FK RESTRICT: история всё-таки есть
         await session.rollback()
         raise HTTPException(status_code=409, detail=_HAS_HISTORY) from exc
     log.info("campaign_deleted", campaign_id=str(campaign_id))
     return None
 
 
-@router.post("/{campaign_id}/archive", response_model=CampaignResponse,
-             dependencies=[Depends(_can_delete)])
+@router.post(
+    "/{campaign_id}/archive", response_model=CampaignResponse, dependencies=[Depends(_can_delete)]
+)
 async def archive_campaign(
     campaign_id: uuid.UUID,
     session: AsyncSession = Depends(get_session_dep),
@@ -432,10 +509,11 @@ async def archive_campaign(
     archived = (
         await session.execute(
             update(CashbackCampaign)
-            .where(CashbackCampaign.campaign_id == campaign_id,
-                   CashbackCampaign.status.in_(("PAUSED", "COMPLETED")))
-            .values(archived_at=func.coalesce(CashbackCampaign.archived_at,
-                                              func.now()))
+            .where(
+                CashbackCampaign.campaign_id == campaign_id,
+                CashbackCampaign.status.in_(("PAUSED", "COMPLETED")),
+            )
+            .values(archived_at=func.coalesce(CashbackCampaign.archived_at, func.now()))
             .returning(CashbackCampaign.campaign_id)
             .execution_options(synchronize_session=False)
         )
@@ -450,15 +528,15 @@ async def archive_campaign(
                 status_code=409,
                 detail="a DRAFT campaign is not archived — delete it instead",
             )
-        raise HTTPException(status_code=409,
-                            detail="pause or complete the campaign first")
+        raise HTTPException(status_code=409, detail="pause or complete the campaign first")
     await session.commit()
     log.info("campaign_archived", campaign_id=str(campaign_id))
     return await _load_with_mccs(session, campaign_id)
 
 
-@router.patch("/{campaign_id}/status", response_model=StatusActionResponse,
-              dependencies=[Depends(_can_edit)])
+@router.patch(
+    "/{campaign_id}/status", response_model=StatusActionResponse, dependencies=[Depends(_can_edit)]
+)
 async def patch_status(
     campaign_id: uuid.UUID,
     action: str = Query(..., pattern="^(activate|pause|complete)$"),
@@ -488,12 +566,13 @@ async def patch_status(
 
     stmt = (
         update(CashbackCampaign)
-        .where(CashbackCampaign.campaign_id == campaign_id,
-               CashbackCampaign.status == previous,
-               CashbackCampaign.archived_at.is_(None))
+        .where(
+            CashbackCampaign.campaign_id == campaign_id,
+            CashbackCampaign.status == previous,
+            CashbackCampaign.archived_at.is_(None),
+        )
         .values(status=new_status)
-        .returning((CashbackCampaign.start_date > func.now())
-                   .label("starts_in_future"))
+        .returning((CashbackCampaign.start_date > func.now()).label("starts_in_future"))
         .execution_options(synchronize_session=False)
     )
     if new_status == "ACTIVE":
@@ -511,12 +590,14 @@ async def patch_status(
         raise HTTPException(
             status_code=409,
             detail=f"campaign changed concurrently (expected status {previous}) "
-                   "— reload and retry",
+            "— reload and retry",
         )
     await session.commit()
     return StatusActionResponse(
         campaign_id=campaign_id,
-        previous=previous, current=new_status, action=action,
+        previous=previous,
+        current=new_status,
+        action=action,
         starts_in_future=new_status == "ACTIVE" and bool(changed.starts_in_future),
     )
 
@@ -542,8 +623,9 @@ _BUDGET_SQL = text(
 )
 
 
-@router.get("/{campaign_id}/budget", response_model=CampaignBudget,
-            dependencies=[Depends(_can_view)])
+@router.get(
+    "/{campaign_id}/budget", response_model=CampaignBudget, dependencies=[Depends(_can_view)]
+)
 async def campaign_budget(
     campaign_id: uuid.UUID,
     session: AsyncSession = Depends(get_session_dep),
@@ -552,9 +634,7 @@ async def campaign_budget(
 
     Списывает бюджет только транзакция начисления (transaction_listener):
     прежний ``POST …/budget/check`` «резервировал» сумму навсегда (B23)."""
-    row = (
-        await session.execute(_BUDGET_SQL, {"campaign_id": campaign_id})
-    ).first()
+    row = (await session.execute(_BUDGET_SQL, {"campaign_id": campaign_id})).first()
     if row is None:
         raise HTTPException(status_code=404, detail="campaign not found")
     total, spent = Decimal(row.budget_total), Decimal(row.budget_spent or 0)
@@ -562,18 +642,19 @@ async def campaign_budget(
     daily = Decimal(row.daily_limit) if row.daily_limit is not None else None
     return CampaignBudget(
         campaign_id=campaign_id,
-        budget_total=total, budget_spent=spent, remaining=total - spent,
-        daily_limit=daily, spent_today=spent_today,
-        remaining_today=(max(daily - spent_today, Decimal("0"))
-                         if daily is not None else None),
+        budget_total=total,
+        budget_spent=spent,
+        remaining=total - spent,
+        daily_limit=daily,
+        spent_today=spent_today,
+        remaining_today=(max(daily - spent_today, Decimal("0")) if daily is not None else None),
     )
 
 
 # ---------------------------------------------------------------------------
 # Campaign stats — derived from PG + ClickHouse
 # ---------------------------------------------------------------------------
-@router.get("/{campaign_id}/stats", response_model=CampaignStats,
-            dependencies=[Depends(_can_view)])
+@router.get("/{campaign_id}/stats", response_model=CampaignStats, dependencies=[Depends(_can_view)])
 async def campaign_stats(
     campaign_id: uuid.UUID,
     request: Request,
@@ -582,22 +663,29 @@ async def campaign_stats(
     # Recommendations — impressions, clicks (= non-PENDING), accepted.
     impressions = (
         await session.execute(
-            select(func.count()).select_from(Recommendation)
+            select(func.count())
+            .select_from(Recommendation)
             .where(Recommendation.campaign_id == campaign_id)
         )
     ).scalar_one() or 0
     clicks = (
         await session.execute(
-            select(func.count()).select_from(Recommendation)
-            .where(Recommendation.campaign_id == campaign_id,
-                   Recommendation.response_status != "PENDING")
+            select(func.count())
+            .select_from(Recommendation)
+            .where(
+                Recommendation.campaign_id == campaign_id,
+                Recommendation.response_status != "PENDING",
+            )
         )
     ).scalar_one() or 0
     accepted = (
         await session.execute(
-            select(func.count()).select_from(Recommendation)
-            .where(Recommendation.campaign_id == campaign_id,
-                   Recommendation.response_status == "ACCEPTED")
+            select(func.count())
+            .select_from(Recommendation)
+            .where(
+                Recommendation.campaign_id == campaign_id,
+                Recommendation.response_status == "ACCEPTED",
+            )
         )
     ).scalar_one() or 0
 
@@ -612,7 +700,9 @@ async def campaign_stats(
         )
     ).one()
     transactions, revenue, cashback_paid = (
-        int(accrual[0]), Decimal(accrual[1] or 0), Decimal(accrual[2] or 0)
+        int(accrual[0]),
+        Decimal(accrual[1] or 0),
+        Decimal(accrual[2] or 0),
     )
 
     ctr = float(clicks) / impressions if impressions else 0.0
@@ -621,18 +711,24 @@ async def campaign_stats(
 
     return CampaignStats(
         campaign_id=campaign_id,
-        impressions=impressions, clicks=clicks, accepted=accepted,
-        transactions=transactions, revenue=revenue,
+        impressions=impressions,
+        clicks=clicks,
+        accepted=accepted,
+        transactions=transactions,
+        revenue=revenue,
         cashback_paid=cashback_paid,
-        ctr=round(ctr, 6), conversion_rate=round(conv, 6), roi=round(roi, 4),
+        ctr=round(ctr, 6),
+        conversion_rate=round(conv, 6),
+        roi=round(roi, 4),
     )
 
 
 # ---------------------------------------------------------------------------
 # Audience estimate
 # ---------------------------------------------------------------------------
-@router.get("/audience/estimate", response_model=AudienceEstimateResponse,
-            dependencies=[Depends(_can_view)])
+@router.get(
+    "/audience/estimate", response_model=AudienceEstimateResponse, dependencies=[Depends(_can_view)]
+)
 async def audience_estimate(
     segment_ids: list[int] = Query(..., min_length=1),
     rfmR: int | None = Query(default=None, description="recency_days <= rfmR"),
@@ -642,8 +738,7 @@ async def audience_estimate(
 ) -> AudienceEstimateResponse:
     base = (
         await session.execute(
-            select(func.count(User.user_id))
-            .where(User.segment_id.in_(segment_ids))
+            select(func.count(User.user_id)).where(User.segment_id.in_(segment_ids))
         )
     ).scalar_one() or 0
     estimated = int(base)
@@ -655,6 +750,7 @@ async def audience_estimate(
                 keep *= 0.7
         estimated = int(base * keep)
     return AudienceEstimateResponse(
-        estimated_users=estimated, segments=segment_ids,
+        estimated_users=estimated,
+        segments=segment_ids,
         rfm_filters={"rfmR": rfmR, "rfmF": rfmF, "rfmM": rfmM},
     )

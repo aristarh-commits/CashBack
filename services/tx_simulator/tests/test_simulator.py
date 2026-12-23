@@ -1,8 +1,9 @@
 """Unit tests for the TX simulator distributions."""
+
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import numpy as np
@@ -31,7 +32,8 @@ def test_mcc_explicit_weights_dominate_other_top30():
         assert sim.MCC_BASE_PROBS[idx] == pytest.approx(expected)
     # Rest probabilities are equal.
     rest_probs = [
-        p for c, p in zip(sim.MCC_CODES, sim.MCC_BASE_PROBS)
+        p
+        for c, p in zip(sim.MCC_CODES, sim.MCC_BASE_PROBS)
         if int(c) not in sim.EXPLICIT_MCC_WEIGHTS
     ]
     assert all(p == pytest.approx(rest_w) for p in rest_probs)
@@ -66,8 +68,8 @@ def test_hour_weights_have_two_peaks():
 
 
 def test_friday_evening_boost():
-    base = sim.hour_dow_weight(20, 1)         # Tuesday 20:00
-    boosted = sim.hour_dow_weight(20, 4)      # Friday 20:00
+    base = sim.hour_dow_weight(20, 1)  # Tuesday 20:00
+    boosted = sim.hour_dow_weight(20, 4)  # Friday 20:00
     assert boosted == pytest.approx(base * 1.5)
     # Saturday is also boosted.
     assert sim.hour_dow_weight(21, 5) == pytest.approx(sim.HOUR_WEIGHTS[21] * 1.5)
@@ -141,12 +143,8 @@ def test_user_mcc_probs_boost_favourites():
     p = sim.generate_profile(0, rng)
     probs = sim.user_mcc_probs(p, fav_boost=3.0)
     assert probs.sum() == pytest.approx(1.0)
-    fav_probs = [
-        probs[list(sim.MCC_CODES).index(m)] for m in p.favorite_mccs
-    ]
-    base_probs = [
-        sim.MCC_BASE_PROBS[list(sim.MCC_CODES).index(m)] for m in p.favorite_mccs
-    ]
+    fav_probs = [probs[list(sim.MCC_CODES).index(m)] for m in p.favorite_mccs]
+    base_probs = [sim.MCC_BASE_PROBS[list(sim.MCC_CODES).index(m)] for m in p.favorite_mccs]
     # Each favourite gets a strictly higher probability than its base.
     for fp, bp in zip(fav_probs, base_probs):
         assert fp > bp
@@ -158,14 +156,85 @@ def test_build_transaction_matches_avro_field_names():
     ts = datetime(2026, 4, 28, 19, 30, tzinfo=UTC)
     evt = sim.build_transaction(p, ts, rng)
     # All required Avro fields present and string-typed where the schema demands.
-    for field in ("transaction_id", "user_id", "mcc_code", "amount",
-                  "currency", "transaction_date", "channel"):
+    for field in (
+        "transaction_id",
+        "user_id",
+        "mcc_code",
+        "amount",
+        "currency",
+        "transaction_date",
+        "channel",
+    ):
         assert field in evt
     assert evt["currency"] == "RUB"
     assert evt["channel"] in sim.CHANNELS
     assert len(evt["mcc_code"]) == 4
     # transaction_date must be ISO-8601.
     datetime.fromisoformat(evt["transaction_date"])
+
+
+def test_same_seed_gives_the_same_users():
+    first = [sim.generate_profile(i, np.random.default_rng(42)).user_id for i in range(3)]
+    again = [sim.generate_profile(i, np.random.default_rng(42)).user_id for i in range(3)]
+    assert first == again
+    rng = np.random.default_rng(42)
+    ids = [sim.generate_profile(i, rng).user_id for i in range(100)]
+    assert len(set(ids)) == 100
+
+
+def test_insert_users_takes_the_stored_id_of_an_existing_user(monkeypatch):
+    """Повторный init-users: в БД у external_id прежний user_id — транзакции
+    должны идти ему, а не несуществующему клиенту."""
+    from contextlib import contextmanager
+
+    rng = np.random.default_rng(1)
+    profiles = [sim.generate_profile(i, rng) for i in range(2)]
+    fresh = profiles[1].user_id
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def execute(self, sql, params):
+            self.asked = params[0]
+
+        def fetchall(self):
+            return [("sim_00000000", "stored-id"), ("sim_00000001", fresh)]
+
+    cursor = Cursor()
+
+    @contextmanager
+    def pg_conn():
+        yield type("Conn", (), {"cursor": lambda self: cursor})()
+
+    monkeypatch.setattr(sim, "pg_conn", pg_conn)
+    monkeypatch.setattr(sim, "execute_batch", lambda *a, **kw: None)
+
+    sim.insert_users(profiles)
+
+    assert cursor.asked == ["sim_00000000", "sim_00000001"]
+    assert [p.user_id for p in profiles] == ["stored-id", fresh]
+
+
+def test_backfill_stays_inside_the_window():
+    """Час дня выбирается заново — «сегодня» не должно уйти в будущее."""
+    rng = np.random.default_rng(5)
+    profiles = [sim.generate_profile(i, rng) for i in range(20)]
+    for profile in profiles:
+        profile.freq_per_day = 12.0
+    before = datetime.now(UTC)
+
+    stamps = [
+        datetime.fromisoformat(e["transaction_date"])
+        for e in sim.iter_backfill_events(profiles, days=2, rng=rng)
+    ]
+
+    assert len(stamps) > 300
+    assert max(stamps) <= datetime.now(UTC)
+    assert min(stamps) >= before.replace(microsecond=0) - timedelta(days=2)
 
 
 def test_channel_distribution_is_valid_channel():
@@ -189,8 +258,17 @@ def test_avro_schema_file_exists_and_parses(tmp_path, monkeypatch):
     assert schema["name"] == "TransactionEvent"
     assert schema["namespace"] == "ru.fintech.cashback"
     field_names = [f["name"] for f in schema["fields"]]
-    expected = ["transaction_id", "user_id", "mcc_code", "amount", "currency",
-                "transaction_date", "channel", "merchant_id", "metadata"]
+    expected = [
+        "transaction_id",
+        "user_id",
+        "mcc_code",
+        "amount",
+        "currency",
+        "transaction_date",
+        "channel",
+        "merchant_id",
+        "metadata",
+    ]
     assert field_names == expected
 
 

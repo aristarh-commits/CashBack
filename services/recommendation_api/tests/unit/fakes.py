@@ -4,6 +4,7 @@
 генератор кандидатов, Postgres и Kafka. Redis — fakeredis с журналом
 команд: по нему тесты видят любую запись.
 """
+
 from __future__ import annotations
 
 import json
@@ -16,6 +17,8 @@ from fakeredis import aioredis as fake_aioredis
 
 USER_ID = "11111111-1111-1111-1111-111111111111"
 CANDIDATES = ["5812", "5411", "5541"]
+# Популярные MCC cold-start (B30) — нарочно не в порядке score FakeModel.
+POPULAR = ["5541", "5812", "5411"]
 FEATURE_COLUMNS = ["recency_days", "frequency_total", "mcc_code_int"]
 FEATURES = {"recency_days": 3, "frequency_total": 42, "segment_id": 5}
 
@@ -100,6 +103,8 @@ class FakeEngine:
     inserted: list[dict] = field(default_factory=list)
     lookups: list[dict] = field(default_factory=list)
     lookup_error: Exception | None = None
+    # users.segment_id клиента (B32) — столбец user_segment_id каждой строки.
+    user_segment_id: int | None = None
 
     def connect(self):
         return _FakeConn(self)
@@ -126,7 +131,13 @@ class _FakeConn:
             self.engine.lookups.append(dict(params or {}))
             if self.engine.lookup_error is not None:
                 raise self.engine.lookup_error
-            return _Result([r for r in rows if r["mcc_code"] in params["mccs"]])
+            return _Result(
+                [
+                    {**r, "user_segment_id": self.engine.user_segment_id}
+                    for r in rows
+                    if r["mcc_code"] in params["mccs"]
+                ]
+            )
         if query.startswith("INSERT INTO recommendations"):
             self.engine.inserted.append(dict(params or {}))
         return _Result([])

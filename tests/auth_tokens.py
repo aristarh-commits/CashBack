@@ -15,6 +15,7 @@
 Только стандартная библиотека: locustfile грузит модуль по пути файла, а
 e2e и сидер работают в окружении без пакетов сервисов.
 """
+
 from __future__ import annotations
 
 import base64
@@ -65,13 +66,19 @@ def require_env(name: str) -> str:
     """:func:`env_value`, но без значения — понятная ошибка вместо 401."""
     value = env_value(name)
     if not value:
-        raise RuntimeError(f"{name} is not set: export it or run `make env` "
-                           f"to create {ENV_FILE}")
+        raise RuntimeError(
+            f"{name} is not set: export it or run `make env` " f"to create {ENV_FILE}"
+        )
     return value
 
 
-def customer_token(user_id: uuid.UUID | str, *, ttl_seconds: int = 3600,
-                   secret: str | None = None, issuer: str | None = None) -> str:
+def customer_token(
+    user_id: uuid.UUID | str,
+    *,
+    ttl_seconds: int = 3600,
+    secret: str | None = None,
+    issuer: str | None = None,
+) -> str:
     """Customer-токен клиента ``user_id`` (``sub``) для ``/v1/mobile/*``."""
     idp = _demo_idp()
     return idp.mint_customer_token(
@@ -91,28 +98,37 @@ def _hs256(claims: dict, secret: str) -> str:
         _b64url(json.dumps(part, separators=(",", ":")).encode("utf-8"))
         for part in ({"alg": "HS256", "typ": "JWT"}, claims)
     )
-    signature = hmac.new(secret.encode("utf-8"), signing_input.encode("ascii"),
-                         hashlib.sha256).digest()
+    signature = hmac.new(
+        secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256
+    ).digest()
     return f"{signing_input}.{_b64url(signature)}"
 
 
-def service_token(issuer: str = ISSUER_MOBILE_API, *, secret: str | None = None,
-                  ttl_seconds: int = SERVICE_TOKEN_TTL_SECONDS,
-                  audience: str = SERVICE_AUDIENCE, token_type: str = "service",
-                  now: int | None = None) -> str:
+def service_token(
+    issuer: str = ISSUER_MOBILE_API,
+    *,
+    secret: str | None = None,
+    ttl_seconds: int = SERVICE_TOKEN_TTL_SECONDS,
+    audience: str = SERVICE_AUDIENCE,
+    token_type: str = "service",
+    now: int | None = None,
+) -> str:
     """Service-токен вызывающего сервиса ``issuer`` в recommendation_api.
 
     ``audience`` / ``token_type`` меняются только в негативных тестах.
     """
     issued = int(time.time()) if now is None else now
-    return _hs256({
-        "iss": issuer,
-        "sub": issuer,
-        "aud": audience,
-        "type": token_type,
-        "iat": issued,
-        "exp": issued + ttl_seconds,
-    }, secret or require_env("SERVICE_JWT_SECRET"))
+    return _hs256(
+        {
+            "iss": issuer,
+            "sub": issuer,
+            "aud": audience,
+            "type": token_type,
+            "iat": issued,
+            "exp": issued + ttl_seconds,
+        },
+        secret or require_env("SERVICE_JWT_SECRET"),
+    )
 
 
 def bearer(token: str) -> dict[str, str]:

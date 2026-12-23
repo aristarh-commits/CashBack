@@ -83,21 +83,10 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
+# Весь сервис, без исключений (B48): непокрытый модуль должен быть виден.
 source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "alembic/*",
-    "app/__init__.py",
-    "app/main.py",
-    "app/config.py",
-    "app/feature_store.py",
-    "app/candidate_gen.py",
-    "app/model_registry.py",
-    "app/api/__init__.py",
-    "app/api/health.py",
-    "app/api/recommendations.py",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
 fail_under = 85

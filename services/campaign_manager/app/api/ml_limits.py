@@ -15,6 +15,7 @@
 Ключ снапшота ``ml_limits:snapshot`` — общий контракт с
 ``recommendation_api/app/bre/rules/ml_rate_cap.py`` (зеркальный комментарий там).
 """
+
 from __future__ import annotations
 
 import json
@@ -35,7 +36,8 @@ from app.security import AuthUser, get_current_user, require_role
 log = structlog.get_logger("api.ml_limits")
 
 router = APIRouter(
-    prefix="/ml-limits", tags=["ml-limits"],
+    prefix="/ml-limits",
+    tags=["ml-limits"],
     dependencies=[Depends(get_current_user)],
 )
 
@@ -61,9 +63,10 @@ def build_snapshot(rows: Iterable[MlLimit]) -> str:
                 "max_rate": float(row.max_rate),
                 "enabled": bool(row.enabled),
             }
-    return json.dumps({"global_enabled": global_enabled,
-                       "buckets": dict(sorted(buckets.items()))},
-                      separators=(",", ":"))
+    return json.dumps(
+        {"global_enabled": global_enabled, "buckets": dict(sorted(buckets.items()))},
+        separators=(",", ":"),
+    )
 
 
 async def publish_snapshot(redis, session: AsyncSession) -> None:
@@ -86,21 +89,23 @@ async def _load(session: AsyncSession) -> MlLimitsResponse:
             limits.append(MlLimitItem.model_validate(row))
     limits.sort(key=lambda x: x.segment_bucket)
     return MlLimitsResponse(
-        global_enabled=global_enabled, limits=limits,
-        updated_by=latest_by, updated_at=latest_at,
+        global_enabled=global_enabled,
+        limits=limits,
+        updated_by=latest_by,
+        updated_at=latest_at,
     )
 
 
-@router.get("", response_model=MlLimitsResponse,
-            dependencies=[Depends(require_permission("analytics"))])
+@router.get(
+    "", response_model=MlLimitsResponse, dependencies=[Depends(require_permission("analytics"))]
+)
 async def get_ml_limits(
     session: AsyncSession = Depends(get_session_dep),
 ) -> MlLimitsResponse:
     return await _load(session)
 
 
-@router.put("", response_model=MlLimitsResponse,
-            dependencies=[Depends(require_role("ADMIN"))])
+@router.put("", response_model=MlLimitsResponse, dependencies=[Depends(require_role("ADMIN"))])
 async def put_ml_limits(
     request: Request,
     payload: MlLimitsUpdate,
@@ -126,17 +131,19 @@ async def put_ml_limits(
     if payload.global_enabled is not None:
         g = await session.get(MlLimit, GLOBAL_ROW)
         if g is None:
-            g = MlLimit(segment_bucket=GLOBAL_ROW, min_rate=0, max_rate=100,
-                        daily_budget=0)
+            g = MlLimit(segment_bucket=GLOBAL_ROW, min_rate=0, max_rate=100, daily_budget=0)
             session.add(g)
         g.enabled = payload.global_enabled
         g.updated_by = current.email
         g.updated_at = now
 
     await session.commit()
-    log.info("ml_limits_updated", by=current.email,
-             global_enabled=payload.global_enabled,
-             buckets=[x.segment_bucket for x in payload.limits or []])
+    log.info(
+        "ml_limits_updated",
+        by=current.email,
+        global_enabled=payload.global_enabled,
+        buckets=[x.segment_bucket for x in payload.limits or []],
+    )
 
     # Публикация свежего снапшота: R7 подхватит изменения сразу. Сбой — не
     # «успех»: клиент узнаёт, что лимиты ещё не действуют (B39); изменение
@@ -145,6 +152,7 @@ async def put_ml_limits(
         await publish_snapshot(request.app.state.redis, session)
     except Exception as exc:  # noqa: BLE001 — Redis недоступен или ответил ошибкой
         log.warning("ml_limits_snapshot_publish_failed", error=str(exc))
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail=NOT_PUBLISHED) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=NOT_PUBLISHED
+        ) from exc
     return await _load(session)

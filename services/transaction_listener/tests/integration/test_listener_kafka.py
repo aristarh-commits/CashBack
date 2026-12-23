@@ -16,6 +16,7 @@ head. Proves, live:
 * 20 purchases consumed concurrently by 4 listeners never exceed the
   campaign's daily limit.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -77,8 +78,7 @@ class Stack:
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Any] = []
 
-    async def start_listener(self, *, group: str | None = None,
-                             wrap=None) -> TransactionListener:
+    async def start_listener(self, *, group: str | None = None, wrap=None) -> TransactionListener:
         from aiokafka import AIOKafkaProducer
         from redis.asyncio import Redis
         from sqlalchemy.ext.asyncio import create_async_engine
@@ -88,16 +88,24 @@ class Stack:
             settings = settings.model_copy(update={"consumer_group_accrual": group})
         # As app.main builds them.
         db = create_async_engine(
-            settings.postgres_dsn, pool_pre_ping=True,
-            connect_args={"command_timeout": settings.postgres_command_timeout_s})
-        redis = Redis.from_url(settings.redis_url, decode_responses=True,
-                               socket_timeout=settings.redis_socket_timeout_s)
-        producer = AIOKafkaProducer(bootstrap_servers=self.bootstrap,
-                                    compression_type="zstd")
+            settings.postgres_dsn,
+            pool_pre_ping=True,
+            connect_args={"command_timeout": settings.postgres_command_timeout_s},
+        )
+        redis = Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_timeout=settings.redis_socket_timeout_s,
+        )
+        producer = AIOKafkaProducer(bootstrap_servers=self.bootstrap, compression_type="zstd")
         await producer.start()
-        engine = AccrualEngine(db, producer, redis,
-                               accruals_topic=settings.accruals_topic,
-                               accepted_offer_key_fmt=settings.accepted_offer_key_fmt)
+        engine = AccrualEngine(
+            db,
+            producer,
+            redis,
+            accruals_topic=settings.accruals_topic,
+            accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
+        )
         listener = TransactionListener(settings, wrap(engine) if wrap else engine, redis)
         self.listeners.append(listener)
         self._tasks.append(asyncio.create_task(listener.run()))
@@ -105,13 +113,21 @@ class Stack:
         return listener
 
     async def publish(self, *events: dict, partition: int | None = None) -> None:
-        await publish_avro(self.bootstrap, self.registry,
-                           self.settings.transactions_topic, events, partition=partition)
+        await publish_avro(
+            self.bootstrap,
+            self.registry,
+            self.settings.transactions_topic,
+            events,
+            partition=partition,
+        )
 
     async def committed(self, group: str | None = None, partitions: int = 1) -> int:
-        offsets = await committed(self.bootstrap,
-                                  group or self.settings.consumer_group_accrual,
-                                  self.settings.transactions_topic, partitions)
+        offsets = await committed(
+            self.bootstrap,
+            group or self.settings.consumer_group_accrual,
+            self.settings.transactions_topic,
+            partitions,
+        )
         return sum(o or 0 for o in offsets.values())
 
     async def close(self) -> None:
@@ -139,21 +155,25 @@ async def _wait_accruals(seed: Seed, campaign_id: str, n: int, timeout: float = 
     async def probe():
         rows = await seed.accruals(campaign_id=campaign_id)
         return rows if len(rows) >= n else None
-    return await _eventually(probe, timeout=timeout) or await seed.accruals(
-        campaign_id=campaign_id)
+
+    return await _eventually(probe, timeout=timeout) or await seed.accruals(campaign_id=campaign_id)
 
 
 async def _key_gone(seed: Seed, key: str) -> bool:
     """The key is deleted right after the commit, not atomically with it."""
+
     async def probe():
         return await seed.redis.get(key) is None
+
     return await _eventually(probe, timeout=10.0)
 
 
-async def _wait_committed(stack: Stack, n: int, *, group: str | None = None,
-                          partitions: int = 1) -> int:
+async def _wait_committed(
+    stack: Stack, n: int, *, group: str | None = None, partitions: int = 1
+) -> int:
     async def probe():
         return await stack.committed(group, partitions) >= n
+
     await _eventually(probe)
     return await stack.committed(group, partitions)
 
@@ -214,8 +234,7 @@ async def test_permanent_failures_go_to_the_dlq_and_the_partition_moves_on(stack
     as_json = json.dumps(transaction_event(user_id=offer.user_id)).encode("utf-8")
     bad_date = transaction_event(user_id=offer.user_id, transaction_date="yesterday")
     good = transaction_event(user_id=offer.user_id)
-    await publish_raw(stack.bootstrap, stack.settings.transactions_topic, as_json,
-                      key=b"k-json")
+    await publish_raw(stack.bootstrap, stack.settings.transactions_topic, as_json, key=b"k-json")
     await stack.publish(bad_date)
     await stack.publish(good)
 
@@ -231,8 +250,7 @@ async def test_permanent_failures_go_to_the_dlq_and_the_partition_moves_on(stack
     assert b"wire format" in headers[0]["dlq.error"]
     assert b"transaction_date" in headers[1]["dlq.error"]
     assert [h["dlq.source.offset"] for h in headers] == [b"0", b"1"]
-    assert {h["dlq.source.topic"] for h in headers} == {
-        stack.settings.transactions_topic.encode()}
+    assert {h["dlq.source.topic"] for h in headers} == {stack.settings.transactions_topic.encode()}
 
 
 async def test_legacy_offer_without_recommendation_id_is_not_paid(stack):
@@ -240,7 +258,7 @@ async def test_legacy_offer_without_recommendation_id_is_not_paid(stack):
     cid = await seed.campaign()
     user_id = await seed.user()
     rec_id = await seed.recommendation(user_id, cid)
-    key = await seed.activate(user_id, "5411", cid, None)   # pre-stage-C payload
+    key = await seed.activate(user_id, "5411", cid, None)  # pre-stage-C payload
     await stack.start_listener()
     await stack.publish(transaction_event(user_id=user_id))
 
@@ -255,7 +273,7 @@ async def test_postgres_outage_mid_batch_loses_no_accrual(stack, pg_outage):
     cid = await seed.campaign()
     offers = [await seed.accepted_offer(cid) for _ in range(6)]
     events = [transaction_event(user_id=o.user_id) for o in offers]
-    await stack.publish(*events)              # one partition, one batch
+    await stack.publish(*events)  # one partition, one batch
     retries_before = RETRIES._value.get()
     cut = asyncio.Event()
 
@@ -275,16 +293,17 @@ async def test_postgres_outage_mid_batch_loses_no_accrual(stack, pg_outage):
 
     # Mid-batch: the done prefix is committed, the rest is not.
     assert await _wait_committed(stack, 2) == 2
+
     async def retried_twice():
         return RETRIES._value.get() >= retries_before + 2
+
     assert await _eventually(retried_twice)
     await asyncio.sleep(2)
     assert await stack.committed() == 2
     pg_outage.restore()
 
     rows = await _wait_accruals(seed, cid, 6)
-    assert sorted(r.transaction_id for r in rows) == sorted(
-        e["transaction_id"] for e in events)
+    assert sorted(r.transaction_id for r in rows) == sorted(e["transaction_id"] for e in events)
     assert await _wait_committed(stack, 6) == 6
     assert await seed.budget_spent(cid) == Decimal("450.00")
     for offer in offers:
@@ -296,13 +315,15 @@ async def test_four_listeners_twenty_purchases_never_exceed_the_daily_limit(stac
     topic = f"{stack.settings.transactions_topic}-x4"
     stack.settings = stack.settings.model_copy(update={"transactions_topic": topic})
     await create_topic(stack.bootstrap, topic, partitions=4)
-    cid = await seed.campaign(daily_limit="290")      # 3 × 75 fit, a 4th does not
+    cid = await seed.campaign(daily_limit="290")  # 3 × 75 fit, a 4th does not
     offers = [await seed.accepted_offer(cid) for _ in range(20)]
     listeners = [await stack.start_listener() for _ in range(4)]
 
     async def all_assigned():
-        return all(lst._consumer is not None and len(lst._consumer.assignment()) == 1
-                   for lst in listeners)
+        return all(
+            lst._consumer is not None and len(lst._consumer.assignment()) == 1 for lst in listeners
+        )
+
     assert await _eventually(all_assigned), "the group did not settle on 4 x 1 partition"
     for i, offer in enumerate(offers):
         await stack.publish(transaction_event(user_id=offer.user_id), partition=i % 4)

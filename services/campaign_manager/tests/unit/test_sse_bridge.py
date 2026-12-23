@@ -5,6 +5,7 @@ aiokafka подменяется фейковым модулем в ``sys.modules
 стек приложения (все middleware), с ручным ``receive``: ``TestClient`` не
 умеет бесконечные стримы — он ждёт конца ответа до отдачи первого байта.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -37,8 +38,9 @@ from tests.unit.conftest import DEFAULT_USER_IDS
 
 
 class _Msg:
-    def __init__(self, value: bytes) -> None:
+    def __init__(self, value: bytes, topic: str = "cashback.accrued") -> None:
         self.value = value
+        self.topic = topic
 
 
 class _FakeConsumer:
@@ -66,9 +68,9 @@ class _FakeConsumer:
             yield m
         if self._fail_after:
             raise RuntimeError("broker connection lost")
-        if self._ends:                              # consumer закрыли извне
+        if self._ends:  # consumer закрыли извне
             return
-        await asyncio.Event().wait()                # как живой consumer: ждём новых
+        await asyncio.Event().wait()  # как живой consumer: ждём новых
 
     def __aiter__(self):
         return self._iter()
@@ -85,9 +87,12 @@ class _ConsumerFactory:
 
     def __call__(self, *args, **kwargs):
         step = self._script.pop(0) if self._script else []
-        consumer = _FakeConsumer(step if isinstance(step, list) else [],
-                                 fail_start=step == "fail", fail_after=step == "drop",
-                                 ends=step == "end")
+        consumer = _FakeConsumer(
+            step if isinstance(step, list) else [],
+            fail_start=step == "fail",
+            fail_after=step == "drop",
+            ends=step == "end",
+        )
         consumer.args, consumer.kwargs = args, kwargs
         self.created.append(consumer)
         return consumer
@@ -101,6 +106,13 @@ def _install_fake_kafka(monkeypatch, factory):
 
 def _accrual(cid, amount):
     return _Msg(json.dumps({"campaign_id": cid, "cashback_amount": amount}).encode())
+
+
+def _accepted(cid):
+    return _Msg(
+        json.dumps({"campaign_id": cid, "recommendation_id": "r", "mcc_code": "5411"}).encode(),
+        topic="offer.accepted",
+    )
 
 
 async def _drain(q: asyncio.Queue, timeout: float) -> list[dict]:
@@ -124,10 +136,14 @@ async def _until(predicate, timeout=2.0):
 @pytest.mark.asyncio
 async def test_bridge_aggregates_accruals_into_batched_stats(monkeypatch):
     monkeypatch.setattr(events, "FLUSH_INTERVAL", 0.01)
-    factory = _ConsumerFactory([
-        _accrual("c1", 10.5), _accrual("c2", 1), _Msg(b"{broken json"),
-        _accrual("c1", 4.25),
-    ])
+    factory = _ConsumerFactory(
+        [
+            _accrual("c1", 10.5),
+            _accrual("c2", 1),
+            _Msg(b"{broken json"),
+            _accrual("c1", 4.25),
+        ]
+    )
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
@@ -138,20 +154,53 @@ async def test_bridge_aggregates_accruals_into_batched_stats(monkeypatch):
     await bridge.stop()
 
     (consumer,) = factory.created
-    assert consumer.args == ("cashback.accrued",)
+    assert consumer.args == ("cashback.accrued", "offer.accepted")
     assert consumer.kwargs["bootstrap_servers"] == "kafka:9092"
     assert consumer.kwargs["auto_offset_reset"] == "latest"
-    assert consumer.started and consumer.stopped      # stop() закрыл consumer
+    assert consumer.started and consumer.stopped  # stop() закрыл consumer
 
     assert got and all(e["type"] == "stats" for e in got)
-    spent, accepted = {}, {}
-    for e in got:                                     # окна могли разбить батч
+    spent, accrued, accepted = {}, {}, {}
+    for e in got:  # окна могли разбить батч
         spent[e["campaign_id"]] = spent.get(e["campaign_id"], 0) + e["spent_delta"]
-        accepted[e["campaign_id"]] = (accepted.get(e["campaign_id"], 0)
-                                      + e["accepted_delta"])
-    # битое сообщение пропущено, остальные посчитаны
+        accrued[e["campaign_id"]] = accrued.get(e["campaign_id"], 0) + e["accrued_delta"]
+        accepted[e["campaign_id"]] = accepted.get(e["campaign_id"], 0) + e["accepted_delta"]
+    # битое сообщение пропущено, остальные посчитаны; начисление — не принятие
     assert spent == {"c1": pytest.approx(14.75), "c2": pytest.approx(1.0)}
-    assert accepted == {"c1": 2, "c2": 1}
+    assert accrued == {"c1": 2, "c2": 1}
+    assert accepted == {"c1": 0, "c2": 0}
+
+
+@pytest.mark.asyncio
+async def test_bridge_counts_accepted_offers_from_offer_accepted(monkeypatch):
+    """B52: offer.accepted читал никто, а accepted_delta считал начисления.
+    Принятие без начисления — тоже снапшот (дашборд перечитывает кампанию)."""
+    monkeypatch.setattr(events, "FLUSH_INTERVAL", 0.01)
+    factory = _ConsumerFactory(
+        [
+            _accepted("c1"),
+            _accepted("c1"),
+            _accepted("c3"),
+            _accrual("c1", 2),
+            _Msg(json.dumps({"campaign_id": None}).encode(), topic="offer.accepted"),
+        ]
+    )
+    _install_fake_kafka(monkeypatch, factory)
+    broker = EventBroker()
+    q = broker.subscribe()
+    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+
+    await bridge.start()
+    got = await _drain(q, timeout=0.3)
+    await bridge.stop()
+
+    totals: dict[str, list] = {}
+    for e in got:
+        t = totals.setdefault(e["campaign_id"], [0, 0, 0.0])
+        t[0] += e["accepted_delta"]
+        t[1] += e["accrued_delta"]
+        t[2] += e["spent_delta"]
+    assert totals == {"c1": [2, 1, 2.0], "c3": [1, 0, 0.0]}
 
 
 @pytest.mark.asyncio
@@ -166,8 +215,7 @@ async def test_bridge_uses_own_consumer_group_per_process(monkeypatch):
     await bridge.stop()
 
     kwargs = factory.created[0].kwargs
-    assert kwargs["group_id"] == (
-        f"campaign-manager-sse-{socket.gethostname()}-{os.getpid()}")
+    assert kwargs["group_id"] == (f"campaign-manager-sse-{socket.gethostname()}-{os.getpid()}")
     assert kwargs["enable_auto_commit"] is False
     assert kwargs["auto_offset_reset"] == "latest"
 
@@ -186,7 +234,7 @@ async def test_bridge_flush_is_silent_without_events(monkeypatch):
     q = broker.subscribe()
     bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
     await bridge.start()
-    await asyncio.sleep(0.05)                         # несколько пустых окон
+    await asyncio.sleep(0.05)  # несколько пустых окон
     await bridge.stop()
     assert q.empty()
 
@@ -217,7 +265,7 @@ async def test_bridge_retries_start_with_exponential_backoff(monkeypatch):
     assert event["campaign_id"] == "c1" and event["spent_delta"] == 5
     *failed, live = factory.created
     assert len(failed) == 6
-    assert all(c.stopped and not c.started for c in failed)   # stop() после сбоя
+    assert all(c.stopped and not c.started for c in failed)  # stop() после сбоя
     assert live.started and live.stopped
     delays = [e["retry_in"] for e in logs if e["event"] == "sse_consumer_start_failed"]
     assert delays == [0.001, 0.002, 0.004, 0.008, 0.008, 0.008]
@@ -240,7 +288,8 @@ async def test_bridge_reconnects_after_consumer_failure(monkeypatch):
     dropped, live = factory.created
     assert dropped.started and dropped.stopped and live.started
     assert [e["error"] for e in logs if e["event"] == "sse_consumer_failed"] == [
-        "broker connection lost"]
+        "broker connection lost"
+    ]
 
 
 @pytest.mark.asyncio
@@ -272,7 +321,7 @@ async def test_bridge_stop_interrupts_backoff(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bridge_tolerates_missing_aiokafka(monkeypatch):
-    monkeypatch.setitem(sys.modules, "aiokafka", None)   # import → ImportError
+    monkeypatch.setitem(sys.modules, "aiokafka", None)  # import → ImportError
     bridge = AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092")
     await asyncio.wait_for(bridge._consume_loop(), timeout=1)
 
@@ -315,8 +364,8 @@ async def test_shutdown_signal_closes_broker_and_chains_previous_handler(term_ha
     assert await gen.__anext__() == b": connected\n\n"
 
     signal.raise_signal(signal.SIGTERM)
-    assert term_handler == [signal.SIGTERM]       # uvicorn тоже получил сигнал
-    assert [c async for c in gen] == []           # поток завершился сам
+    assert term_handler == [signal.SIGTERM]  # uvicorn тоже получил сигнал
+    assert [c async for c in gen] == []  # поток завершился сам
     assert broker.closed and broker.n_subscribers == 0
 
     restore()
@@ -324,8 +373,7 @@ async def test_shutdown_signal_closes_broker_and_chains_previous_handler(term_ha
 
 
 @pytest.mark.asyncio
-async def test_shutdown_signal_with_default_disposition_still_terminates(
-        term_handler, monkeypatch):
+async def test_shutdown_signal_with_default_disposition_still_terminates(term_handler, monkeypatch):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     raised: list[int] = []
     monkeypatch.setattr(signal, "raise_signal", raised.append)
@@ -338,15 +386,14 @@ async def test_shutdown_signal_with_default_disposition_still_terminates(
     assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
     await asyncio.sleep(0)
     assert broker.closed
-    restore()                                     # чужой обработчик не трогает
+    restore()  # чужой обработчик не трогает
     assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
 
 
 def test_shutdown_signal_hook_is_noop_outside_main_thread():
     before = signal.getsignal(signal.SIGTERM)
     restores = []
-    t = threading.Thread(target=lambda: restores.append(
-        close_on_shutdown_signal(EventBroker())))
+    t = threading.Thread(target=lambda: restores.append(close_on_shutdown_signal(EventBroker())))
     t.start()
     t.join()
     restores[0]()
@@ -359,8 +406,12 @@ def test_token_endpoint_issues_short_lived_sse_token(client, auth):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["expires_in"] == 60
-    claims = jwt.decode(body["token"], get_settings().jwt_secret.get_secret_value(),
-                        algorithms=["HS256"], audience=SSE_AUDIENCE)
+    claims = jwt.decode(
+        body["token"],
+        get_settings().jwt_secret.get_secret_value(),
+        algorithms=["HS256"],
+        audience=SSE_AUDIENCE,
+    )
     assert claims["type"] == "sse" and claims["iss"] == "cashback-campaign-manager"
     assert claims["sub"] == str(DEFAULT_USER_IDS["ANALYST"]) and claims["ver"] == 0
     assert claims["exp"] - claims["iat"] == 60
@@ -377,11 +428,18 @@ def test_token_endpoint_needs_dashboard_permission(client, db, auth):
 # ── GET /events/stream через ASGI-стек приложения ────────────────────────────
 def _scope(query: bytes) -> dict:
     return {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-        "method": "GET", "scheme": "http", "path": "/events/stream",
-        "raw_path": b"/events/stream", "query_string": query, "root_path": "",
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/events/stream",
+        "raw_path": b"/events/stream",
+        "query_string": query,
+        "root_path": "",
         "headers": [(b"host", b"testserver"), (b"accept-encoding", b"gzip")],
-        "client": ("127.0.0.1", 50000), "server": ("testserver", 80),
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
     }
 
 
@@ -422,7 +480,7 @@ async def test_events_endpoint_streams_uncompressed_sse(app, client, auth):
     await _until(lambda: broker.n_subscribers == 1)
     broker.publish({"type": "stats", "campaign_id": "c7", "spent_delta": 3.5})
     await _until(lambda: b"data:" in _body(sent))
-    leave.set()                                       # клиент закрыл вкладку
+    leave.set()  # клиент закрыл вкладку
     await asyncio.wait_for(task, timeout=5)
 
     start = sent[0]
@@ -430,33 +488,44 @@ async def test_events_endpoint_streams_uncompressed_sse(app, client, auth):
     headers = {k.decode().lower(): v.decode() for k, v in start["headers"]}
     assert headers["content-type"].startswith("text/event-stream")
     assert headers["x-accel-buffering"] == "no"
-    assert "content-encoding" not in headers          # gzip не буферизует SSE
+    assert "content-encoding" not in headers  # gzip не буферизует SSE
     assert "x-request-id" in headers
     body = _body(sent)
     assert body.startswith(b": connected\n\n")
     assert b'data: {"type":"stats","campaign_id":"c7","spent_delta":3.5}\n\n' in body
-    assert broker.n_subscribers == 0                  # отписка после разрыва
+    assert broker.n_subscribers == 0  # отписка после разрыва
 
 
 def _forged(**claims) -> str:
     now = datetime.now(UTC)
-    payload = {"iss": "cashback-campaign-manager", "aud": SSE_AUDIENCE, "type": "sse",
-               "sub": str(DEFAULT_USER_IDS["ADMIN"]), "ver": 0,
-               "jti": uuid.uuid4().hex, "iat": int(now.timestamp()),
-               "exp": int((now + timedelta(seconds=60)).timestamp()), **claims}
-    return jwt.encode(payload, get_settings().jwt_secret.get_secret_value(),
-                      algorithm="HS256")
+    payload = {
+        "iss": "cashback-campaign-manager",
+        "aud": SSE_AUDIENCE,
+        "type": "sse",
+        "sub": str(DEFAULT_USER_IDS["ADMIN"]),
+        "ver": 0,
+        "jti": uuid.uuid4().hex,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=60)).timestamp()),
+        **claims,
+    }
+    return jwt.encode(payload, get_settings().jwt_secret.get_secret_value(), algorithm="HS256")
 
 
-@pytest.mark.parametrize("query", [
-    "", "?token=", "?token=garbage",
-    "?token=" + _forged(exp=int(datetime.now(UTC).timestamp()) - 1),
-    "?token=" + _forged(aud="cashback-admin"),
-    "?token=" + _forged(type="access"),
-])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "?token=",
+        "?token=garbage",
+        "?token=" + _forged(exp=int(datetime.now(UTC).timestamp()) - 1),
+        "?token=" + _forged(aud="cashback-admin"),
+        "?token=" + _forged(type="access"),
+    ],
+)
 def test_stream_without_valid_sse_token_is_401(client, auth, query):
     """B36: канал был открыт любому, CORS * с credentials отдавал его любому сайту."""
-    auth("ADMIN")                                     # пользователь существует
+    auth("ADMIN")  # пользователь существует
     r = client.get("/events/stream" + query)
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == "Bearer"
@@ -476,7 +545,7 @@ def test_stream_token_of_revoked_user_is_401(client, db, auth, change):
     if change == "deactivate":
         admin.is_active = False
     elif change == "bump_version":
-        admin.token_version += 1                      # смена роли/пароля
+        admin.token_version += 1  # смена роли/пароля
     else:
         del db.tables[AdminUser][admin.user_id]
     r = client.get("/events/stream", params={"token": token})
@@ -485,7 +554,7 @@ def test_stream_token_of_revoked_user_is_401(client, db, auth, change):
 
 def test_stream_over_subscriber_cap_is_503(app, client, auth):
     app.state.event_broker = broker = EventBroker(max_subscribers=1)
-    broker.subscribe()                                # место занято
+    broker.subscribe()  # место занято
     r = client.get("/events/stream", params={"token": _sse_token(client, auth)})
     assert r.status_code == 503
     assert r.headers["retry-after"] == "5"
@@ -499,8 +568,8 @@ async def test_shutdown_ends_open_stream_and_refuses_new_ones(app, client, auth)
     task, sent = await _open_stream(app, token, leave=asyncio.Event())
     await _until(lambda: broker.n_subscribers == 1)
 
-    broker.close()                                    # SIGTERM / lifespan shutdown
-    await asyncio.wait_for(task, timeout=2)           # клиент не уходил — ответ закончился сам
+    broker.close()  # SIGTERM / lifespan shutdown
+    await asyncio.wait_for(task, timeout=2)  # клиент не уходил — ответ закончился сам
     assert sent[0]["status"] == 200
     assert sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert broker.n_subscribers == 0
@@ -513,18 +582,29 @@ async def test_unstarted_stream_still_unsubscribes(app):
     """Клиент ушёл до первой итерации тела: генератор так и не стартовал —
     отписку делает фоновая задача ответа, иначе «призрак» занял бы место."""
     broker: EventBroker = app.state.event_broker
-    request = Request({"type": "http", "app": app, "method": "GET", "headers": [],
-                       "path": "/events/stream", "query_string": b""})
-    response = await stream(request, AuthUser(user_id=str(DEFAULT_USER_IDS["ADMIN"]),
-                                              email="admin@bank.ru", role="ADMIN"))
+    request = Request(
+        {
+            "type": "http",
+            "app": app,
+            "method": "GET",
+            "headers": [],
+            "path": "/events/stream",
+            "query_string": b"",
+        }
+    )
+    response = await stream(
+        request,
+        AuthUser(user_id=str(DEFAULT_USER_IDS["ADMIN"]), email="admin@bank.ru", role="ADMIN"),
+    )
     assert broker.n_subscribers == 1
     await response.background()
     assert broker.n_subscribers == 0
 
 
 def test_sse_token_cannot_be_used_as_access_token(client, auth):
-    token = issue_sse_token(AuthUser(user_id=str(DEFAULT_USER_IDS["ADMIN"]),
-                                     email="admin@bank.ru", role="ADMIN"))
+    token = issue_sse_token(
+        AuthUser(user_id=str(DEFAULT_USER_IDS["ADMIN"]), email="admin@bank.ru", role="ADMIN")
+    )
     auth("ADMIN")
     r = client.get("/campaigns", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 401
@@ -556,7 +636,9 @@ async def test_stream_rechecks_dashboard_permission_at_connect(app, client, db, 
     token = _sse_token(client, auth, role="ANALYST")
     db.put(RolePermission(role="ANALYST", permissions={"dashboard": False}))
     assert await _connect(app, token) == (
-        403, {"detail": "role ANALYST lacks permission 'dashboard'"})
+        403,
+        {"detail": "role ANALYST lacks permission 'dashboard'"},
+    )
 
 
 @pytest.mark.asyncio
@@ -565,9 +647,8 @@ async def test_sse_token_opens_one_stream_only(app, client, redis, auth):
     token = _sse_token(client, auth)
     assert await _connect_status(app, token) == 200
     assert await _connect(app, token) == (401, {"detail": "sse token already used"})
-    assert await _connect_status(app, _sse_token(client, auth)) == 200   # свежий — можно
-    assert {ttl for key, (ttl, _) in redis.data.items()
-            if key.startswith("auth:sse_used:")} == {60}
+    assert await _connect_status(app, _sse_token(client, auth)) == 200  # свежий — можно
+    assert {ttl for key, (ttl, _) in redis.data.items() if key.startswith("auth:sse_used:")} == {60}
 
 
 @pytest.mark.asyncio
@@ -586,7 +667,7 @@ async def test_one_user_cannot_take_every_stream_slot(app, client, auth):
     broker.subscribe(owner=analyst)
     broker.subscribe(owner=analyst)
     r = client.get("/events/stream", params={"token": _sse_token(client, auth, "ANALYST")})
-    assert r.status_code == 429                       # отказ — без открытого потока
+    assert r.status_code == 429  # отказ — без открытого потока
     assert r.json()["detail"] == "too many event streams for this user"
     assert r.headers["retry-after"] == "5"
     assert await _connect_status(app, _sse_token(client, auth, "ADMIN")) == 200
@@ -595,8 +676,7 @@ async def test_one_user_cannot_take_every_stream_slot(app, client, auth):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deactivate", "revoke_dashboard", "bump_version"])
-async def test_open_stream_ends_when_access_is_lost(app, client, db, auth,
-                                                    monkeypatch, change):
+async def test_open_stream_ends_when_access_is_lost(app, client, db, auth, monkeypatch, change):
     """Открытый поток перепроверяется: отключение учётки, снятие права
     dashboard или смена роли/пароля закрывают его, а не через час."""
     monkeypatch.setattr(events, "REVALIDATE_INTERVAL", 0.05)
@@ -606,7 +686,7 @@ async def test_open_stream_ends_when_access_is_lost(app, client, db, auth,
     task, sent = await _open_stream(app, token, leave=asyncio.Event())
     await _until(lambda: broker.n_subscribers == 1)
     await asyncio.sleep(0.15)
-    assert not task.done()                            # пока доступ есть — поток жив
+    assert not task.done()  # пока доступ есть — поток жив
 
     analyst = db.tables[AdminUser][DEFAULT_USER_IDS["ANALYST"]]
     if change == "deactivate":
@@ -615,7 +695,7 @@ async def test_open_stream_ends_when_access_is_lost(app, client, db, auth,
         db.put(RolePermission(role="ANALYST", permissions={"dashboard": False}))
     else:
         analyst.token_version += 1
-    await asyncio.wait_for(task, timeout=2)           # сервер закончил ответ сам
+    await asyncio.wait_for(task, timeout=2)  # сервер закончил ответ сам
     assert sent[0]["status"] == 200
     assert sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert broker.n_subscribers == 0
@@ -630,13 +710,14 @@ async def test_sse_token_without_jti_is_401(app, auth):
 @pytest.mark.asyncio
 async def test_stream_without_redis_client_is_503(app, client, auth):
     token = _sse_token(client, auth)
-    app.state.redis = None                            # lifespan не поднял клиента
+    app.state.redis = None  # lifespan не поднял клиента
     assert await _connect(app, token) == (503, {"detail": "session store unavailable"})
 
 
 @pytest.mark.asyncio
 async def test_open_stream_ends_when_the_recheck_cannot_reach_the_db(
-        app, client, db, auth, monkeypatch):
+    app, client, db, auth, monkeypatch
+):
     monkeypatch.setattr(events, "REVALIDATE_INTERVAL", 0.05)
     monkeypatch.setattr(events, "HEARTBEAT_INTERVAL", 0.01)
     token = _sse_token(client, auth)
@@ -648,7 +729,7 @@ async def test_open_stream_ends_when_the_recheck_cannot_reach_the_db(
 
     monkeypatch.setattr(db, "get", db_down)
     with capture_logs() as logs:
-        await asyncio.wait_for(task, timeout=2)      # поток закрыт, клиент переподключится
+        await asyncio.wait_for(task, timeout=2)  # поток закрыт, клиент переподключится
     assert sent[0]["status"] == 200
     assert any(e["event"] == "sse_revalidation_failed" for e in logs)
     assert app.state.event_broker.n_subscribers == 0

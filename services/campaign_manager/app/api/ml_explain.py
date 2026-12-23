@@ -12,6 +12,7 @@
   Ответ rec_api отдаётся как есть; его 404 (клиента нет в feature store)
   → 404, прочие 4xx/5xx, таймаут и обрыв связи → 502 с коротким detail.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -33,7 +34,8 @@ from app.segments import bucket_of
 log = structlog.get_logger("api.ml_explain")
 
 router = APIRouter(
-    prefix="/ml", tags=["ml"],
+    prefix="/ml",
+    tags=["ml"],
     dependencies=[Depends(require_permission("analytics"))],
 )
 
@@ -65,12 +67,14 @@ async def ml_customers(
     for r in rows:
         bucket = bucket_of(r["segment_id"])
         cid = str(r["customer_id"])
-        out.append(MlCustomer(
-            customer_id=cid,
-            name=r["external_id"] or f"Клиент {cid[:8]}",
-            segment=SEGMENT_NAMES.get(bucket, "—") if bucket else "—",
-            prediction=round(float(r["prediction"] or 0.0), 4),
-        ))
+        out.append(
+            MlCustomer(
+                customer_id=cid,
+                name=r["external_id"] or f"Клиент {cid[:8]}",
+                segment=SEGMENT_NAMES.get(bucket, "—") if bucket else "—",
+                prediction=round(float(r["prediction"] or 0.0), 4),
+            )
+        )
     return out
 
 
@@ -96,17 +100,21 @@ async def ml_explain(
         log.warning("explain_upstream_timeout", user_id=str(user_id), error=repr(exc))
         raise _bad_gateway("recommendation service timed out") from exc
     except httpx.HTTPError as exc:
-        log.warning("explain_upstream_unavailable", user_id=str(user_id),
-                    error=repr(exc))
+        log.warning("explain_upstream_unavailable", user_id=str(user_id), error=repr(exc))
         raise _bad_gateway("recommendation service unavailable") from exc
 
     if resp.status_code == status.HTTP_404_NOT_FOUND:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail=_upstream_detail(resp) or "user not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=_upstream_detail(resp) or "user not found"
+        )
     if resp.status_code != status.HTTP_200_OK:
         # 401/403 здесь — рассинхрон SERVICE_JWT_SECRET между сервисами.
-        log.error("explain_upstream_error", user_id=str(user_id),
-                  status=resp.status_code, detail=_upstream_detail(resp))
+        log.error(
+            "explain_upstream_error",
+            user_id=str(user_id),
+            status=resp.status_code,
+            detail=_upstream_detail(resp),
+        )
         raise _bad_gateway(f"recommendation service returned {resp.status_code}")
     try:
         body = resp.json()

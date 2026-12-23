@@ -1,4 +1,5 @@
 """ClickHouse loader — pumps staged Parquet files into the buffer table."""
+
 from __future__ import annotations
 
 import os
@@ -168,8 +169,9 @@ class ClickHouseLoader:
             raise SchemaMismatchError(f"{path}: required columns missing: {missing}")
         extra = [c for c in table.column_names if c not in target]
         if extra:
-            log.info("dropping_extra_columns", path=str(path), columns=extra,
-                     table=self.BUFFER_TABLE)
+            log.info(
+                "dropping_extra_columns", path=str(path), columns=extra, table=self.BUFFER_TABLE
+            )
         names = [c for c in target if c in present]
         return pa.Table.from_arrays(
             [_coerce(table.column(c), target[c], c) for c in names], names=names
@@ -191,7 +193,7 @@ class ClickHouseLoader:
                 f"SELECT DISTINCT transaction_id FROM {self.TARGET_TABLE} "
                 "WHERE toDate(transaction_date) BETWEEN %(lo)s AND %(hi)s "
                 "AND transaction_id IN %(ids)s",
-                parameters={"lo": lo, "hi": hi, "ids": tuple(ids[i:i + self.ID_CHUNK])},
+                parameters={"lo": lo, "hi": hi, "ids": tuple(ids[i : i + self.ID_CHUNK])},
             )
             existing.update(row[0] for row in result.result_rows)
         return existing
@@ -218,10 +220,12 @@ class ClickHouseLoader:
         self.flush()
         existing = self._existing_ids(table)
         if existing:
-            keep = pc.invert(pc.is_in(
-                table.column("transaction_id"),
-                value_set=pa.array(sorted(existing), type=pa.string()),
-            ))
+            keep = pc.invert(
+                pc.is_in(
+                    table.column("transaction_id"),
+                    value_set=pa.array(sorted(existing), type=pa.string()),
+                )
+            )
             table = table.filter(keep)
             log.info("skip_already_loaded", path=str(path), rows=len(existing))
         rows = table.num_rows
@@ -235,8 +239,7 @@ class ClickHouseLoader:
         self.flush()
         if rejected:
             self._quarantine(path, rejected)
-        log.info("loaded_parquet", path=str(path), rows=rows,
-                 table=self.BUFFER_TABLE)
+        log.info("loaded_parquet", path=str(path), rows=rows, table=self.BUFFER_TABLE)
         return rows
 
     def _insert(self, table: pa.Table, rejected: list[dict]) -> int:
@@ -250,20 +253,25 @@ class ClickHouseLoader:
             if code is None:
                 raise
             if table.num_rows == 1:
-                rejected.append({"record": table.to_pylist()[0], "code": code,
-                                 "error": str(exc)})
+                rejected.append({"record": table.to_pylist()[0], "code": code, "error": str(exc)})
                 return 0
         half = table.num_rows // 2
-        return (self._insert(table.slice(0, half), rejected)
-                + self._insert(table.slice(half), rejected))
+        return self._insert(table.slice(0, half), rejected) + self._insert(
+            table.slice(half), rejected
+        )
 
     def _quarantine(self, path: Path, rejected: list[dict]) -> None:
         name = path.name.split(".", 1)[0].removeprefix("batch_")
         out = write_jsonl(path.with_name(f"ch_rejected_{name}.jsonl"), rejected)
         self.quarantined_rows += len(rejected)
         self.quarantine_files.append(str(out))
-        log.error("quarantined_rows", path=str(path), rows=len(rejected), file=str(out),
-                  codes=sorted({r["code"] for r in rejected}))
+        log.error(
+            "quarantined_rows",
+            path=str(path),
+            rows=len(rejected),
+            file=str(out),
+            codes=sorted({r["code"] for r in rejected}),
+        )
 
     def load_paths(self, paths: Iterable[str | os.PathLike]) -> int:
         total = 0

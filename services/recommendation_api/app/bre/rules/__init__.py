@@ -1,4 +1,5 @@
 """Six rules from chapter 3.2, table 19."""
+
 from app.bre.rules import (
     anti_fatigue,
     budget_reservation,

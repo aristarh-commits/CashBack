@@ -18,6 +18,7 @@ Migrating needs ``alembic`` and ``psycopg2`` (db_migrations/env.py) in this
 interpreter. A missing dependency or Docker skips locally and fails under CI
 (``CI=true``): an integration test that did not run proved nothing.
 """
+
 from __future__ import annotations
 
 import importlib
@@ -44,8 +45,7 @@ SCHEMA_REGISTRY_IMAGE = "confluentinc/cp-schema-registry:7.6.1"
 
 def _infra_unavailable(reason: str) -> NoReturn:
     if os.getenv("CI", "").strip().lower() in {"1", "true", "yes"}:
-        pytest.fail(f"{reason} — integration tests must not be skipped in CI",
-                    pytrace=False)
+        pytest.fail(f"{reason} — integration tests must not be skipped in CI", pytrace=False)
     pytest.skip(reason)
 
 
@@ -70,6 +70,7 @@ def _tc(module: str, name: str) -> Any:
 def _docker_or_skip(what: str) -> None:
     try:
         import docker  # type: ignore[import-untyped]
+
         docker.from_env().ping()
     except Exception as exc:  # noqa: BLE001
         _infra_unavailable(f"{what} is not set and Docker is unavailable: {exc}")
@@ -115,16 +116,23 @@ def pg_database(pg_server_dsn):
         dsn = urlunsplit(urlsplit(pg_server_dsn)._replace(path=f"/{name}"))
         # db_migrations/env.py reads POSTGRES_DSN; the bootstrap passwords of
         # 002/008 are random when unset.
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("ADMIN_BOOTSTRAP_PASSWORD", "DEMO_USERS_PASSWORD")
+        }
         proc = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=MIGRATIONS, env={**env, "POSTGRES_DSN": dsn},
-            capture_output=True, text=True, timeout=300,
+            cwd=MIGRATIONS,
+            env={**env, "POSTGRES_DSN": dsn},
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
         if proc.returncode != 0:
-            pytest.fail(f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}",
-                        pytrace=False)
+            pytest.fail(
+                f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}", pytrace=False
+            )
         yield dsn, name
     finally:
         with admin.cursor() as cur:
@@ -143,8 +151,7 @@ async def db(pg_dsn):
     from sqlalchemy.ext.asyncio import create_async_engine
 
     # pre-ping: pg_outage terminates this pool's connections too.
-    engine = create_async_engine(pg_dsn, pool_size=25, max_overflow=5,
-                                 pool_pre_ping=True)
+    engine = create_async_engine(pg_dsn, pool_size=25, max_overflow=5, pool_pre_ping=True)
     yield engine
     await engine.dispose()
 
@@ -169,8 +176,10 @@ def pg_outage(pg_server_dsn, pg_database):
     class Outage:
         def cut(self) -> None:
             _admin(f'ALTER DATABASE "{name}" WITH ALLOW_CONNECTIONS false')
-            _admin("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                   f"WHERE datname = '{name}' AND pid <> pg_backend_pid()")
+            _admin(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                f"WHERE datname = '{name}' AND pid <> pg_backend_pid()"
+            )
 
         def restore(self) -> None:
             _admin(f'ALTER DATABASE "{name}" WITH ALLOW_CONNECTIONS true')
@@ -235,20 +244,21 @@ def kafka_stack():
             .with_env("KAFKA_NODE_ID", "1")
             .with_env("KAFKA_PROCESS_ROLES", "broker,controller")
             .with_env("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
-            .with_env("KAFKA_LISTENERS",
-                      "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094")
-            .with_env("KAFKA_ADVERTISED_LISTENERS",
-                      f"INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:{port}")
-            .with_env("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
-                      "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT")
+            .with_env("KAFKA_LISTENERS", "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094")
+            .with_env(
+                "KAFKA_ADVERTISED_LISTENERS", f"INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:{port}"
+            )
+            .with_env(
+                "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
+                "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT",
+            )
             .with_env("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
             .with_env("KAFKA_INTER_BROKER_LISTENER_NAME", "INTERNAL")
             .with_env("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
             .with_env("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
             .with_env("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
             .with_env("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
-            .waiting_for(LogMessageWaitStrategy(r"Kafka Server started")
-                         .with_startup_timeout(120))
+            .waiting_for(LogMessageWaitStrategy(r"Kafka Server started").with_startup_timeout(120))
         )
         with kafka:
             registry_container = (
@@ -257,13 +267,13 @@ def kafka_stack():
                 .with_exposed_ports(8081)
                 .with_env("SCHEMA_REGISTRY_HOST_NAME", "schema-registry")
                 .with_env("SCHEMA_REGISTRY_LISTENERS", "http://0.0.0.0:8081")
-                .with_env("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS",
-                          "PLAINTEXT://kafka:9092")
+                .with_env("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", "PLAINTEXT://kafka:9092")
                 .with_env("SCHEMA_REGISTRY_KAFKASTORE_TOPIC", "_schemas")
-                .waiting_for(HttpWaitStrategy(8081, "/subjects")
-                             .with_startup_timeout(180))
+                .waiting_for(HttpWaitStrategy(8081, "/subjects").with_startup_timeout(180))
             )
             with registry_container:
                 host = registry_container.get_container_host_ip()
-                yield (f"127.0.0.1:{port}",
-                       f"http://{host}:{registry_container.get_exposed_port(8081)}")
+                yield (
+                    f"127.0.0.1:{port}",
+                    f"http://{host}:{registry_container.get_exposed_port(8081)}",
+                )

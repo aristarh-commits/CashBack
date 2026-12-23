@@ -1,23 +1,17 @@
 /**
- * Axios HTTP clients for the three backend services.
+ * HTTP-клиент админки (axios). Админка ходит только в campaign_manager:
+ * ML-объяснения — через его /ml/explain, а serving-API (recommendation_api)
+ * принимает лишь сервисные токены и наружу не публикуется.
  *
- * The base URLs come from Vite environment variables:
- *   - VITE_RECOMMENDATION_API_URL
- *   - VITE_CAMPAIGN_API_URL
- *   - VITE_MOBILE_API_URL
- *
- * Production layout: nginx proxies `/api/recommendations`, `/api/campaigns`
- * and `/api/mobile` to the corresponding FastAPI services, so all CORS
- * handling stays on the gateway.
+ * База — VITE_CAMPAIGN_API_URL; в проде nginx проксирует `/api/campaigns` на
+ * сервис, поэтому CORS не нужен.
  *
  * A single response interceptor surfaces upstream errors via Sonner toasts.
  */
 import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import { toast } from 'sonner';
 
-const RECOMMENDATION_BASE = (import.meta.env.VITE_RECOMMENDATION_API_URL as string) || '/api/recommendations';
-const CAMPAIGN_BASE       = (import.meta.env.VITE_CAMPAIGN_API_URL as string)       || '/api/campaigns';
-const MOBILE_BASE         = (import.meta.env.VITE_MOBILE_API_URL as string)         || '/api/mobile';
+const CAMPAIGN_BASE = (import.meta.env.VITE_CAMPAIGN_API_URL as string) || '/api/campaigns';
 
 declare module 'axios' {
   interface AxiosRequestConfig {
@@ -106,24 +100,20 @@ function isFormRejection(error: AxiosError, url: string): boolean {
     && !String(error.response?.headers?.['www-authenticate'] ?? '').startsWith('Bearer');
 }
 
-function makeClient(baseURL: string, label: string, withAuth: boolean): AxiosInstance {
+function makeClient(baseURL: string, label: string): AxiosInstance {
   const instance = axios.create({
     baseURL,
     timeout: 8000,
     headers: { 'Content-Type': 'application/json' },
   });
 
-  // Админский access-токен — только campaign_manager: recommendation_api и
-  // mobile_api его не принимают (разные секреты, этап B), незачем и светить.
-  if (withAuth) {
-    instance.interceptors.request.use((config) => {
-      const token = getAccessToken();
-      if (token && !config.headers.Authorization) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
-      return config;
-    });
-  }
+  instance.interceptors.request.use((config) => {
+    const token = getAccessToken();
+    if (token && !config.headers.Authorization) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  });
 
   instance.interceptors.response.use(
     (response) => response,
@@ -134,7 +124,7 @@ function makeClient(baseURL: string, label: string, withAuth: boolean): AxiosIns
       const detail = error.response?.data?.detail;
 
       // 401: единожды продлеваем сессию и повторяем запрос.
-      if (withAuth && status === 401 && original && !original._retried
+      if (status === 401 && original && !original._retried
           && !CREDENTIAL_CALLS.some(p => url.endsWith(p)) && !isFormRejection(error, url)) {
         original._retried = true;
         const sentWith = original.headers?.Authorization;
@@ -150,7 +140,7 @@ function makeClient(baseURL: string, label: string, withAuth: boolean): AxiosIns
       }
 
       // 403 «password change required» — не «нет прав», а экран смены пароля.
-      if (withAuth && status === 403 && detail === PASSWORD_CHANGE_REQUIRED) {
+      if (status === 403 && detail === PASSWORD_CHANGE_REQUIRED) {
         requirePasswordChange();
         return Promise.reject(error);
       }
@@ -194,9 +184,7 @@ function makeClient(baseURL: string, label: string, withAuth: boolean): AxiosIns
   return instance;
 }
 
-export const recommendationClient = makeClient(RECOMMENDATION_BASE, 'Recommendation API', false);
-export const campaignClient       = makeClient(CAMPAIGN_BASE,       'Campaign Manager', true);
-export const mobileClient         = makeClient(MOBILE_BASE,         'Mobile API', false);
+export const campaignClient = makeClient(CAMPAIGN_BASE, 'Campaign Manager');
 
 /** HTTP-статус ошибки axios (undefined — сеть/таймаут). */
 export function httpStatus(error: unknown): number | undefined {
@@ -205,9 +193,3 @@ export function httpStatus(error: unknown): number | undefined {
 
 /** Convenience type — `T` if `data` is present, otherwise `null`. */
 export type ApiResult<T> = T | null;
-
-export const API_BASES = {
-  recommendation: RECOMMENDATION_BASE,
-  campaign:       CAMPAIGN_BASE,
-  mobile:         MOBILE_BASE,
-};

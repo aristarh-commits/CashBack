@@ -3,6 +3,7 @@
 Rejects recommendations whose request channel is not in the campaign's
 ``allowed_channels`` list.
 """
+
 from __future__ import annotations
 
 from app.bre.models import RuleContext, RuleResult

@@ -1,0 +1,68 @@
+# =====================================================================
+# A self-contained demo cluster: everything on one node (kind, minikube,
+# k3d; 4 CPU / 8 GB are enough), datastores included.
+#
+#   helm install cashback helm/cashback -n cashback --create-namespace \
+#     -f helm/cashback/values-demo.yaml --set image.tag=<sha> --set secrets.…
+#
+# scripts/k8s-smoke.sh does all of it on kind.
+# =====================================================================
+
+demoDatastores:
+  enabled: true
+
+ingress:
+  # Browsers resolve *.localhost to 127.0.0.1 themselves.
+  host: cashback.localhost
+  tls:
+    enabled: false
+
+# One replica, small requests: the defaults of table 27 need ~10 CPU.
+recommendationApi:
+  replicas: 1
+  hpa: { enabled: false }
+  resources:
+    requests: { cpu: "100m", memory: "512Mi" }
+    limits:   { cpu: "1000m", memory: "1Gi" }
+
+campaignManager:
+  replicas: 1
+  hpa: { enabled: false }
+  # kind's default pod CIDR; minikube and k3d: 10.244.0.0/16 and 10.42.0.0/16.
+  forwardedAllowIps: 10.244.0.0/16
+  resources:
+    requests: { cpu: "50m", memory: "192Mi" }
+    limits:   { cpu: "800m", memory: "768Mi" }
+
+mobileApi:
+  replicas: 1
+  hpa: { enabled: false }
+  resources:
+    requests: { cpu: "50m", memory: "192Mi" }
+    limits:   { cpu: "750m", memory: "512Mi" }
+
+transactionListener:
+  replicas: 1
+  hpa: { enabled: false }
+  resources:
+    requests: { cpu: "50m", memory: "192Mi" }
+    limits:   { cpu: "800m", memory: "768Mi" }
+
+etlWorker:
+  resources:
+    requests: { cpu: "100m", memory: "768Mi" }
+    limits:   { cpu: "2000m", memory: "2Gi" }
+  persistence:
+    size: 1Gi
+
+mlTraining:
+  resources:
+    requests: { cpu: "200m", memory: "1Gi" }
+    limits:   { cpu: "4000m", memory: "4Gi" }
+
+webFrontend:
+  replicas: 1
+  hpa: { enabled: false }
+  resources:
+    requests: { cpu: "20m", memory: "32Mi" }
+    limits:   { cpu: "500m", memory: "256Mi" }

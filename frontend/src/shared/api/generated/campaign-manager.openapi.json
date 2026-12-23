@@ -200,6 +200,17 @@
           "treatment": {
             "$ref": "#/components/schemas/ABVariantStats"
           },
+          "winner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winner"
+          },
           "z": {
             "anyOf": [
               {
@@ -225,6 +236,11 @@
       },
       "ABVariantCreate": {
         "properties": {
+          "is_control": {
+            "default": false,
+            "title": "Is Control",
+            "type": "boolean"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -266,6 +282,11 @@
       },
       "ABVariantResponse": {
         "properties": {
+          "is_control": {
+            "default": false,
+            "title": "Is Control",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -355,7 +376,7 @@
           },
           "password": {
             "maxLength": 128,
-            "minLength": 6,
+            "minLength": 12,
             "title": "Password",
             "type": "string"
           },
@@ -467,7 +488,7 @@
             "anyOf": [
               {
                 "maxLength": 128,
-                "minLength": 6,
+                "minLength": 12,
                 "type": "string"
               },
               {
@@ -614,6 +635,7 @@
         "type": "object"
       },
       "CampaignCreate": {
+        "description": "Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой\nитоговое состояние черновика (``merged_draft``), своих правил у него нет.",
         "properties": {
           "allowed_channels": {
             "items": {
@@ -702,6 +724,7 @@
                 "additionalProperties": {
                   "anyOf": [
                     {
+                      "minimum": 0.0,
                       "type": "number"
                     },
                     {
@@ -727,8 +750,7 @@
             "anyOf": [
               {
                 "items": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/RateTier"
                 },
                 "type": "array"
               },
@@ -776,6 +798,8 @@
           },
           "target_segment_ids": {
             "items": {
+              "maximum": 2147483647.0,
+              "minimum": 0.0,
               "type": "integer"
             },
             "minItems": 1,
@@ -796,6 +820,7 @@
         "type": "object"
       },
       "CampaignResponse": {
+        "description": "Без правил ``CampaignCreate``: строка, которая им не отвечает (старые\nданные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).",
         "properties": {
           "allowed_channels": {
             "items": {
@@ -818,7 +843,6 @@
           },
           "auto_pause": {
             "default": true,
-            "description": "Kept for compatibility, no longer changes behaviour: once today's accruals reach daily_limit the campaign stops paying for the rest of the UTC day (status unchanged).",
             "title": "Auto Pause",
             "type": "boolean"
           },
@@ -893,8 +917,6 @@
             "type": "object"
           },
           "name": {
-            "maxLength": 255,
-            "minLength": 1,
             "title": "Name",
             "type": "string"
           },
@@ -921,8 +943,6 @@
           "rfm_max": {
             "anyOf": [
               {
-                "maximum": 5.0,
-                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -934,8 +954,6 @@
           "rfm_min": {
             "anyOf": [
               {
-                "maximum": 5.0,
-                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -957,21 +975,20 @@
             "items": {
               "type": "integer"
             },
-            "minItems": 1,
             "title": "Target Segment Ids",
             "type": "array"
           }
         },
         "required": [
+          "campaign_id",
           "name",
+          "status",
           "target_segment_ids",
           "cashback_rate",
           "budget_total",
-          "start_date",
-          "end_date",
-          "campaign_id",
           "budget_spent",
-          "status"
+          "start_date",
+          "end_date"
         ],
         "title": "CampaignResponse",
         "type": "object"
@@ -1106,7 +1123,7 @@
         "type": "object"
       },
       "CampaignUpdate": {
-        "description": "Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only.",
+        "description": "Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only.\n\nOnly the types are checked here; the rules (and nulls in fields that\ncannot be empty) are checked by ``CampaignCreate`` on the merged state.",
         "properties": {
           "allowed_channels": {
             "anyOf": [
@@ -1136,7 +1153,6 @@
           "budget_total": {
             "anyOf": [
               {
-                "exclusiveMinimum": 0.0,
                 "type": "number"
               },
               {
@@ -1151,8 +1167,6 @@
           "cashback_rate": {
             "anyOf": [
               {
-                "maximum": 100.0,
-                "minimum": 0.0,
                 "type": "number"
               },
               {
@@ -1167,7 +1181,6 @@
           "daily_limit": {
             "anyOf": [
               {
-                "exclusiveMinimum": 0.0,
                 "type": "number"
               },
               {
@@ -1197,7 +1210,6 @@
                 "items": {
                   "type": "string"
                 },
-                "minItems": 1,
                 "type": "array"
               },
               {
@@ -1209,7 +1221,6 @@
           "min_transaction_amount": {
             "anyOf": [
               {
-                "minimum": 0.0,
                 "type": "number"
               },
               {
@@ -1245,8 +1256,6 @@
           "name": {
             "anyOf": [
               {
-                "maxLength": 255,
-                "minLength": 1,
                 "type": "string"
               },
               {
@@ -1259,8 +1268,7 @@
             "anyOf": [
               {
                 "items": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/RateTier"
                 },
                 "type": "array"
               },
@@ -1284,8 +1292,6 @@
           "rfm_max": {
             "anyOf": [
               {
-                "maximum": 5.0,
-                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -1297,8 +1303,6 @@
           "rfm_min": {
             "anyOf": [
               {
-                "maximum": 5.0,
-                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -1325,7 +1329,6 @@
                 "items": {
                   "type": "integer"
                 },
-                "minItems": 1,
                 "type": "array"
               },
               {
@@ -1553,6 +1556,11 @@
       },
       "KpiResponse": {
         "properties": {
+          "accrued": {
+            "default": "0",
+            "title": "Accrued",
+            "type": "string"
+          },
           "avg_ctr": {
             "title": "Avg Ctr",
             "type": "number"
@@ -1594,21 +1602,40 @@
         "type": "object"
       },
       "KpiTrends": {
+        "description": "% к предыдущему периоду той же длины; null — база слишком мала для\nсравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11).",
         "properties": {
           "ctr": {
-            "default": 0.0,
-            "title": "Ctr",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctr"
           },
           "reach": {
-            "default": 0.0,
-            "title": "Reach",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reach"
           },
           "spent": {
-            "default": 0.0,
-            "title": "Spent",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spent"
           }
         },
         "title": "KpiTrends",
@@ -1865,6 +1892,56 @@
         "title": "MlLimitsUpdate",
         "type": "object"
       },
+      "RateTier": {
+        "description": "Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,\nmax_amount]``; ``max_amount`` null — без верхней границы. Нечисловая\nставка ломала бы ``calculate_cashback`` на каждой покупке по кампании.",
+        "properties": {
+          "max_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Amount"
+          },
+          "min_amount": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "0",
+            "title": "Min Amount"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Rate"
+          }
+        },
+        "required": [
+          "rate"
+        ],
+        "title": "RateTier",
+        "type": "object"
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -1899,6 +1976,11 @@
         "properties": {
           "accepted": {
             "title": "Accepted",
+            "type": "integer"
+          },
+          "converted": {
+            "default": 0,
+            "title": "Converted",
             "type": "integer"
           },
           "ctr": {
@@ -4006,6 +4088,25 @@
               "format": "uuid",
               "title": "Experiment Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "variant to compare with the control (default: the first non-control by name)",
+            "in": "query",
+            "name": "treatment_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "variant to compare with the control (default: the first non-control by name)",
+              "title": "Treatment Id"
             }
           }
         ],

@@ -23,12 +23,12 @@ spec:
           averageUtilization: {{ $svc.hpa.targetCpuUtilizationPercentage }}
     # Custom external metric — Kafka consumer-group lag for the
     # cashback-accrual-group on the transactions.raw topic. Requires
-    # prometheus-adapter (or KEDA) to expose `kafka_consumer_lag` as an
+    # prometheus-adapter (or KEDA) to expose kafka-exporter's `kafka_consumergroup_lag` as an
     # external metric.
     - type: External
       external:
         metric:
-          name: kafka_consumer_lag
+          name: kafka_consumergroup_lag
           selector:
             matchLabels:
               consumergroup: cashback-accrual-group

@@ -6,6 +6,8 @@ exercised in ``tests/integration/test_data_loader_pg.py``.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -14,6 +16,7 @@ from app.data_loader import (
     PG_RECOMMENDATIONS_SQL,
     TERMINAL_STATUSES,
     TrainingDataLoader,
+    serving_feature_columns,
 )
 
 
@@ -36,8 +39,6 @@ def _recs() -> pd.DataFrame:
             "user_id": ["u1", "u1", "u2", "u3"],
             "campaign_id": ["c1", "c2", "c1", "c1"],
             "mcc_code": ["5411", "581", "5541", "5411"],
-            "model_score": [0.9, 0.2, 0.5, 0.7],
-            "age_seconds": [10.0, 20.0, 30.0, 40.0],
             "response_status": ["ACCEPTED", "DECLINED", "EXPIRED", "ACCEPTED"],
         }
     )
@@ -135,13 +136,7 @@ def test_build_pairs_joins_labels_and_encodes_features():
     # u3 has no RFM row → inner join drops r4; u1 keeps 2 recs, u2 one.
     assert len(X) == len(y) == 3
     assert y.tolist() == [1, 0, 0]
-    assert set(X.columns) == {
-        "model_score",
-        "age_seconds",
-        "rfm_score",
-        "freq_5411",
-        "mcc_code_int",
-    }
+    assert list(X.columns) == ["rfm_score", "freq_5411", "mcc_code_int"]
     assert (X.dtypes == "float32").all()
     # mcc_code "581" is zero-padded to "0581" before hashing to int.
     assert X["mcc_code_int"].tolist() == [5411.0, 581.0, 5541.0]
@@ -165,3 +160,65 @@ def test_build_pairs_joins_labels_and_encodes_features():
 def test_build_pairs_fails_loudly_on_missing_data(recs, rfm, message):
     with pytest.raises(RuntimeError, match=message):
         _loader(FakeCH(rfm), recs).build_pairs()
+
+
+# ---------------------------------------------------------------------------
+# B31: feature parity — the model learns only what serving has
+# ---------------------------------------------------------------------------
+RFM_DDL = (
+    Path(__file__).resolve().parents[4]
+    / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql"
+)
+
+
+def rfm_table_columns() -> list[str]:
+    """Columns of user_rfm_features, in DDL order (the shared contract: the
+    ETL inserts its frame into this table and mirrors the same rows to
+    Redis ``features:{user_id}``, which recommendation_api serves from)."""
+    body = RFM_DDL.read_text().split("(", 1)[1].rsplit(")", 1)[0]
+    body = re.sub(r"--[^\n]*", "", body.split("ENGINE")[0])
+    return re.findall(
+        r"(?:^|,)\s*([a-z_][a-z0-9_]*)\s+(?:UInt|Int|Float|Decimal|DateTime|UUID|String|LowCardinality)",
+        body,
+        flags=re.M,
+    )
+
+
+def test_rfm_ddl_parses_into_the_documented_108_features():
+    cols = rfm_table_columns()
+    assert cols[:2] == ["user_id", "computed_at"]
+    assert len(cols) == 2 + 108 and len(set(cols)) == len(cols)
+
+
+def test_training_features_are_exactly_what_serving_has():
+    """Паритет признаков: столбцы X = строка user_rfm_features (без ключа и
+    времени расчёта) + mcc_code_int — то, из чего recommendation_api строит
+    строку кандидата. Раньше в X попадали model_score и age_seconds из
+    Postgres: при выдаче их нет, и модель получала там нули."""
+    table = rfm_table_columns()
+    rfm = pd.DataFrame(
+        [
+            {
+                c: (
+                    pd.Timestamp("2026-01-01")
+                    if c == "computed_at"
+                    else "u1"
+                    if c == "user_id"
+                    else 1
+                )
+                for c in table
+            }
+        ]
+    )
+    recs = _recs().assign(user_id="u1")
+
+    X, _ = _loader(FakeCH(rfm), recs).build_pairs()
+
+    expected = [c for c in table if c not in ("user_id", "computed_at")] + ["mcc_code_int"]
+    assert list(X.columns) == expected == serving_feature_columns(table)
+    assert not {"model_score", "age_seconds", "response_status"} & set(X.columns)
+
+
+def test_pg_query_selects_no_feature_columns():
+    select = PG_RECOMMENDATIONS_SQL.split("FROM")[0]
+    assert "model_score" not in select and "generated_at" not in select

@@ -1,4 +1,5 @@
 """Pydantic v2 schemas for the Mobile BFF (chapter 3.2, table 22)."""
+
 from __future__ import annotations
 
 import uuid
@@ -24,6 +25,9 @@ class MobileRecommendation(BaseModel):
     deeplink: str
     campaign_id: uuid.UUID | None = None
     campaign_name: str | None = None
+    # B52: отложенный клиентом оффер, срок SNOOZE которого прошёл, —
+    # «напоминание» (та же строка recommendations, что и при первом показе).
+    resurfaced: bool = False
 
 
 class MobileRecommendationsResponse(BaseModel):
@@ -72,6 +76,27 @@ class CashbackHistoryResponse(BaseModel):
     period_from: datetime
     period_to: datetime
     items: list[CashbackHistoryItem]
+
+
+class MobileNotification(BaseModel):
+    """Входящее in-app уведомление об оффере (B52): то, что доставил
+    transaction_listener, и только по офферам, на которые ещё можно ответить."""
+
+    recommendation_id: uuid.UUID
+    mcc_code: str
+    category_name: str
+    category_icon_url: str
+    cashback_rate: str
+    campaign_id: uuid.UUID | None = None
+    campaign_name: str | None = None
+    expires_at: datetime
+    delivered_at: datetime | None = None
+    deeplink: str
+
+
+class MobileNotificationsResponse(BaseModel):
+    user_id: uuid.UUID
+    notifications: list[MobileNotification]
 
 
 class CashbackBalance(BaseModel):

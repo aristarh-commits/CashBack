@@ -1,4 +1,5 @@
 """FastAPI entry-point for the Campaign Manager."""
+
 from __future__ import annotations
 
 import logging
@@ -56,8 +57,7 @@ class SSENoGzipMiddleware:
         if scope["type"] == "http" and scope["path"].startswith("/events/"):
             scope = dict(scope)
             scope["headers"] = [
-                (k, v) for (k, v) in scope["headers"]
-                if k.lower() != b"accept-encoding"
+                (k, v) for (k, v) in scope["headers"] if k.lower() != b"accept-encoding"
             ]
         await self.app(scope, receive, send)
 
@@ -75,20 +75,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     sessionmaker = make_sessionmaker(db_engine)
 
     from redis.asyncio import Redis
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+    from redis.exceptions import ConnectionError as RedisConnectionError
 
-    import clickhouse_connect
-    ch_client: Any | None = None
-    try:
-        ch_client = clickhouse_connect.get_client(
-            host=settings.clickhouse_host,
-            port=settings.clickhouse_http_port,
-            username=settings.clickhouse_user,
-            password=settings.clickhouse_password,
-            database=settings.clickhouse_db,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("clickhouse_init_failed", error=str(exc))
+    redis = Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        # Один немедленный повтор: после рестарта Redis соединения пула мертвы,
+        # и без него первый запрос каждого из них — ошибка (а паузы повторов по
+        # умолчанию длиннее наших тайм-аутов). Тайм-ауты не повторяются.
+        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+    )
 
     # Планировщику ClickHouse не нужен: дневной лимит соблюдают
     # eligible_campaigns и транзакция начисления, а не пауза кампании (B22).
@@ -102,14 +100,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # noqa: BLE001
         log.warning("scheduler_start_failed", error=str(exc))
 
-    # SSE realtime (фаза 19): брокер + мост из топика cashback.accrued.
+    # SSE realtime (фаза 19): брокер + мост из топиков cashback.accrued и
+    # offer.accepted (B52).
     # SIGTERM сразу закрывает открытые потоки (B36, см. close_on_shutdown_signal).
     from app.events import AccrualStreamBridge, EventBroker, close_on_shutdown_signal
-    event_broker = EventBroker(max_subscribers=settings.sse_max_subscribers,
-                               max_per_user=settings.sse_max_subscribers_per_user)
+
+    event_broker = EventBroker(
+        max_subscribers=settings.sse_max_subscribers,
+        max_per_user=settings.sse_max_subscribers_per_user,
+    )
     restore_signals = close_on_shutdown_signal(event_broker)
     sse_bridge = AccrualStreamBridge(
-        event_broker, bootstrap=settings.kafka_bootstrap_servers,
+        event_broker,
+        bootstrap=settings.kafka_bootstrap_servers,
     )
     try:
         await sse_bridge.start()
@@ -126,7 +129,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_engine = db_engine
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
-    app.state.ch_client = ch_client
     app.state.scheduler = scheduler
     app.state.event_broker = event_broker
     app.state.sse_bridge = sse_bridge
@@ -137,7 +139,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         log.info("shutting_down")
-        event_broker.close()          # завершить SSE-потоки, если сигнал не пришёл
+        event_broker.close()  # завершить SSE-потоки, если сигнал не пришёл
         restore_signals()
         try:
             await sse_bridge.stop()
@@ -166,8 +168,10 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Cashback Campaign Manager",
         version="0.1.0",
-        description=("Campaign CRUD, applicability filtering, A/B testing "
-                     "and analytics for the CashBack stack."),
+        description=(
+            "Campaign CRUD, applicability filtering, A/B testing "
+            "and analytics for the CashBack stack."
+        ),
         lifespan=lifespan,
     )
 

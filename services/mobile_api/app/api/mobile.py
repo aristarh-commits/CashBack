@@ -16,6 +16,7 @@ icon URL, deeplink, terms summary).
 пути должен совпадать с ``sub`` токена (иначе 403), а откликнуться можно
 только на свою рекомендацию (чужая — 404, как несуществующая).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -32,13 +33,15 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import text
 
-from app.clients.recommendation_client import CircuitBreakerOpen
+from app.clients.recommendation_client import CircuitBreakerOpen, UpstreamClientError
 from app.config import get_settings
 from app.mcc_registry import icon_url, lookup
 from app.schemas import (
     CashbackBalance,
     CashbackHistoryItem,
     CashbackHistoryResponse,
+    MobileNotification,
+    MobileNotificationsResponse,
     MobileRecommendation,
     MobileRecommendationsResponse,
     RespondAction,
@@ -53,7 +56,8 @@ log = structlog.get_logger("api.mobile")
 # оказаться открытым (B12). Повторный Depends(require_customer) в маршруте
 # FastAPI не исполняет второй раз — результат кэшируется на запрос.
 router = APIRouter(
-    prefix="/v1/mobile", tags=["mobile"],
+    prefix="/v1/mobile",
+    tags=["mobile"],
     dependencies=[Depends(require_customer)],
 )
 
@@ -81,9 +85,16 @@ async def _fetch_campaign_context(
     out: dict[str, dict] = {}
     try:
         async with db_engine.connect() as conn:
-            rows = (await conn.execute(
-                sql, {"cids": [str(c) for c in campaign_ids]},
-            )).mappings().all()
+            rows = (
+                (
+                    await conn.execute(
+                        sql,
+                        {"cids": [str(c) for c in campaign_ids]},
+                    )
+                )
+                .mappings()
+                .all()
+            )
             for r in rows:
                 out[r["campaign_id"]] = dict(r)
     except Exception as exc:  # noqa: BLE001
@@ -113,6 +124,103 @@ def _trim(text_value: str, max_len: int = 140) -> str:
 # ---------------------------------------------------------------------------
 # 1) GET /v1/mobile/recommendations/{user_id}
 # ---------------------------------------------------------------------------
+# B29: запасная запись показа — когда recommendation_api строку не записал.
+# Те же поля, что пишет он: версия модели, канал IN_APP, срок 7 дней, но не
+# дольше кампании.
+_OFFER_TTL = timedelta(days=7)
+_FALLBACK_INSERT_SQL = text(
+    """
+    INSERT INTO recommendations (
+        recommendation_id, user_id, campaign_id, mcc_code, model_score,
+        generated_at, response_status, expires_at, model_version, channel
+    ) VALUES (
+        :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at,
+        :model_version, 'IN_APP'
+    )
+    """
+)
+
+
+# B52: отложенные клиентом офферы, срок SNOOZE которых прошёл, показываются
+# снова — один раз: выборка обнуляет snoozed_until (строка остаётся в SNOOZE,
+# отклик учтён; принять или отклонить её можно до expires_at). Показывается
+# только оффер, кампания которого клиенту всё ещё положена (те же
+# eligible_campaigns, что у выдачи: статус, даты, бюджет, сегмент,
+# согласие), — иначе строка ждёт своего expires_at и уходит в EXPIRED. Один
+# оффер на MCC и не на MCC, который уже есть в свежей выдаче; SKIP LOCKED —
+# параллельный запрос того же клиента его не покажет второй раз.
+_RESURFACE_SQL = text(
+    """
+    WITH due AS (
+        SELECT DISTINCT ON (btrim(r.mcc_code))
+               r.recommendation_id, r.snoozed_until
+          FROM recommendations r
+         WHERE r.user_id = :uid
+           AND r.response_status = 'SNOOZE'
+           AND r.snoozed_until <= now()
+           AND r.expires_at > now()
+           AND NOT (btrim(r.mcc_code) = ANY(CAST(:taken AS text[])))
+           AND EXISTS (
+                 SELECT 1
+                   FROM eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) ec
+                  WHERE ec.campaign_id = r.campaign_id)
+         ORDER BY btrim(r.mcc_code), r.snoozed_until, r.recommendation_id
+    ), picked AS (
+        SELECT r.recommendation_id
+          FROM recommendations r
+          JOIN due USING (recommendation_id)
+         WHERE r.response_status = 'SNOOZE'
+           AND r.snoozed_until IS NOT NULL
+         ORDER BY due.snoozed_until, r.recommendation_id
+         LIMIT :limit
+           FOR UPDATE OF r SKIP LOCKED
+    )
+    UPDATE recommendations r
+       SET snoozed_until = NULL
+      FROM picked
+     WHERE r.recommendation_id = picked.recommendation_id
+    RETURNING r.recommendation_id,
+              r.campaign_id::text AS campaign_id,
+              btrim(r.mcc_code)   AS mcc_code,
+              r.expires_at
+    """
+)
+
+
+async def _resurface_snoozed(
+    db_engine: Any, user_id: uuid.UUID, *, taken: set[str], limit: int
+) -> list[Any]:
+    """Отложенные офферы, которые пора показать снова (best effort:
+    сбой — выдача без них, оффер покажется в следующий раз)."""
+    if limit <= 0:
+        return []
+    try:
+        async with db_engine.begin() as conn:
+            rows = (
+                await conn.execute(
+                    _RESURFACE_SQL,
+                    {
+                        "uid": user_id,
+                        "taken": sorted(taken),
+                        "limit": limit,
+                    },
+                )
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("resurface_snoozed_failed", error=str(exc))
+        return []
+    if rows:
+        log.info("snoozed_offers_resurfaced", count=len(rows))
+    return list(rows)
+
+
+def _uuid_or_none(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value else None
+    except ValueError:
+        return None
+
+
 @router.get(
     "/recommendations/{user_id}",
     response_model=MobileRecommendationsResponse,
@@ -122,8 +230,7 @@ async def get_mobile_recommendations(
     user_id: uuid.UUID = Depends(require_own_user_id),
     top_k: int | None = Query(default=None, ge=1, le=20),
     transaction_amount: float | None = Query(default=None, ge=0),
-    channel: str | None = Query(default=None,
-                                pattern="^(ONLINE|POS|ATM|MOBILE)$"),
+    channel: str | None = Query(default=None, pattern="^(ONLINE|POS|ATM|MOBILE)$"),
 ) -> MobileRecommendationsResponse:
     state = request.app.state
     settings = state.settings
@@ -143,60 +250,87 @@ async def get_mobile_recommendations(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="recommendation service unavailable",
         )
+    except UpstreamClientError as exc:
+        # Ответ апстрима 4xx (например, 404 старого recommendation_api для
+        # клиента без признаков): ошибка этого запроса, breaker не тронут.
+        log.warning("recommendation_api_rejected", status=exc.status_code, error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="recommendation service rejected the request",
+        )
     except Exception as exc:  # noqa: BLE001
         log.warning("recommendation_api_failed", error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"upstream recommendation api error: {exc}",
+            # Без текста исключения: в нём внутренний URL апстрима.
+            detail="recommendation service error",
         )
 
     raw_items: list[dict] = list(upstream.get("recommendations", []))
 
+    # ---- 1b) B52: отложенные офферы, срок SNOOZE которых прошёл, — на
+    #          свободные места выдачи (не больше top_k всего) ------------
+    resurfaced = await _resurface_snoozed(
+        state.db_engine,
+        user_id,
+        taken={str(item.get("mcc_code", "")).strip() for item in raw_items},
+        limit=top_k - len(raw_items),
+    )
+
     # ---- 2) join with campaign details (for cashback_rate, name, end_date) ----
     campaign_ids = [
-        uuid.UUID(item["campaign_id"]) for item in raw_items
-        if item.get("campaign_id")
-    ]
+        uuid.UUID(item["campaign_id"]) for item in raw_items if item.get("campaign_id")
+    ] + [uuid.UUID(row.campaign_id) for row in resurfaced]
     campaigns = await _fetch_campaign_context(state.db_engine, campaign_ids)
 
-    # ---- 3) persist a recommendation row per item so /respond later
-    #         can resolve it deterministically ------------------------
-    persisted_ids: dict[int, uuid.UUID] = {}
-    if raw_items:
-        try:
-            insert_sql = text(
-                """
-                INSERT INTO recommendations (
-                    recommendation_id, user_id, campaign_id, mcc_code,
-                    model_score, generated_at, response_status, expires_at
-                ) VALUES (
-                    :rid, :uid, :cid, :mcc, :score, :gen_at, 'PENDING', :exp_at
-                )
-                ON CONFLICT DO NOTHING
-                """
-            )
-            now = datetime.now(UTC)
-            async with state.db_engine.begin() as conn:
-                for idx, item in enumerate(raw_items):
-                    cid_raw = item.get("campaign_id")
-                    if not cid_raw:
-                        continue
-                    rid = uuid.uuid4()
-                    persisted_ids[idx] = rid
-                    expires_at = (campaigns.get(str(cid_raw)) or {}).get(
-                        "end_date", now + timedelta(days=14)
-                    )
-                    await conn.execute(insert_sql, {
-                        "rid": rid,
+    # ---- 3) B29: одна строка recommendations на показ. Её пишет
+    #         recommendation_api (с model_version) и отдаёт recommendation_id —
+    #         /respond обновляет ту же строку, по которой считаются онлайн-CTR
+    #         версии модели и holdout. Своя строка — только если апстрим её не
+    #         записал (старый recommendation_api при выкатке или сбой записи
+    #         там): и тогда показ — ровно одна строка. -------------------
+    model_version = upstream.get("model_version")
+    shown: dict[int, tuple[uuid.UUID, Any]] = {}
+    missing: list[tuple[int, dict]] = []
+    for idx, item in enumerate(raw_items):
+        if not item.get("campaign_id"):
+            continue
+        rid = _uuid_or_none(item.get("recommendation_id"))
+        if rid is not None:
+            shown[idx] = (rid, item.get("expires_at"))
+        else:
+            missing.append((idx, item))
+    if missing:
+        now = datetime.now(UTC)
+        rows = []
+        for idx, item in missing:
+            end_date = (campaigns.get(str(item["campaign_id"])) or {}).get("end_date")
+            expires_at = min(now + _OFFER_TTL, end_date) if end_date else now + _OFFER_TTL
+            rows.append(
+                (
+                    idx,
+                    {
+                        "rid": uuid.uuid4(),
                         "uid": user_id,
-                        "cid": uuid.UUID(cid_raw),
+                        "cid": uuid.UUID(str(item["campaign_id"])),
                         "mcc": item.get("mcc_code", ""),
                         "score": float(item.get("score", 0)),
                         "gen_at": now,
                         "exp_at": expires_at,
-                    })
+                        "model_version": model_version,
+                    },
+                )
+            )
+        try:
+            async with state.db_engine.begin() as conn:
+                for _, row in rows:
+                    await conn.execute(_FALLBACK_INSERT_SQL, row)
         except Exception as exc:  # noqa: BLE001
             log.warning("persist_recommendations_failed", error=str(exc))
+        else:
+            log.info("recommendations_persisted_by_mobile", count=len(rows))
+            for idx, row in rows:
+                shown[idx] = (row["rid"], row["exp_at"])
 
     # ---- 4) build mobile-shaped payload (drop model_score/top_factors) ----
     mobile_items: list[MobileRecommendation] = []
@@ -206,26 +340,50 @@ async def get_mobile_recommendations(
         cid = item.get("campaign_id")
         ctx = campaigns.get(str(cid)) if cid else None
         rate = ctx.get("cashback_rate") if ctx else None
-        rec_id = persisted_ids.get(idx)
-        mobile_items.append(MobileRecommendation(
-            recommendation_id=rec_id,
-            mcc_code=mcc or "0000",
-            category_name=info.name,
-            category_icon_url=icon_url(settings.cdn_base_url, mcc),
-            cashback_rate=_format_rate(rate),
-            expires_at=ctx.get("end_date") if ctx else None,
-            terms_summary=_trim(info.terms_summary, 140),
-            deeplink=settings.deeplink_template.format(
-                recommendation_id=str(rec_id) if rec_id else "unknown"
-            ),
-            campaign_id=uuid.UUID(cid) if cid else None,
-            campaign_name=(ctx or {}).get("name"),
-        ))
+        rec_id, offer_expires = shown.get(idx, (None, None))
+        mobile_items.append(
+            MobileRecommendation(
+                recommendation_id=rec_id,
+                mcc_code=mcc or "0000",
+                category_name=info.name,
+                category_icon_url=icon_url(settings.cdn_base_url, mcc),
+                cashback_rate=_format_rate(rate),
+                # Срок самого оффера (после него /respond — 410), не кампании.
+                expires_at=offer_expires or (ctx.get("end_date") if ctx else None),
+                terms_summary=_trim(info.terms_summary, 140),
+                deeplink=settings.deeplink_template.format(
+                    recommendation_id=str(rec_id) if rec_id else "unknown"
+                ),
+                campaign_id=uuid.UUID(cid) if cid else None,
+                campaign_name=(ctx or {}).get("name"),
+            )
+        )
+
+    for offer in resurfaced:
+        info = lookup(offer.mcc_code)
+        ctx = campaigns.get(offer.campaign_id) or {}
+        mobile_items.append(
+            MobileRecommendation(
+                recommendation_id=offer.recommendation_id,
+                mcc_code=offer.mcc_code,
+                category_name=info.name,
+                category_icon_url=icon_url(settings.cdn_base_url, offer.mcc_code),
+                cashback_rate=_format_rate(ctx.get("cashback_rate")),
+                expires_at=offer.expires_at,
+                terms_summary=_trim(info.terms_summary, 140),
+                deeplink=settings.deeplink_template.format(
+                    recommendation_id=str(offer.recommendation_id)
+                ),
+                campaign_id=uuid.UUID(offer.campaign_id),
+                campaign_name=ctx.get("name"),
+                resurfaced=True,
+            )
+        )
 
     return MobileRecommendationsResponse(
         user_id=user_id,
         recommendations=mobile_items,
-        model_version=upstream.get("model_version"),
+        model_version=model_version,
     )
 
 
@@ -239,10 +397,11 @@ async def get_mobile_recommendations(
 # уже оплаченного оффера — ключ accepted_offers создался бы заново),
 # DECLINED → ACCEPTED и отклик на просроченный оффер невозможны.
 # SNOOZE не терминален: «отложенный» оффер можно принять или отклонить и до
-# реактивации. Задача реактивации живёт в памяти процесса (scheduling.py) и
-# теряется при рестарте — без этого оффер навсегда застревал бы в SNOOZE с 409.
-# Выплаты это не повторяет: SNOOZE → ACCEPTED случается один раз, дальше
-# ACCEPTED терминален, а реактивация меняет только строку в статусе SNOOZE.
+# повторного показа. Срок SNOOZE (B52) — ``snoozed_until`` в той же строке,
+# пишется этим же UPDATE: он переживает рестарт и виден любой реплике; выдача
+# показывает оффер снова, когда срок прошёл (``_RESURFACE_SQL``). Принять или
+# отклонить — срок снимается. Выплаты это не повторяет: SNOOZE → ACCEPTED
+# случается один раз, дальше ACCEPTED терминален.
 # expires_at в схеме NOT NULL (миграция 001); если NULL всё же встретится,
 # сравнение не пройдёт — оффер без срока не активируется (fail-closed).
 # Владелец (B12) — часть того же WHERE в обоих запросах: чужая рекомендация
@@ -250,31 +409,71 @@ async def get_mobile_recommendations(
 # несуществующей, — существование чужого оффера не раскрывается.
 _RESPONDABLE_STATUSES = ("PENDING", "SNOOZE")
 
-_RESPOND_TRANSITION_SQL = text(
+# Ключ оффера в Redis один на клиента и категорию: второй принятый оффер
+# молча заменял бы первый, и покупка по первому не оплачивалась. Поэтому второй
+# не принимается (409), пока первый действует: не истёк, не оплачен, его кампания
+# активна. Тот же фильтр в выдаче — recommendation_api, _ELIGIBLE_CAMPAIGNS_SQL.
+_OTHER_ACCEPTED_SQL = """
+    EXISTS (SELECT 1
+              FROM recommendations o
+              JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
+             WHERE o.user_id = r.user_id
+               AND o.mcc_code = r.mcc_code
+               AND o.recommendation_id <> r.recommendation_id
+               AND o.response_status = 'ACCEPTED'
+               AND o.expires_at > now()
+               AND c.status = 'ACTIVE'
+               AND c.end_date > now()
+               AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                WHERE a.recommendation_id = o.recommendation_id))
+"""
+
+# Приёмы в одной категории клиента — по очереди: иначе два параллельных не
+# увидели бы друг друга. Блокировка держится до конца транзакции.
+_LOCK_CATEGORY_SQL = text(
     """
-    UPDATE recommendations
+    SELECT pg_advisory_xact_lock(
+               hashtextextended('accept:' || user_id::text || ':' || mcc_code, 0))
+      FROM recommendations
+     WHERE recommendation_id = :rid
+       AND user_id = :uid
+    """
+)
+
+_RESPOND_TRANSITION_SQL = text(
+    f"""
+    UPDATE recommendations r
        SET response_status = :status,
            responded_at    = now(),
-           channel         = :channel
+           snoozed_until   = CASE WHEN CAST(:snooze AS boolean)
+                                  THEN now() + make_interval(
+                                           days => CAST(:snooze_days AS int))
+                             END,
+           -- канал доставки пишется при показе (B29/B33); канал отклика —
+           -- только для строк без него (созданных до этапа D)
+           channel         = COALESCE(channel, CAST(:channel AS delivery_channel))
      WHERE recommendation_id = :rid
        AND user_id = :uid
        AND response_status IN ('PENDING', 'SNOOZE')
        AND expires_at > now()
+       AND (NOT CAST(:accept AS boolean) OR NOT {_OTHER_ACCEPTED_SQL})
     RETURNING user_id::text     AS user_id,
               campaign_id::text AS campaign_id,
               mcc_code,
               expires_at,
-              responded_at
+              responded_at,
+              snoozed_until
     """
 )
 
 # Почему переход не состоялся — для выбора кода ответа. Выполняется в той же
 # транзакции, что и UPDATE, поэтому now() здесь тот же самый.
 _RESPOND_STATE_SQL = text(
-    """
+    f"""
     SELECT response_status::text                       AS response_status,
-           (expires_at IS NULL OR expires_at <= now()) AS expired
-      FROM recommendations
+           (expires_at IS NULL OR expires_at <= now()) AS expired,
+           (CAST(:accept AS boolean) AND {_OTHER_ACCEPTED_SQL}) AS category_taken
+      FROM recommendations r
      WHERE recommendation_id = :rid
        AND user_id = :uid
     """
@@ -284,17 +483,24 @@ _RESPOND_STATE_SQL = text(
 def _respond_rejection(current: Any) -> HTTPException:
     """404 / 410 / 409 для отклика, который не прошёл условный UPDATE."""
     if current is None:
-        return HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                             detail="recommendation not found")
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="recommendation not found"
+        )
     open_offer = current.response_status in _RESPONDABLE_STATUSES
     if current.response_status == "EXPIRED" or (open_offer and current.expired):
-        return HTTPException(status_code=status.HTTP_410_GONE,
-                             detail="recommendation expired")
+        return HTTPException(status_code=status.HTTP_410_GONE, detail="recommendation expired")
+    if open_offer and current.category_taken:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="another accepted offer in this category is still active",
+        )
     if open_offer:
         # UPDATE не прошёл, а оффер открыт и не истёк — строку изменили
         # между UPDATE и этим SELECT; повтор запроса получит итоговый ответ.
-        return HTTPException(status_code=status.HTTP_409_CONFLICT,
-                             detail="recommendation changed concurrently, retry")
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="recommendation changed concurrently, retry",
+        )
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=f"recommendation already responded (status={current.response_status})",
@@ -321,6 +527,7 @@ def _respond_rejection(current: Any) -> HTTPException:
 #     соединение пула дольше _REDIS_OP_TIMEOUT_S (у redis-py 5.x тайм-аута
 #     сокета нет вовсе, у 8.x — 5 с на попытку плюс ретраи).
 _REDIS_OP_TIMEOUT_S = 1.0
+KAFKA_SEND_TIMEOUT_S = 2.0
 _ACTIVATION_VOID_TTL_S = 24 * 3600
 _ACTIVATION_VOID_KEY_FMT = "accepted_offers_void:{activation_id}"
 
@@ -354,16 +561,17 @@ def _describe(exc: BaseException) -> str:
 
 @dataclass(frozen=True)
 class _Activation:
-    key: str       # accepted_offers:{user_id}:{mcc_code}
+    key: str  # accepted_offers:{user_id}:{mcc_code}
     void_key: str  # fence этой попытки
-    body: str      # значение ключа, уникальное для попытки (activation_id)
+    body: str  # значение ключа, уникальное для попытки (activation_id)
 
 
 async def _activate_offer(redis: Any, activation: _Activation, ttl: int) -> None:
     """Пишет ключ оффера; любое исключение — «записан ли ключ, неизвестно»."""
     written = await asyncio.wait_for(
-        redis.eval(_ACTIVATE_OFFER_LUA, 2, activation.key, activation.void_key,
-                   activation.body, ttl),
+        redis.eval(
+            _ACTIVATE_OFFER_LUA, 2, activation.key, activation.void_key, activation.body, ttl
+        ),
         timeout=_REDIS_OP_TIMEOUT_S,
     )
     if int(written) != 1:
@@ -374,16 +582,26 @@ async def _void_activation(redis: Any, activation: _Activation) -> None:
     """Best-effort: аннулировать попытку и снять её ключ, если он ещё её."""
     try:
         removed = await asyncio.wait_for(
-            redis.eval(_VOID_ACTIVATION_LUA, 2, activation.key, activation.void_key,
-                       activation.body, _ACTIVATION_VOID_TTL_S),
+            redis.eval(
+                _VOID_ACTIVATION_LUA,
+                2,
+                activation.key,
+                activation.void_key,
+                activation.body,
+                _ACTIVATION_VOID_TTL_S,
+            ),
             timeout=_REDIS_OP_TIMEOUT_S,
         )
         log.info("offer_activation_voided", key=activation.key, removed=int(removed))
     except Exception as exc:  # noqa: BLE001
         # Ключ непринятого оффера может дожить до TTL: нужна ручная проверка
         # (и проверка статуса рекомендации в transaction_listener, B45).
-        log.error("offer_activation_void_failed", key=activation.key,
-                  void_key=activation.void_key, error=_describe(exc))
+        log.error(
+            "offer_activation_void_failed",
+            key=activation.key,
+            void_key=activation.void_key,
+            error=_describe(exc),
+        )
 
 
 async def _void_activation_shielded(redis: Any, activation: _Activation) -> None:
@@ -414,17 +632,36 @@ async def respond_to_recommendation(
 
     try:
         async with state.db_engine.begin() as conn:
-            row = (await conn.execute(_RESPOND_TRANSITION_SQL, {
-                "status": payload.action.value,
-                "channel": payload.channel,
-                "rid": recommendation_id,
-                "uid": customer.user_id,
-            })).first()
+            accept = payload.action is RespondAction.ACCEPTED
+            if accept:
+                await conn.execute(
+                    _LOCK_CATEGORY_SQL, {"rid": recommendation_id, "uid": customer.user_id}
+                )
+            row = (
+                await conn.execute(
+                    _RESPOND_TRANSITION_SQL,
+                    {
+                        "status": payload.action.value,
+                        "accept": accept,
+                        "snooze": payload.action is RespondAction.SNOOZE,
+                        "snooze_days": settings.snooze_days,
+                        "channel": payload.channel,
+                        "rid": recommendation_id,
+                        "uid": customer.user_id,
+                    },
+                )
+            ).first()
             if row is None:
-                current = (await conn.execute(
-                    _RESPOND_STATE_SQL,
-                    {"rid": recommendation_id, "uid": customer.user_id},
-                )).first()
+                current = (
+                    await conn.execute(
+                        _RESPOND_STATE_SQL,
+                        {
+                            "rid": recommendation_id,
+                            "uid": customer.user_id,
+                            "accept": accept,
+                        },
+                    )
+                ).first()
                 raise _respond_rejection(current)
 
             if payload.action is RespondAction.ACCEPTED:
@@ -435,21 +672,23 @@ async def respond_to_recommendation(
                 activation_id = uuid.uuid4().hex
                 activation = _Activation(
                     key=settings.accepted_offer_key_fmt.format(
-                        user_id=row.user_id, mcc_code=row.mcc_code.strip(),
+                        user_id=row.user_id,
+                        mcc_code=row.mcc_code.strip(),
                     ),
                     void_key=_ACTIVATION_VOID_KEY_FMT.format(activation_id=activation_id),
-                    body=json.dumps({
-                        "campaign_id": row.campaign_id,
-                        "recommendation_id": str(recommendation_id),
-                        "accepted_at": accepted_at.isoformat(),
-                        "activation_id": activation_id,
-                    }),
+                    body=json.dumps(
+                        {
+                            "campaign_id": row.campaign_id,
+                            "recommendation_id": str(recommendation_id),
+                            "accepted_at": accepted_at.isoformat(),
+                            "activation_id": activation_id,
+                        }
+                    ),
                 )
                 try:
                     await _activate_offer(state.redis, activation, ttl)
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("offer_activation_failed", key=activation.key,
-                                error=_describe(exc))
+                    log.warning("offer_activation_failed", key=activation.key, error=_describe(exc))
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail="offer activation is temporarily unavailable, retry",
@@ -474,18 +713,21 @@ async def respond_to_recommendation(
                 "ttl_seconds": ttl,
             }
             try:
-                await producer.send(
-                    settings.offer_accepted_topic,
-                    key=row.user_id.encode("utf-8"),
-                    value=json.dumps(event).encode("utf-8"),
+                # Без тайм-аута send() ждёт метаданные топика до 40 с, если
+                # брокер пропал, — и вместе с ним ждёт клиент.
+                await asyncio.wait_for(
+                    producer.send(
+                        settings.offer_accepted_topic,
+                        key=row.user_id.encode("utf-8"),
+                        value=json.dumps(event).encode("utf-8"),
+                    ),
+                    timeout=KAFKA_SEND_TIMEOUT_S,
                 )
             except Exception as exc:  # noqa: BLE001
-                log.warning("kafka_publish_failed", error=str(exc))
+                log.warning("kafka_publish_failed", error=_describe(exc))
 
     elif payload.action is RespondAction.SNOOZE:
-        snooze_until = state.snooze_scheduler.schedule(
-            str(recommendation_id), days=settings.snooze_days,
-        )
+        snooze_until = row.snoozed_until
 
     return RespondResponse(
         recommendation_id=recommendation_id,
@@ -531,26 +773,37 @@ async def cashback_history(
         """
     )
     async with state.db_engine.connect() as conn:
-        rows = (await conn.execute(sql, {
-            "uid": user_id,
-            "pfrom": period_from,
-            "pto": period_to,
-            "limit": limit,
-        })).mappings().all()
+        rows = (
+            (
+                await conn.execute(
+                    sql,
+                    {
+                        "uid": user_id,
+                        "pfrom": period_from,
+                        "pto": period_to,
+                        "limit": limit,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
 
     items: list[CashbackHistoryItem] = []
     for r in rows:
         mcc = str(r["mcc_code"]).strip()
-        items.append(CashbackHistoryItem(
-            accrual_id=uuid.UUID(r["accrual_id"]),
-            transaction_id=r["transaction_id"],
-            mcc_code=mcc,
-            category_name=lookup(mcc).name,
-            transaction_amount=Decimal(r["transaction_amount"]),
-            cashback_amount=Decimal(r["cashback_amount"]),
-            status=r["status"],
-            accrued_at=r["accrued_at"],
-        ))
+        items.append(
+            CashbackHistoryItem(
+                accrual_id=uuid.UUID(r["accrual_id"]),
+                transaction_id=r["transaction_id"],
+                mcc_code=mcc,
+                category_name=lookup(mcc).name,
+                transaction_amount=Decimal(r["transaction_amount"]),
+                cashback_amount=Decimal(r["cashback_amount"]),
+                status=r["status"],
+                accrued_at=r["accrued_at"],
+            )
+        )
 
     return CashbackHistoryResponse(
         user_id=user_id,
@@ -594,3 +847,116 @@ async def cashback_balance(
         paid_amount=paid,
         available_amount=paid,
     )
+
+
+# ---------------------------------------------------------------------------
+# 5) GET /v1/mobile/notifications/{user_id}
+# ---------------------------------------------------------------------------
+# B52: in-app уведомления (InAppAdapter transaction_listener кладёт их в
+# Redis-список ``in_app_queue:{user_id}``, новые слева, не больше 50) раньше
+# не читал никто. Входящие — только офферы, на которые ещё можно ответить:
+# строка recommendations своя, PENDING или SNOOZE, срок не истёк (ответ на
+# остальные — 409/410). Без recommendation_id (событие старого
+# recommendation_api) ответить нельзя — такие не показываются. Список не
+# изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
+IN_APP_QUEUE_FMT = "in_app_queue:{user_id}"
+IN_APP_QUEUE_READ = 50
+
+_OPEN_OFFERS_SQL = text(
+    """
+    SELECT r.recommendation_id,
+           r.expires_at,
+           c.name          AS campaign_name,
+           c.cashback_rate AS cashback_rate
+      FROM recommendations r
+      LEFT JOIN cashback_campaigns c ON c.campaign_id = r.campaign_id
+     WHERE r.user_id = :uid
+       AND r.recommendation_id = ANY(CAST(:ids AS uuid[]))
+       AND r.response_status IN ('PENDING', 'SNOOZE')
+       AND r.expires_at > now()
+    """
+)
+
+
+def _inbox_entries(raw: list[str]) -> list[tuple[uuid.UUID, dict]]:
+    """Разобранные записи очереди: новые первыми, по одной на оффер."""
+    out: dict[uuid.UUID, dict] = {}
+    for item in raw:
+        try:
+            entry = json.loads(item)
+        except (TypeError, ValueError):
+            continue
+        rid = _uuid_or_none(entry.get("recommendation_id")) if isinstance(entry, dict) else None
+        if rid is not None and rid not in out:
+            out[rid] = entry
+    return list(out.items())
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+@router.get(
+    "/notifications/{user_id}",
+    response_model=MobileNotificationsResponse,
+)
+async def notifications_inbox(
+    request: Request,
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> MobileNotificationsResponse:
+    state = request.app.state
+    settings = state.settings
+    try:
+        raw = await state.redis.lrange(
+            IN_APP_QUEUE_FMT.format(user_id=user_id), 0, IN_APP_QUEUE_READ - 1
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("inbox_read_failed", error=_describe(exc))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="notifications are temporarily unavailable",
+        )
+    entries = _inbox_entries(list(raw or []))
+    if not entries:
+        return MobileNotificationsResponse(user_id=user_id, notifications=[])
+
+    async with state.db_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                _OPEN_OFFERS_SQL,
+                {
+                    "uid": user_id,
+                    "ids": [str(rid) for rid, _ in entries],
+                },
+            )
+        ).fetchall()
+    open_offers = {row.recommendation_id: row for row in rows}
+
+    notifications: list[MobileNotification] = []
+    for rid, entry in entries:
+        row = open_offers.get(rid)
+        if row is None:
+            continue
+        mcc = str(entry.get("mcc_code") or "").strip()
+        info = lookup(mcc)
+        notifications.append(
+            MobileNotification(
+                recommendation_id=rid,
+                mcc_code=mcc or "0000",
+                category_name=info.name,
+                category_icon_url=icon_url(settings.cdn_base_url, mcc),
+                cashback_rate=_format_rate(row.cashback_rate),
+                campaign_id=_uuid_or_none(entry.get("campaign_id")),
+                campaign_name=row.campaign_name,
+                expires_at=row.expires_at,
+                delivered_at=_parse_dt(entry.get("delivered_at")),
+                deeplink=settings.deeplink_template.format(recommendation_id=str(rid)),
+            )
+        )
+    return MobileNotificationsResponse(user_id=user_id, notifications=notifications)

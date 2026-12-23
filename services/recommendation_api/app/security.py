@@ -26,6 +26,7 @@ Health и /metrics открыты (k8s-пробы, Prometheus). Тесты по�
 Сознательное дублирование констант с минтерами в mobile_api и
 campaign_manager: общего пакета у сервисов нет (ADR-0002).
 """
+
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException, status
@@ -62,8 +63,9 @@ def decode_service_token(token: str) -> dict:
     """Подпись, exp/iat/iss/aud и type; любое нарушение → 401."""
     secret = get_settings().service_jwt_secret.get_secret_value()
     try:
-        payload = jwt.decode(token, secret, algorithms=[ALGORITHM],
-                             audience=AUDIENCE, options=_DECODE_OPTIONS)
+        payload = jwt.decode(
+            token, secret, algorithms=[ALGORITHM], audience=AUDIENCE, options=_DECODE_OPTIONS
+        )
     except JWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
     if payload.get("type") != TOKEN_TYPE:
@@ -73,8 +75,9 @@ def decode_service_token(token: str) -> dict:
     return payload
 
 
-def _authorize(creds: HTTPAuthorizationCredentials | None,
-               allowed_issuers: tuple[str, ...]) -> dict:
+def _authorize(
+    creds: HTTPAuthorizationCredentials | None, allowed_issuers: tuple[str, ...]
+) -> dict:
     if creds is None:
         raise _unauthorized("authentication required")
     payload = decode_service_token(creds.credentials)

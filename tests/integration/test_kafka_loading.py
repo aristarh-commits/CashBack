@@ -18,6 +18,7 @@ Each step is exercised against:
 The Avro decoding of ``transactions.raw`` against a real Kafka + Schema
 Registry is covered by ``test_listener_avro_accrual.py``.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -45,16 +46,19 @@ pytestmark = [pytest.mark.integration, *_TIMEOUT]
 @pytest.fixture()
 def ch_client(migrated_clickhouse_url):
     import clickhouse_connect
+
     client = clickhouse_connect.get_client(**migrated_clickhouse_url)
     yield client
     client.close()
 
 
 def _count_loaded(client, ids: list[str]) -> int:
-    return int(client.command(
-        "SELECT count() FROM transactions_raw WHERE transaction_id IN %(ids)s",
-        parameters={"ids": tuple(ids)},
-    ))
+    return int(
+        client.command(
+            "SELECT count() FROM transactions_raw WHERE transaction_id IN %(ids)s",
+            parameters={"ids": tuple(ids)},
+        )
+    )
 
 
 def _record(**overrides):
@@ -88,6 +92,7 @@ async def test_staging_writer_round_trips_parquet(tmp_path):
 
 async def test_staging_writer_rejects_empty_batch(tmp_path):
     from app.kafka_consumer import StagingWriter
+
     with pytest.raises(ValueError):
         StagingWriter(tmp_path).write_batch([])
 
@@ -106,8 +111,8 @@ async def test_ch_loader_loads_parquet_into_clickhouse(tmp_path, ch_client):
     # The buffer table is flushed by the loader: rows are in the MergeTree.
     assert _count_loaded(ch_client, ids) == 7
     total = ch_client.command(
-        "SELECT toString(sum(amount)) FROM transactions_raw "
-        "WHERE transaction_id IN %(ids)s", parameters={"ids": tuple(ids)},
+        "SELECT toString(sum(amount)) FROM transactions_raw " "WHERE transaction_id IN %(ids)s",
+        parameters={"ids": tuple(ids)},
     )
     assert Decimal(total) == sum(Decimal(f"{100 + i}.50") for i in range(7))
 
@@ -143,9 +148,11 @@ async def test_ch_loader_skips_empty_parquet(tmp_path):
 
 async def test_ch_loader_errors_when_path_missing():
     from app.ch_loader import ClickHouseLoader
+
     class _Client:
         def insert_arrow(self, *a, **kw):  # noqa: ARG002
             raise AssertionError("must not be called")
+
     with pytest.raises(FileNotFoundError):
         ClickHouseLoader(_Client()).load_parquet("/no/such/path.parquet")
 
@@ -192,9 +199,11 @@ async def test_consumer_stages_batch_and_tracks_offsets(tmp_path):
         topic="transactions.raw",
         staging=StagingWriter(tmp_path),
     )
-    consumer._consumer = _Consumer([
-        [_Msg(_record(transaction_id=f"tx-{i}"), offset=i) for i in range(3)],
-    ])
+    consumer._consumer = _Consumer(
+        [
+            [_Msg(_record(transaction_id=f"tx-{i}"), offset=i) for i in range(3)],
+        ]
+    )
     consumer._deserializer = lambda value, ctx: value  # bypass Avro for the test
 
     count, path = await consumer.consume_batch()

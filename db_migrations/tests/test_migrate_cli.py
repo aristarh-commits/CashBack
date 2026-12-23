@@ -1,0 +1,169 @@
+"""``migrate.py`` — точка входа образа db-migrations (Job и initContainer чарта)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import quote, urlsplit
+
+import psycopg2
+import pytest
+from dbm_support import MIGRATIONS_DIR, REPO, alembic_env, run_alembic
+
+sys.path.insert(0, str(MIGRATIONS_DIR))
+import migrate  # noqa: E402
+
+CLICKHOUSE_SQL = REPO / "infrastructure" / "clickhouse" / "migrations"
+
+
+def run_migrate(dsn: str, command: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "migrate.py", command],
+        cwd=MIGRATIONS_DIR,
+        env={**alembic_env(dsn), "CLICKHOUSE_HOST": "", "MIGRATE_TIMEOUT_SECONDS": "1", **env},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def _revision(dsn: str) -> str:
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT version_num FROM alembic_version")
+            return cur.fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql+asyncpg://u:p%40ss@db:5432/x",
+        "postgresql://u:p%40ss@db:5432/x",
+        "postgres://u:p%40ss@db:5432/x",
+    ],
+)
+def test_service_dsn_becomes_psycopg2(dsn):
+    assert migrate.psycopg2_url(dsn) == "postgresql+psycopg2://u:p%40ss@db:5432/x"
+
+
+def test_sql_files_split_into_statements():
+    # В комментарии 003 есть «;» — это не граница оператора.
+    for path in sorted(CLICKHOUSE_SQL.glob("*.sql")):
+        statements = migrate.sql_statements(path.read_text(encoding="utf-8"))
+        assert len(statements) == 1, path.name
+        assert statements[0].startswith("CREATE TABLE IF NOT EXISTS"), path.name
+
+
+@pytest.mark.integration
+def test_wait_holds_until_the_schema_is_there(fresh_dsn):
+    waiting = run_migrate(fresh_dsn, "wait")
+    assert waiting.returncode != 0
+    assert "жду миграций" in waiting.stdout
+
+    # DSN — как у сервисов: с драйвером asyncpg.
+    done = run_migrate(fresh_dsn.replace("postgresql://", "postgresql+asyncpg://"), "upgrade")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert run_migrate(fresh_dsn, "wait").returncode == 0
+    assert run_migrate(fresh_dsn, "upgrade").returncode == 0  # повтор безвреден
+
+
+@pytest.mark.integration
+def test_behind_by_one_revision_still_waits(fresh_dsn):
+    run_alembic(fresh_dsn, "upgrade", "010")
+    assert run_migrate(fresh_dsn, "wait").returncode != 0
+
+
+@pytest.mark.integration
+def test_newer_database_is_left_alone(fresh_dsn):
+    """Откат релиза: образ старше схемы не должен ни падать, ни трогать её."""
+    run_alembic(fresh_dsn, "upgrade", "head")
+    conn = psycopg2.connect(fresh_dsn)
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE alembic_version SET version_num = '999_future'")
+    conn.close()
+    assert run_migrate(fresh_dsn, "wait").returncode == 0
+    upgrade = run_migrate(fresh_dsn, "upgrade")
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    assert _revision(fresh_dsn) == "999_future"
+
+
+@pytest.mark.integration
+def test_parallel_upgrades_queue_up(fresh_dsn):
+    results: list[subprocess.CompletedProcess] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                run_migrate(fresh_dsn, "upgrade", MIGRATE_TIMEOUT_SECONDS="60")
+            )
+        )
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [r.returncode for r in results] == [0, 0, 0], [r.stderr[-500:] for r in results]
+
+
+@pytest.mark.integration
+def test_password_with_url_special_characters(fresh_dsn):
+    """«%» закодированного пароля ломал ConfigParser alembic."""
+    role, password = f"r_{uuid.uuid4().hex[:8]}", "p@ss/w%rd:1#"
+    conn = psycopg2.connect(fresh_dsn)
+    conn.autocommit = True
+    parts = urlsplit(fresh_dsn)
+    dsn = parts._replace(
+        netloc=f"{role}:{quote(password, safe='')}@{parts.hostname}:{parts.port or 5432}"
+    ).geturl()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"CREATE ROLE {role} LOGIN SUPERUSER PASSWORD %s", (password,))
+        done = run_migrate(dsn, "upgrade")
+        assert done.returncode == 0, done.stdout + done.stderr
+    finally:
+        with conn.cursor() as cur:
+            cur.execute(f"REASSIGN OWNED BY {role} TO CURRENT_USER")
+            cur.execute(f"DROP OWNED BY {role}")
+            cur.execute(f"DROP ROLE {role}")
+        conn.close()
+
+
+@pytest.mark.integration
+def test_clickhouse_gets_one_statement_per_request(fresh_dsn):
+    seen: list[tuple[str, str, str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 — имя задаёт http.server
+            query = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            seen.append((self.path, self.headers["X-ClickHouse-User"], query))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        done = run_migrate(
+            fresh_dsn,
+            "upgrade",
+            CLICKHOUSE_HOST="127.0.0.1",
+            CLICKHOUSE_HTTP_PORT=str(server.server_port),
+            CLICKHOUSE_USER="etl",
+            CLICKHOUSE_DB="bank",
+        )
+    finally:
+        server.shutdown()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {user for _, user, _ in seen} == {"etl"}
+    assert [q for _, _, q in seen][:2] == ["SELECT 1", "CREATE DATABASE IF NOT EXISTS bank"]
+    tables = [(path, q) for path, _, q in seen if q.startswith("CREATE TABLE")]
+    assert len(tables) == len(list(CLICKHOUSE_SQL.glob("*.sql")))
+    assert {path for path, _ in tables} == {"/?database=bank"}

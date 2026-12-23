@@ -1,4 +1,5 @@
 """Pydantic-settings configuration for the recommendation API."""
+
 from __future__ import annotations
 
 import json
@@ -10,10 +11,16 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # B19: публичные значения-заглушки (прежние дефолты config.py, compose,
 # .env.example) — с ними сервис не стартует, даже если длина достаточна.
-KNOWN_DEFAULT_SECRETS = frozenset({
-    "dev-secret-change-me", "please-change-me", "change-me", "changeme",
-    "secret", "test-secret",
-})
+KNOWN_DEFAULT_SECRETS = frozenset(
+    {
+        "dev-secret-change-me",
+        "please-change-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "test-secret",
+    }
+)
 MIN_SECRET_BYTES = 32
 
 
@@ -21,7 +28,9 @@ class Settings(BaseSettings):
     # hide_input_in_errors: отвергнутый секрет не попадает в текст ошибки
     # валидации (а значит, и в лог упавшего старта).
     model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", hide_input_in_errors=True,
+        env_file=".env",
+        extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # ---- API ---------------------------------------------------------
@@ -77,7 +86,7 @@ class Settings(BaseSettings):
     # ---- BRE --------------------------------------------------------
     anti_fatigue_ttl_days: int = 14
     frequency_gate_per_24h: int = 5
-    min_award_threshold: float = 1.0     # roubles
+    min_award_threshold: float = 1.0  # roubles
 
     # ---- Kafka (publish recommendations.created events) -------------
     kafka_bootstrap_servers: str = "kafka:9092"
@@ -85,7 +94,7 @@ class Settings(BaseSettings):
 
     # ---- OpenTelemetry ----------------------------------------------
     otel_service_name: str = "recommendation-api"
-    otel_endpoint: str = ""               # disabled if empty
+    otel_endpoint: str = ""  # disabled if empty
 
     # ---- Validators -------------------------------------------------
     @field_validator("service_jwt_secret")
@@ -118,11 +127,12 @@ class Settings(BaseSettings):
         # main.py разрешает credentials; "*" вместе с ними отдал бы ответы
         # любому сайту (B36) — только явные origin.
         if "*" in value:
-            raise ValueError("'*' is not allowed (credentials are enabled); "
-                             "list explicit origins")
+            raise ValueError(
+                "'*' is not allowed (credentials are enabled); " "list explicit origins"
+            )
         return value
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    return Settings()  # type: ignore[call-arg]  # обязательные поля — из окружения

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stub FastAPI-shaped backends on :8001 (recommendation) and :8002 (campaign).
+"""Stub of the FastAPI campaign_manager on :8002 (the only API the admin UI calls).
 
 Mirrors the exact JSON wire format of the real services (Decimal → strings,
 UUID ids, ISO datetimes) so the frontend live-mode wiring can be verified
@@ -99,6 +99,8 @@ CAMPAIGNS = [
         # удалить нельзя (409), в архив тоже (DRAFT).
         "campaign_id": str(uuid.uuid4()),
         "name": "Кафе черновик с историей (live)",
+        # B51: часть децилей «массового» сегмента, своя шкала ставок и
+        # каналы — правка черновика не должна их менять.
         "target_segment_ids": [5, 6],
         "cashback_rate": "4.00",
         "min_transaction_amount": "300.00",
@@ -108,8 +110,9 @@ CAMPAIGNS = [
         "start_date": iso(NOW + timedelta(days=3)),
         "end_date": iso(NOW + timedelta(days=33)),
         "allowed_channels": ["POS"],
-        "require_existing_behavior": False,
-        "rate_tiers": None,
+        "require_existing_behavior": True,
+        "rate_tiers": [{"min_amount": "0", "max_amount": "1000", "rate": "4.00"},
+                       {"min_amount": "1000", "rate": "6.00"}],
         "mcc_codes": ["5814"],
     },
     {
@@ -217,7 +220,8 @@ FUNNEL_STEPS = [
 
 MATRIX = [
     {"segment_id": seg, "mcc_code": mcc, "impressions": 800 + seg * 100,
-     "accepted": int((800 + seg * 100) * rate), "ctr": rate}
+     "accepted": int((800 + seg * 100) * rate), "ctr": rate,
+     "converted": int((800 + seg * 100) * rate * 0.6)}
     for seg in range(1, 11)
     for mcc, rate in [("5411", 0.55 + 0.02 * seg), ("5912", 0.30 + 0.03 * seg), ("5541", 0.20 + 0.01 * seg)]
 ]
@@ -245,40 +249,80 @@ KPIS = {
     "budget": "1500000.00",
     "avg_ctr": 0.184,
     "trends": {"reach": 8.2, "spent": -3.1, "ctr": 5.8},
+    "accrued": "52300.00",
     "has_data": True,
 }
 
-EXPERIMENTS = [
-    {
+def analytics_empty(name, q):
+    """Успешный ответ «данных нет» — форма ответа сервиса без строк."""
+    period = int((q.get("period") or ["30"])[0])
+    campaign_id = (q.get("campaign_id") or [None])[0]
+    if name == "kpis":
+        return {**KPIS, "reach": 0, "spent": "0", "avg_ctr": 0.0, "accrued": "0",
+                "trends": {"reach": None, "spent": None, "ctr": None}, "has_data": False}
+    if name == "funnel":
+        return {"campaign_id": campaign_id, "period_days": period,
+                "steps": [{**s, "count": 0, "drop_off_pct": 0.0} for s in FUNNEL_STEPS]}
+    if name == "daily-trend":
+        return {"campaign_id": campaign_id, "period_days": period, "points": []}
+    return []
+
+
+def _experiment(name, days_ago, control, treatment, stats):
+    """Эксперимент стаба; ``stats`` — (n, successes) контроля и теста, z, p, CI."""
+    exp = {
         "experiment_id": str(uuid.uuid4()),
-        "name": "LightGBM vs SVD-baseline (ranking)",
+        "name": name,
         "status": "ACTIVE",
         "target_metric": "acceptance_rate",
-        "start_date": iso(NOW - timedelta(days=21)),
+        "start_date": iso(NOW - timedelta(days=days_ago)),
         "end_date": None,
+        # Контроль — явная роль (B34), не первый по алфавиту.
         "variants": [
-            {"variant_id": str(uuid.uuid4()), "name": "control",
-             "traffic_weight": 0.5, "strategy_class": "SVDRanker",
-             "strategy_params": None},
-            {"variant_id": str(uuid.uuid4()), "name": "treatment",
-             "traffic_weight": 0.5, "strategy_class": "LightGBMRanker",
-             "strategy_params": None},
+            {"variant_id": str(uuid.uuid4()), "name": vname,
+             "traffic_weight": 0.5, "strategy_class": strategy,
+             "strategy_params": None, "is_control": is_control}
+            for vname, strategy, is_control in (control + (True,), treatment + (False,))
         ],
-    },
+    }
+    AB_STATS[exp["experiment_id"]] = stats
+    return exp
+
+
+AB_STATS: dict[str, dict] = {}
+EXPERIMENTS = [
+    _experiment("LightGBM vs SVD-baseline (ranking)", 21,
+                ("control", "SVDRanker"), ("treatment", "LightGBMRanker"),
+                {"control": (1000, 82), "treatment": (1000, 104),
+                 "z": 2.31, "p_value": 0.0209, "ci": [0.0033, 0.0407]}),
+    # B34: значимо, но тест хуже — UI не должен советовать «катить в прод».
+    _experiment("Промо-ранкер v2 vs v1", 14,
+                ("ranker-v1", "PromoRankerV1"), ("ranker-v2", "PromoRankerV2"),
+                {"control": (1000, 120), "treatment": (1000, 85),
+                 "z": -2.59, "p_value": 0.0096, "ci": [-0.0613, -0.0087]}),
 ]
 
+
 def experiment_results(exp):
-    c, t = exp["variants"][0], exp["variants"][1]
+    st = AB_STATS[exp["experiment_id"]]
+    c = next(v for v in exp["variants"] if v["is_control"])
+    t = next(v for v in exp["variants"] if not v["is_control"])
+
+    def side(v, key):
+        n, ok = st[key]
+        return {"variant_id": v["variant_id"], "name": v["name"],
+                "n": n, "successes": ok, "rate": ok / n}
+
+    control, treatment = side(c, "control"), side(t, "treatment")
+    diff = round(treatment["rate"] - control["rate"], 6)
     return {
         "experiment_id": exp["experiment_id"],
         "target_metric": exp["target_metric"],
-        "control":   {"variant_id": c["variant_id"], "name": c["name"],
-                      "n": 1000, "successes": 82, "rate": 0.082},
-        "treatment": {"variant_id": t["variant_id"], "name": t["name"],
-                      "n": 1000, "successes": 104, "rate": 0.104},
-        "diff": 0.022, "z": 2.31, "p_value": 0.0209,
-        "confidence_interval": [0.0033, 0.0407],
+        "control": control, "treatment": treatment,
+        "diff": diff, "z": st["z"], "p_value": st["p_value"],
+        "confidence_interval": st["ci"],
         "significance": "significant",
+        "winner": "treatment" if diff > 0 else "control",
     }
 
 RECOMMENDATION = {
@@ -399,14 +443,14 @@ MCC_REF = [
     {"code": "5912", "name": "Аптеки",              "icon": "pill"},
     {"code": "5541", "name": "АЗС",                 "icon": "fuel"},
     {"code": "5812", "name": "Рестораны",           "icon": "utensils"},
-    {"code": "5999", "name": "Прочая розница",      "icon": "store"},
+    {"code": "5311", "name": "Универмаги",          "icon": "store"},
     {"code": "7011", "name": "Отели",               "icon": "hotel"},
     {"code": "4111", "name": "Транспорт",           "icon": "bus"},
-    {"code": "5045", "name": "Электроника",         "icon": "laptop"},
-    {"code": "5600", "name": "Одежда",              "icon": "shirt"},
+    {"code": "5732", "name": "Электроника",         "icon": "laptop"},
+    {"code": "5651", "name": "Одежда",              "icon": "shirt"},
     {"code": "7832", "name": "Кинотеатры",          "icon": "clapperboard"},
-    {"code": "5251", "name": "DIY / Строительство", "icon": "hammer"},
-    {"code": "5122", "name": "Косметика",           "icon": "sparkles"},
+    {"code": "5814", "name": "Фастфуд",             "icon": "sandwich"},
+    {"code": "5942", "name": "Книги",               "icon": "book-open"},
 ]
 
 # ── Пользователи админки и сессии (этап B, STAGE_B_CONTRACT §2–§5) ──────────
@@ -473,10 +517,13 @@ SSE_STREAMS = set()    # открытые потоки (threading.Event на п�
 THROTTLE = {}          # ключ → [счётчик, начало окна]
 CONTROL = {"refresh_delay_ms": 0, "session_store_down": False, "sse_stats_event": True,
            # «Redis serving-пути недоступен»: PUT /ml-limits → 503, снапшот не обновляется.
-           "ml_limits_publish_down": False}
+           "ml_limits_publish_down": False,
+           # Аналитика (B10/B50): эндпоинты (kpis, funnel, …), которые отвечают
+           # 500, и те, что отдают «пусто» — UI должен различать эти случаи.
+           "analytics_fail": [], "analytics_empty": []}
 TRACE = {              # наблюдаемые побочные эффекты — для E2E (/__stub/state)
     "refresh_ok": 0, "refresh_reuse": 0, "logout_tokens": [],
-    "sse_tokens": [], "sse_connects": [], "explain_calls": [], "rec_calls": 0,
+    "sse_tokens": [], "sse_connects": [], "explain_calls": [],
     # Опубликованный снапшот ML-лимитов (то, что видит R7) и число публикаций.
     "ml_limits_snapshot": ml_limits_snapshot(), "ml_limits_publishes": 0,
 }
@@ -758,6 +805,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._explain(m.group(1))
         if p == "/ml-limits":
             return self._send(200, ML_LIMITS)
+        m = re.fullmatch(r"/analytics/([a-z-]+)", p)
+        if m and m.group(1) in CONTROL["analytics_fail"]:
+            return self._send(500, {"detail": "Internal Server Error"})
+        if m and m.group(1) in CONTROL["analytics_empty"]:
+            return self._send(200, analytics_empty(m.group(1), q))
         if p == "/analytics/kpis":
             seg = (q.get("segment_id") or [None])[0]
             # Сегмент-фильтр сужает охват — цифры меняются (фаза 24).
@@ -1026,11 +1078,13 @@ class Handler(BaseHTTPRequestHandler):
         email = str(body.get("email") or "").lower()
         if user_by_email(email):
             return self._send(409, {"detail": "email already registered"})
+        if len(body.get("password") or "") < 12:
+            return self._send(422, {"detail": "password must be at least 12 characters"})
         user = {"user_id": str(uuid.uuid4()), "email": email,
                 "full_name": body["full_name"], "role": role,
                 "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-                "must_change_password": False,
-                "_password": body.get("password", "x"), "_ver": 0}
+                "must_change_password": True,      # пароль задал админ — временный
+                "_password": body["password"], "_ver": 0}
         ADMIN_USERS.append(user)
         return self._send(201, public_user(user))
 
@@ -1269,27 +1323,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"detail": "unknown stub control"})
 
 
-class RecHandler(Handler):
-    """recommendation_api: serving и explain принимают только сервисные
-    токены (iss mobile-api / campaign-manager, SERVICE_JWT_SECRET) — админский
-    access-токен здесь 401 (контракт §6). Админка сюда не ходит."""
-    service = "recommendation"
-
-    def do_GET(self):
-        p = urlparse(self.path).path
-        if p == "/health/live":
-            return self._send(200, {"status": "ok"})
-        if re.fullmatch(r"/recommendations/[^/]+(/explain)?", p):
-            TRACE["rec_calls"] += 1
-            return self._unauthorized("invalid or expired token")
-        return self._send(404, {"detail": "not found"})
-
-    def do_POST(self):
-        return self._send(404, {"detail": "not found"})
-
-    do_PUT = do_PATCH = do_DELETE = do_POST
-
-
 def serve(port, handler):
     srv = ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1297,12 +1330,10 @@ def serve(port, handler):
 
 
 if __name__ == "__main__":
-    # Порты переопределяемы (локальные прогоны рядом с живым стеком);
-    # vite-прокси берёт цели из CAMPAIGN_API_TARGET / RECOMMENDATION_API_TARGET.
+    # Порт переопределяем (локальные прогоны рядом с живым стеком);
+    # vite-прокси берёт цель из CAMPAIGN_API_TARGET.
     campaign_port = int(os.environ.get("STUB_CAMPAIGN_PORT", "8002"))
-    rec_port = int(os.environ.get("STUB_RECOMMENDATION_PORT", "8001"))
     serve(campaign_port, Handler)
-    serve(rec_port, RecHandler)
     threading.Thread(target=republish_ml_limits_forever, daemon=True).start()
-    print(f"stub backends on :{rec_port} (rec) and :{campaign_port} (campaign)", flush=True)
+    print(f"stub campaign_manager on :{campaign_port}", flush=True)
     threading.Event().wait()

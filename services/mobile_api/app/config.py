@@ -1,4 +1,5 @@
 """Pydantic-settings configuration for the Mobile BFF."""
+
 from __future__ import annotations
 
 import json
@@ -10,10 +11,16 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # B19: публичные значения-заглушки (прежние дефолты config.py, compose,
 # .env.example) — с ними сервис не стартует, даже если длина достаточна.
-KNOWN_DEFAULT_SECRETS = frozenset({
-    "dev-secret-change-me", "please-change-me", "change-me", "changeme",
-    "secret", "test-secret",
-})
+KNOWN_DEFAULT_SECRETS = frozenset(
+    {
+        "dev-secret-change-me",
+        "please-change-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "test-secret",
+    }
+)
 MIN_SECRET_BYTES = 32
 
 
@@ -21,7 +28,9 @@ class Settings(BaseSettings):
     # hide_input_in_errors: отвергнутый секрет не попадает в текст ошибки
     # валидации (а значит, и в лог упавшего старта).
     model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", hide_input_in_errors=True,
+        env_file=".env",
+        extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # ---- API --------------------------------------------------------
@@ -63,6 +72,8 @@ class Settings(BaseSettings):
     # ---- Behaviour --------------------------------------------------
     accepted_offer_key_fmt: str = "accepted_offers:{user_id}:{mcc_code}"
     snooze_days: int = 3
+    # B52: период sweep'а истёкших офферов (PENDING/SNOOZE → EXPIRED).
+    offer_expiry_sweep_seconds: int = 300
     cdn_base_url: str = "https://cdn.cashback.example.com/icons"
     deeplink_template: str = "cashback://offer/{recommendation_id}"
     default_top_k: int = 5
@@ -87,8 +98,7 @@ class Settings(BaseSettings):
         # MOBILE_JWT_SECRET знает и IdP (а в демо — каждый, у кого есть .env
         # для минтинга): совпади ключи, он подписал бы service-токен и ходил
         # бы в recommendation_api за любого пользователя мимо проверок BFF.
-        if (self.mobile_jwt_secret.get_secret_value()
-                == self.service_jwt_secret.get_secret_value()):
+        if self.mobile_jwt_secret.get_secret_value() == self.service_jwt_secret.get_secret_value():
             raise ValueError("MOBILE_JWT_SECRET and SERVICE_JWT_SECRET must differ")
         return self
 
@@ -109,11 +119,12 @@ class Settings(BaseSettings):
         # main.py разрешает credentials; "*" вместе с ними отдал бы ответы
         # любому сайту (B36) — только явные origin.
         if "*" in value:
-            raise ValueError("'*' is not allowed (credentials are enabled); "
-                             "list explicit origins")
+            raise ValueError(
+                "'*' is not allowed (credentials are enabled); " "list explicit origins"
+            )
         return value
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    return Settings()  # type: ignore[call-arg]  # обязательные поля — из окружения

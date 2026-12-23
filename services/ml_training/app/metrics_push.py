@@ -7,13 +7,19 @@ observability-стеком (`docker-compose.observability.yml`), Prometheus
 
 Отсутствие gateway не должно ронять обучение — все ошибки глотаются
 с warning-логом.
+
+B44: push — POST (``pushadd_to_gateway``): заменяются только метрики,
+переданные в этом вызове. PUT (``push_to_gateway``) заменял всю группу
+job'а — пуш без PSI или без версии модели стирал прежние значения
+(алерт ModelDriftDetected и панель версии гасли).
 """
+
 from __future__ import annotations
 
 import os
 
 import structlog
-from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
+from prometheus_client import CollectorRegistry, Gauge, pushadd_to_gateway
 
 log = structlog.get_logger("ml.metrics")
 
@@ -28,7 +34,7 @@ def push_ml_metrics(
     gateway_url: str | None = None,
 ) -> bool:
     """Отправить итог промоушена: PSI (алерт ModelDriftDetected) и вердикт."""
-    url = gateway_url or os.getenv("PUSHGATEWAY_URL", "http://pushgateway:9091")
+    url = gateway_url or os.getenv("PUSHGATEWAY_URL") or "http://pushgateway:9091"
     registry = CollectorRegistry()
 
     if max_psi is not None:
@@ -52,9 +58,8 @@ def push_ml_metrics(
         ).set(float(model_version))
 
     try:
-        push_to_gateway(url, job=JOB_NAME, registry=registry)
-        log.info("ml_metrics_pushed", gateway=url,
-                 max_psi=max_psi, promoted=promoted)
+        pushadd_to_gateway(url, job=JOB_NAME, registry=registry)
+        log.info("ml_metrics_pushed", gateway=url, max_psi=max_psi, promoted=promoted)
         return True
     except Exception as exc:  # noqa: BLE001 — метрики не важнее обучения
         log.warning("pushgateway_unavailable", gateway=url, error=str(exc))

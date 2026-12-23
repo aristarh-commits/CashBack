@@ -11,6 +11,7 @@ Allowed transitions (chapter 3.2)::
 Any other ``(state, action)`` combination raises
 :class:`InvalidTransition` and the API surfaces a ``409 Conflict``.
 """
+
 from __future__ import annotations
 
 from typing import Final
@@ -24,8 +25,8 @@ ACTIONS: Final[tuple[str, ...]] = ("activate", "pause", "complete")
 
 # (current_status, action) → new_status
 TRANSITIONS: dict[tuple[str, str], str] = {
-    ("DRAFT", "activate"):  "ACTIVE",
-    ("ACTIVE", "pause"):    "PAUSED",
+    ("DRAFT", "activate"): "ACTIVE",
+    ("ACTIVE", "pause"): "PAUSED",
     ("ACTIVE", "complete"): "COMPLETED",
     ("PAUSED", "activate"): "ACTIVE",
     ("PAUSED", "complete"): "COMPLETED",
@@ -38,9 +39,7 @@ class InvalidTransition(ValueError):
     def __init__(self, current: str, action: str) -> None:
         self.current = current
         self.action = action
-        super().__init__(
-            f"cannot {action} a campaign in state {current!r}"
-        )
+        super().__init__(f"cannot {action} a campaign in state {current!r}")
 
 
 def transition(current: str, action: str) -> str:

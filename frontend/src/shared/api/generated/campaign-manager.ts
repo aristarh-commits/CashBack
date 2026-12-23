@@ -861,11 +861,18 @@ export interface components {
             /** Target Metric */
             target_metric: string;
             treatment: components["schemas"]["ABVariantStats"];
+            /** Winner */
+            winner?: string | null;
             /** Z */
             z?: number | null;
         };
         /** ABVariantCreate */
         ABVariantCreate: {
+            /**
+             * Is Control
+             * @default false
+             */
+            is_control: boolean;
             /** Name */
             name: string;
             /** Strategy Class */
@@ -879,6 +886,11 @@ export interface components {
         };
         /** ABVariantResponse */
         ABVariantResponse: {
+            /**
+             * Is Control
+             * @default false
+             */
+            is_control: boolean;
             /** Name */
             name: string;
             /** Strategy Class */
@@ -1034,7 +1046,11 @@ export interface components {
             /** Spent Today */
             spent_today: string;
         };
-        /** CampaignCreate */
+        /**
+         * CampaignCreate
+         * @description Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой
+         *     итоговое состояние черновика (``merged_draft``), своих правил у него нет.
+         */
         CampaignCreate: {
             /** Allowed Channels */
             allowed_channels?: string[];
@@ -1066,9 +1082,7 @@ export interface components {
             /** Name */
             name: string;
             /** Rate Tiers */
-            rate_tiers?: {
-                [key: string]: unknown;
-            }[] | null;
+            rate_tiers?: components["schemas"]["RateTier"][] | null;
             /**
              * Require Existing Behavior
              * @default false
@@ -1086,7 +1100,11 @@ export interface components {
             /** Target Segment Ids */
             target_segment_ids: number[];
         };
-        /** CampaignResponse */
+        /**
+         * CampaignResponse
+         * @description Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
+         *     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).
+         */
         CampaignResponse: {
             /** Allowed Channels */
             allowed_channels?: string[];
@@ -1094,7 +1112,6 @@ export interface components {
             archived_at?: string | null;
             /**
              * Auto Pause
-             * @description Kept for compatibility, no longer changes behaviour: once today's accruals reach daily_limit the campaign stops paying for the rest of the UTC day (status unchanged).
              * @default true
              */
             auto_pause: boolean;
@@ -1239,6 +1256,9 @@ export interface components {
         /**
          * CampaignUpdate
          * @description Partial update for ``PATCH /campaigns/{id}`` — DRAFT campaigns only.
+         *
+         *     Only the types are checked here; the rules (and nulls in fields that
+         *     cannot be empty) are checked by ``CampaignCreate`` on the merged state.
          */
         CampaignUpdate: {
             /** Allowed Channels */
@@ -1264,9 +1284,7 @@ export interface components {
             /** Name */
             name?: string | null;
             /** Rate Tiers */
-            rate_tiers?: {
-                [key: string]: unknown;
-            }[] | null;
+            rate_tiers?: components["schemas"]["RateTier"][] | null;
             /** Require Existing Behavior */
             require_existing_behavior?: boolean | null;
             /** Rfm Max */
@@ -1363,6 +1381,11 @@ export interface components {
         };
         /** KpiResponse */
         KpiResponse: {
+            /**
+             * Accrued
+             * @default 0
+             */
+            accrued: string;
             /** Avg Ctr */
             avg_ctr: number;
             /** Budget */
@@ -1380,23 +1403,18 @@ export interface components {
             spent: string;
             trends: components["schemas"]["KpiTrends"];
         };
-        /** KpiTrends */
+        /**
+         * KpiTrends
+         * @description % к предыдущему периоду той же длины; null — база слишком мала для
+         *     сравнения (меньше ``MIN_TREND_BASE`` наблюдений в одном из периодов, B11).
+         */
         KpiTrends: {
-            /**
-             * Ctr
-             * @default 0
-             */
-            ctr: number;
-            /**
-             * Reach
-             * @default 0
-             */
-            reach: number;
-            /**
-             * Spent
-             * @default 0
-             */
-            spent: number;
+            /** Ctr */
+            ctr?: number | null;
+            /** Reach */
+            reach?: number | null;
+            /** Spent */
+            spent?: number | null;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -1485,6 +1503,23 @@ export interface components {
             /** Limits */
             limits?: components["schemas"]["MlLimitItem-Input"][] | null;
         };
+        /**
+         * RateTier
+         * @description Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,
+         *     max_amount]``; ``max_amount`` null — без верхней границы. Нечисловая
+         *     ставка ломала бы ``calculate_cashback`` на каждой покупке по кампании.
+         */
+        RateTier: {
+            /** Max Amount */
+            max_amount?: number | string | null;
+            /**
+             * Min Amount
+             * @default 0
+             */
+            min_amount: number | string;
+            /** Rate */
+            rate: number | string;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -1501,6 +1536,11 @@ export interface components {
         SegmentMatrixCell: {
             /** Accepted */
             accepted: number;
+            /**
+             * Converted
+             * @default 0
+             */
+            converted: number;
             /** Ctr */
             ctr: number;
             /** Impressions */
@@ -2661,7 +2701,10 @@ export interface operations {
     };
     experiment_results_experiments__experiment_id__results_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description variant to compare with the control (default: the first non-control by name) */
+                treatment_id?: string | null;
+            };
             header?: never;
             path: {
                 experiment_id: string;

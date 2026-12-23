@@ -15,6 +15,7 @@ Used by ``tests/e2e/test_full_cashback_cycle.py`` (live stack) and by
 ``tests/integration/test_listener_avro_accrual.py``, which proves against
 real Kafka + Schema Registry that the listener accrues on these records.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -24,7 +25,10 @@ from typing import Any, Iterable
 
 SCHEMA_PATH = (
     Path(__file__).resolve().parents[2]
-    / "infrastructure" / "kafka" / "schemas" / "transaction_event.avsc"
+    / "infrastructure"
+    / "kafka"
+    / "schemas"
+    / "transaction_event.avsc"
 )
 
 
@@ -76,12 +80,14 @@ def publish_transactions(
     key_serializer = StringSerializer("utf_8")
     ctx = SerializationContext(topic, MessageField.VALUE)
     # Same compression as the simulator (the listener must read zstd, B18).
-    producer = Producer({
-        "bootstrap.servers": bootstrap_servers,
-        "compression.type": "zstd",
-        "acks": "all",
-        "client.id": "cashback-tests",
-    })
+    producer = Producer(
+        {
+            "bootstrap.servers": bootstrap_servers,
+            "compression.type": "zstd",
+            "acks": "all",
+            "client.id": "cashback-tests",
+        }
+    )
 
     errors: list[str] = []
 

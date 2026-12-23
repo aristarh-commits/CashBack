@@ -64,4 +64,5 @@ Inference side (`services/recommendation_api/app/model_registry.py`):
   `services/ml_training/app/promote_model.py` (transitions).
 * `services/recommendation_api/app/model_registry.py` — `ModelWatcher`.
 * `helm/cashback/templates/cronjob-ml-retrain.yaml` — production schedule.
-* `services/etl/dags/ml_retrain_pipeline.py` — Airflow-driven retrain.
+* `python -m app.cli train-all` / `rollback` — the retraining pipeline and
+  manual rollback (the Airflow DAG was removed in B44, see ADR-0010).

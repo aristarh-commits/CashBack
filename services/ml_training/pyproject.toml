@@ -53,12 +53,10 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["app.trainer", "app.psi", "app.data_loader"]
+# Весь сервис, без исключений (B48): непокрытый модуль должен быть виден.
+source = ["app"]
 branch = true
-omit = [
-    "tests/*",
-    "alembic/*",
-]
+omit = ["tests/*"]
 
 [tool.coverage.report]
 fail_under = 85

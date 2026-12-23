@@ -310,6 +310,7 @@ A/B-модуля.
    фронтовый адаптер `explanationFromApi` заполняет колонку «значение»
    (форматирование по типу признака: суммы — ₽, ratio — %, счётчики — шт.).
 6. ml_training: таск `compute_online_metrics` в DAG `ml_retrain_pipeline`
+   (DAG удалён в B44 — переобучение идёт CLI `train-all`, ADR-0010)
    (или отдельный ежедневный DAG): CTR по `model_version` за сутки →
    MLflow `log_metric(online_ctr, step=date)`; экспорт `last_psi` и
    `online_ctr` в Prometheus (для алерта из фазы 17).
@@ -375,7 +376,7 @@ SSE проще (нет upgrade, работает через nginx из коро�
    `campaign-manager-sse`, события `{type: 'stats', campaign_id,
    budget_spent, accepted_delta}` с батчингом раз в 2 с; heartbeat-комментарий
    каждые 15 с (иначе nginx рвёт idle-соединение); `proxy_buffering off` для
-   `/api/campaigns/events/` в `frontend/nginx.conf`.
+   `/api/campaigns/events/` в `frontend/nginx/default.conf.template`.
 2. Фронтенд: `useEventStream` (EventSource + invalidateQueries по
    `campaignKeys.all` с дебаунсом) — активен только в live-режиме; индикатор
    «обновлено N с назад» в TopBar.

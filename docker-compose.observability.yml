@@ -96,7 +96,9 @@ services:
       - "3001:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      # Applied when the grafana-data volume is created; later —
+      # `grafana cli admin reset-admin-password` in the container.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run make env}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
