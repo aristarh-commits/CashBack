@@ -923,30 +923,97 @@ _INSERT_ACCRUAL_SQL = """
 """
 
 
-def seed_accruals(
-    cur,
-    recs: list[dict[str, Any]],
-    rng: random.Random,
-) -> tuple[int, Decimal, int]:
-    """Для ACCEPTED-рекомендаций ~60% «закрылись покупкой» → начисление.
+# Покупки шага 3/7 по принятым и ещё не оплаченным офферам. Оффер — тот, что
+# выбрал бы движок (AccrualEngine.find_offer): действовал в момент покупки,
+# последний принятый; если он уже оплачен, покупка ничего не приносит.
+_OFFER_PURCHASES_SQL = """
+    SELECT p.tx, p.at, p.amount, p.user_id::text, p.mcc,
+           o.recommendation_id::text, o.campaign_id::text
+      FROM unnest(%s::text[], %s::uuid[], %s::text[], %s::numeric[], %s::float8[])
+           AS raw(tx, user_id, mcc, amount, epoch)
+     CROSS JOIN LATERAL (SELECT raw.tx, raw.user_id, raw.mcc, raw.amount,
+                                to_timestamp(raw.epoch) AS at) p
+     CROSS JOIN LATERAL (
+            SELECT r.recommendation_id, r.campaign_id
+              FROM recommendations r
+             WHERE r.user_id = p.user_id
+               AND r.mcc_code = p.mcc::bpchar
+               AND r.response_status = 'ACCEPTED'
+               AND date_trunc('second', r.responded_at) <= p.at
+               AND r.expires_at > p.at
+             ORDER BY r.responded_at DESC, r.recommendation_id DESC
+             LIMIT 1
+     ) o
+     WHERE calculate_cashback(o.campaign_id, p.mcc, p.amount) > 0
+       AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                        WHERE a.recommendation_id = o.recommendation_id
+                           OR a.transaction_id = p.tx)
+     ORDER BY p.at, p.tx
+"""
 
-    Покупка — после принятия оффера и до его истечения, на сумму не ниже
-    минимума категории; дальше всё как у движка начислений (B45, B21, B22):
-    кампания положена клиенту в момент покупки (eligible_campaigns),
-    кэшбэк — calculate_cashback, дневной лимит и остаток бюджета — без
-    частичных выплат (иначе отказ; UPDATE не выводит budget_spent за
-    budget_total — CHECK ck_campaign_budget). Начисление ссылается на свою
-    рекомендацию. Покупки идут по времени, и budget_spent растёт с каждым
-    начислением — следующая проверка видит и остаток бюджета, и расход
-    кампании за сутки. Остальные условия eligible_campaigns выполнены по
-    построению (оффер выдан положенной кампании), поэтому отказ — это
-    бюджет или дневной лимит. Возвращает (начислений, сумма, отказов).
-    """
-    log("  + cashback_accruals (для части ACCEPTED — покупка по офферу)")
+
+class OfferPurchase(NamedTuple):
+    transaction_id: str
+    at: datetime
+    amount: Decimal
+    user_id: str
+    mcc: str
+    rec_id: str
+    campaign_id: str
+
+
+def load_offer_purchases(
+    cur, ch: tuple[str, str, str, str], users: list[tuple[str, int]]
+) -> list[OfferPurchase]:
+    """Демо-покупки (шаг 3/7), за которые движок начислил бы кэшбэк.
+
+    Они лежат сразу в ClickHouse, мимо Kafka и transaction_listener. Без
+    начислений за них ночная сверка (services/etl/app/reconcile.py) на
+    демо-данных сообщала бы о неоплаченных покупках. Берутся офферы всех
+    демо-пользователей, а не только созданные этим запуском: транзакции могли
+    появиться позже рекомендаций (ClickHouse был недоступен)."""
+    cur.execute(
+        """
+        SELECT r.user_id::text, r.mcc_code::text, floor(extract(epoch FROM r.responded_at))::bigint
+          FROM recommendations r
+         WHERE r.user_id = ANY(%s::uuid[]) AND r.response_status = 'ACCEPTED'
+           AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                            WHERE a.recommendation_id = r.recommendation_id)
+        """,
+        ([uid for uid, _ in users],),
+    )
+    offers = cur.fetchall()
+    if not offers:
+        return []
+    pairs = {(uid, mcc) for uid, mcc, _since in offers}
+    since = min(accepted for _uid, _mcc, accepted in offers)
+    payload = ch_exec(
+        *ch,
+        "SELECT transaction_id, toString(user_id), toString(mcc_code), toString(amount), "
+        "toUnixTimestamp(transaction_date) FROM transactions_raw "
+        "WHERE startsWith(transaction_id, 'tx-demo-') "
+        f"AND transaction_date >= toDateTime({since}) FORMAT TSV",
+    )
+    rows = [line.split("\t") for line in payload.splitlines()]
+    rows = [row for row in rows if (row[1], row[2]) in pairs]
+    cur.execute(
+        _OFFER_PURCHASES_SQL,
+        [[row[column] for row in rows] for column in range(5)],
+    )
+    return [OfferPurchase(*row) for row in cur.fetchall()]
+
+
+def _purchases_without_history(
+    recs: list[dict[str, Any]], paid: set[str], rng: random.Random
+) -> list[OfferPurchase]:
+    """Покупки, которых нет в transactions_raw: ~60% принятых офферов.
+
+    Каждая — после принятия оффера и до его истечения, на сумму не ниже
+    минимума категории."""
     now = datetime.now(UTC)
-    purchases: list[tuple[datetime, dict[str, Any], Decimal, str]] = []
+    purchases = []
     for rec in recs:
-        if rec["status"] != "ACCEPTED":
+        if rec["status"] != "ACCEPTED" or rec["rec_id"] in paid:
             continue
         if rng.random() > 0.6:
             continue  # 40% accepted-offer'ов не дошли до покупки
@@ -957,36 +1024,68 @@ def seed_accruals(
         purchased_at = start + timedelta(seconds=rng.uniform(0, (end - start).total_seconds()))
         low = max(Decimal("500"), Decimal(rec["min_amount"] or 0))
         amount = Decimal(str(round(rng.uniform(float(low), float(max(low * 4, 12000))), 2)))
-        status = "PAID" if rng.random() < 0.7 else "PENDING"
-        purchases.append((purchased_at, rec, amount, status))
-    purchases.sort(key=lambda purchase: purchase[0])
-
-    campaign_ids = sorted({rec["campaign_id"] for _at, rec, _a, _s in purchases})
-    if campaign_ids:
-        # FOR UPDATE: бюджет и дневной расход не изменят параллельные
-        # начисления до COMMIT.
-        cur.execute(
-            "SELECT campaign_id FROM cashback_campaigns "
-            "WHERE campaign_id = ANY(%s::uuid[]) ORDER BY campaign_id FOR UPDATE",
-            (campaign_ids,),
+        purchases.append(
+            OfferPurchase(
+                f"tx-acc-{uuid.uuid4().hex[:12]}",
+                purchased_at,
+                amount,
+                rec["user_id"],
+                rec["mcc"],
+                rec["rec_id"],
+                rec["campaign_id"],
+            )
         )
+    return sorted(purchases, key=lambda purchase: purchase.at)
 
-    accrued, total, refused = 0, Decimal("0"), 0
-    for purchased_at, rec, amount, status in purchases:
+
+def seed_accruals(
+    cur,
+    recs: list[dict[str, Any]],
+    purchases: list[OfferPurchase],
+    rng: random.Random,
+) -> tuple[int, Decimal, int]:
+    """Начисления по принятым офферам → (начислений, сумма, отказов).
+
+    Сначала — за покупки из ClickHouse (``load_offer_purchases``), затем часть
+    оставшихся офферов ``recs`` «закрывается» покупкой, которой в истории нет.
+
+    Дальше всё как у движка начислений (B45, B21, B22): кампания положена
+    клиенту в момент покупки (eligible_campaigns), кэшбэк —
+    calculate_cashback, дневной лимит и остаток бюджета — без частичных
+    выплат (иначе отказ; UPDATE не выводит budget_spent за budget_total —
+    CHECK ck_campaign_budget). Начисление ссылается на свою рекомендацию, на
+    оффер — одно. budget_spent растёт с каждым начислением — следующая
+    проверка видит и остаток бюджета, и расход кампании за сутки.
+    """
+    log("  + cashback_accruals (для части ACCEPTED — покупка по офферу)")
+    # FOR UPDATE: бюджет и дневной расход не изменят параллельные начисления
+    # до COMMIT.
+    cur.execute(
+        "SELECT campaign_id FROM cashback_campaigns "
+        "WHERE campaign_id = ANY(%s::uuid[]) ORDER BY campaign_id FOR UPDATE",
+        (sorted({r["campaign_id"] for r in recs} | {p.campaign_id for p in purchases}),),
+    )
+    paid: set[str] = set()
+    total, refused = Decimal("0"), 0
+
+    def pay(purchase: OfferPurchase) -> None:
+        nonlocal total, refused
+        if purchase.rec_id in paid:
+            return  # на оффер — одно начисление
         cur.execute(
             _ACCRUAL_CHECK_SQL,
             {
-                "user_id": rec["user_id"],
-                "campaign_id": rec["campaign_id"],
-                "mcc": rec["mcc"],
-                "amount": amount,
-                "at": purchased_at,
+                "user_id": purchase.user_id,
+                "campaign_id": purchase.campaign_id,
+                "mcc": purchase.mcc,
+                "amount": purchase.amount,
+                "at": purchase.at,
             },
         )
         row = cur.fetchone()
         if row is None:
-            refused += 1  # бюджет или дневной лимит уже выбраны
-            continue
+            refused += 1
+            return
         remaining, daily_limit, spent_today, cashback = row
         if (
             cashback <= 0
@@ -994,32 +1093,37 @@ def seed_accruals(
             or cashback > remaining
         ):
             refused += 1
-            continue
+            return
         cur.execute(
             _INSERT_ACCRUAL_SQL,
             (
                 str(uuid.uuid4()),
-                rec["user_id"],
-                rec["campaign_id"],
-                rec["rec_id"],
-                f"tx-acc-{uuid.uuid4().hex[:12]}",
-                rec["mcc"],
-                amount,
+                purchase.user_id,
+                purchase.campaign_id,
+                purchase.rec_id,
+                purchase.transaction_id,
+                purchase.mcc,
+                purchase.amount,
                 cashback,
-                status,
-                purchased_at,
+                "PAID" if rng.random() < 0.7 else "PENDING",
+                purchase.at,
             ),
         )
         if cur.fetchone() is None:
-            continue  # оффер уже оплачен — бюджет не трогаем
+            return  # оффер уже оплачен — бюджет не трогаем
         cur.execute(
             "UPDATE cashback_campaigns SET budget_spent = budget_spent + %s "
             "WHERE campaign_id = %s",
-            (cashback, rec["campaign_id"]),
+            (cashback, purchase.campaign_id),
         )
-        accrued += 1
+        paid.add(purchase.rec_id)
         total += cashback
-    return accrued, total, refused
+
+    for purchase in purchases:
+        pay(purchase)
+    for purchase in _purchases_without_history(recs, paid, rng):
+        pay(purchase)
+    return len(paid), total, refused
 
 
 # ---------------------------------------------------------------------------
@@ -1457,12 +1561,20 @@ def main() -> int:
     )
 
     def do_accruals():
-        n_accruals, total, refused = seed_accruals(cur, recs, rng)
+        note = ""
+        try:
+            purchases = load_offer_purchases(cur, ch, users)
+        except OSError as exc:  # начисления не зависят от ClickHouse
+            purchases = []
+            note = (
+                f"; ClickHouse не ответил ({type(exc).__name__}): покупки из истории не "
+                "учтены, повторите сидер — иначе их найдёт ночная сверка"
+            )
+        n_accruals, total, refused = seed_accruals(cur, recs, purchases, rng)
         pg.commit()
         return n_accruals, (
             f"+{n_accruals} начислений, budget_spent +{total} "
-            f"(не хватило бюджета или дневного лимита "
-            f"кампании: {refused})"
+            f"(отказов — бюджет, дневной лимит, статус кампании: {refused})" + note
         )
 
     steps.run(

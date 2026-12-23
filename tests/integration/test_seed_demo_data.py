@@ -79,7 +79,7 @@ RFM_RE = (
 )
 ACCRUALS_RE = (
     r"\+(\d+) начислений, budget_spent \+([\d.]+) "
-    r"\(не хватило бюджета или дневного лимита кампании: (\d+)\)"
+    r"\(отказов — бюджет, дневной лимит, статус кампании: (\d+)\)"
 )
 FOREIGN_CAMPAIGN = "Чужая кампания"
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -369,7 +369,7 @@ _ACCRUALS_OFF_THE_LIVE_PATH = """
      WHERE r.recommendation_id IS NULL
         OR r.response_status <> 'ACCEPTED'
         OR (r.user_id, r.campaign_id, r.mcc_code) <> (a.user_id, a.campaign_id, a.mcc_code)
-        OR a.accrued_at <= r.responded_at OR a.accrued_at >= r.expires_at
+        OR a.accrued_at < date_trunc('second', r.responded_at) OR a.accrued_at >= r.expires_at
         OR a.accrued_at > now()
         OR a.cashback_amount <> calculate_cashback(a.campaign_id, a.mcc_code,
                                                    a.transaction_amount)
@@ -547,6 +547,76 @@ def test_rfm_quintiles_formula():
         ("mid", 40, 20, Decimal("5000")),
     ]
     assert seeder.rfm_scores(mixed)["loyal"] > seeder.rfm_scores(mixed)["recent"]
+
+
+def _unpaid_demo_purchases(env) -> list[tuple]:
+    """Демо-покупки, которые движок оплатил бы, а начисления нет, — то, о чём
+    сообщила бы ночная сверка (services/etl/app/reconcile.py)."""
+    rows = [
+        line.split("\t")
+        for line in _ch_query(
+            env.ch_url,
+            "SELECT transaction_id, toString(user_id), toString(mcc_code), toString(amount), "
+            "toUnixTimestamp(transaction_date) FROM transactions_raw FORMAT TSV",
+        ).splitlines()
+    ]
+    with env.pg.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.tx, o.recommendation_id
+              FROM unnest(%s::text[], %s::uuid[], %s::text[], %s::numeric[], %s::float8[])
+                   AS p(tx, user_id, mcc, amount, at)
+             CROSS JOIN LATERAL (
+                    SELECT r.recommendation_id, r.campaign_id FROM recommendations r
+                     WHERE r.user_id = p.user_id AND r.mcc_code = p.mcc
+                       AND r.response_status = 'ACCEPTED'
+                       AND date_trunc('second', r.responded_at) <= to_timestamp(p.at)
+                       AND r.expires_at > to_timestamp(p.at)
+                     ORDER BY r.responded_at DESC LIMIT 1) o
+             CROSS JOIN LATERAL eligible_campaigns(
+                    p.user_id, p.mcc, p.amount, to_timestamp(p.at)) e
+             WHERE e.campaign_id = o.campaign_id
+               AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                WHERE a.recommendation_id = o.recommendation_id)""",
+            [[row[column] for row in rows] for column in range(5)],
+        )
+        return cur.fetchall()
+
+
+def test_demo_purchases_covered_by_accepted_offers_are_paid(stores):
+    """Демо-транзакции идут мимо transaction_listener. Покупка по принятому
+    офферу без начисления — ложная находка ночной сверки."""
+    run = _run_seeder(stores, "--users", "60", "--tx-per-user", "60")
+
+    assert run.rc == 0, run.log
+    from_history = _pg_scalar(
+        stores, "SELECT count(*) FROM cashback_accruals WHERE transaction_id LIKE 'tx-demo-%'"
+    )
+    synthetic = _pg_scalar(
+        stores, "SELECT count(*) FROM cashback_accruals WHERE transaction_id LIKE 'tx-acc-%'"
+    )
+    assert from_history > 0 and synthetic > 0, run.log
+    assert _unpaid_demo_purchases(stores) == []
+    _assert_ledger_like_the_live_path(stores)
+
+
+def test_transactions_seeded_after_offers_are_paid_too(stores):
+    """Первый запуск без ClickHouse, второй — с ним: офферы уже есть, покупки
+    появились только сейчас."""
+    first = _run_seeder(
+        stores, "--users", "60", "--tx-per-user", "60", ch_url=f"http://127.0.0.1:{_closed_port()}"
+    )
+    assert first.rc != 0 and first.steps["7/7"][0] == "OK", first.log
+    assert "ClickHouse не ответил (URLError)" in first.steps["7/7"][1], first.log
+
+    second = _run_seeder(stores, "--users", "60", "--tx-per-user", "60")
+
+    assert second.rc == 0, second.log
+    assert _num(second, "6/7", r"\+(\d+) рекомендаций") == ["0"]
+    n_acc, _total, _refused = _num(second, "7/7", ACCRUALS_RE)
+    assert int(n_acc) > 0, second.log
+    assert _unpaid_demo_purchases(stores) == []
+    _assert_ledger_like_the_live_path(stores)
 
 
 def test_rerun_on_same_stores_changes_nothing(stores):
