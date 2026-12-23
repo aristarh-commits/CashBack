@@ -1,8 +1,8 @@
 # =====================================================================
 # Alert rules — фаза 17 «Надёжность fintech-контура».
 #
-# Восемь правил закрывают пять классов деградаций:
-#   поток данных (lag), горячий путь (latency), деньги (budget, outbox, сверка),
+# Девять правил закрывают пять классов деградаций:
+#   поток данных (lag), горячий путь (latency), деньги (budget, outbox, сверка, DLQ),
 #   ML-качество (PSI, публикуется ml_training в фазе 18), живость (up).
 # =====================================================================
 groups:
@@ -76,6 +76,20 @@ groups:
             начислений оплатил бы, но начисления нет. Список —
             SELECT * FROM unpaid_purchases_open; порядок разбора — README,
             раздел «Ночная сверка».
+
+      - alert: PurchasesDeadLettered
+        # Гаснет через час сам: отложенное при этом никуда не девается.
+        expr: >-
+          sum(increase(transaction_listener_processed_total{outcome="dead_lettered"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Сервис начислений отложил покупки в DLQ"
+          description: >-
+            За час отложено сообщений: {{ $value | printf "%.0f" }}. Кэшбэк по
+            ним не начислен. Список и причины — python -m app.dlq list в
+            transaction-listener; порядок разбора — README, раздел
+            «Отложенные покупки».
 
       - alert: BudgetLedgerMismatch
         expr: max by (campaign_id, name) (abs(campaign_ledger_drift_rub)) > 0

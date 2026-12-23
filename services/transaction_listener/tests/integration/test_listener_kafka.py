@@ -10,6 +10,7 @@ head. Proves, live:
   re-read by a new consumer group, pay nothing more;
 * permanent failures (not Avro, unparsable ``transaction_date``) go to the
   DLQ topic with the raw bytes and the error, the partition moves on;
+  ``app.dlq`` pays them once the cause is gone, exactly once;
 * a Postgres outage in the middle of a batch loses nothing: the done prefix
   is committed, the failed offset is re-read with backoff and every
   purchase is paid exactly once after recovery;
@@ -29,9 +30,11 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from app import dlq
+from app import listener as listener_module
 from app.accrual.engine import AccrualEngine
 from app.config import Settings
-from app.listener import RETRIES, TransactionListener
+from app.listener import RETRIES, PermanentMessageError, TransactionListener
 from app.main import supervise
 from app.outbox import OutboxRelay
 
@@ -259,6 +262,72 @@ async def test_permanent_failures_go_to_the_dlq_and_the_partition_moves_on(stack
     assert b"transaction_date" in headers[1]["dlq.error"]
     assert [h["dlq.source.offset"] for h in headers] == [b"0", b"1"]
     assert {h["dlq.source.topic"] for h in headers} == {stack.settings.transactions_topic.encode()}
+
+
+async def _dlq(stack: Stack, *argv: str) -> int:
+    return await dlq.run(dlq.parse_args(argv), stack.settings)
+
+
+async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeypatch, capsys):
+    """app.dlq: the topic, the registry and the ledger are real. The cause is a
+    bug in the listener: it refuses a purchase that is fine."""
+    seed = stack.seed
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    assert await _dlq(stack, "list") == 0  # no DLQ topic yet
+    assert capsys.readouterr().out == "Отложенных сообщений: 0\n"
+
+    def buggy(evt):
+        raise PermanentMessageError("ошибка в коде")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(listener_module, "parse_transaction", buggy)
+        good = transaction_event(user_id=offer.user_id)
+        await stack.publish(good)
+        await publish_raw(stack.bootstrap, stack.settings.transactions_topic, b"junk")
+        await stack.start_listener()
+        assert await _wait_committed(stack, 2) == 2
+        assert await _dlq(stack, "replay", "0:0") == 1  # the bug is still there
+    assert await seed.accruals(campaign_id=cid) == []
+
+    capsys.readouterr()
+    assert await _dlq(stack, "list") == 0
+    out = capsys.readouterr().out
+    assert "ошибка в коде" in out and f"transaction_id={good['transaction_id']}" in out
+    assert "Отложенных сообщений: 2" in out
+
+    assert await _dlq(stack, "replay", "--all") == 1  # junk stays
+    out = capsys.readouterr().out
+    assert "0:0: обработано — accrued" in out and "0:1: не обработано — " in out
+    [row] = await seed.accruals(campaign_id=cid)
+    assert row.transaction_id == good["transaction_id"]
+
+    assert await _dlq(stack, "replay", "0:0") == 1  # dealt with already
+    assert await _dlq(stack, "close", "0:1", "--reason", "не покупка") == 0
+    capsys.readouterr()
+    assert await _dlq(stack, "list") == 0
+    assert capsys.readouterr().out == "Отложенных сообщений: 0\n"
+    assert len(await seed.accruals(campaign_id=cid)) == 1
+
+
+async def test_dead_letters_do_not_expire(stack):
+    from aiokafka.admin import AIOKafkaAdminClient
+    from aiokafka.admin.config_resource import ConfigResource, ConfigResourceType
+
+    await publish_raw(stack.bootstrap, stack.settings.transactions_topic, b"junk")
+    await stack.start_listener()
+    assert await _wait_committed(stack, 1) == 1
+
+    admin = AIOKafkaAdminClient(bootstrap_servers=stack.bootstrap)
+    await admin.start()
+    try:
+        [response] = await admin.describe_configs(
+            [ConfigResource(ConfigResourceType.TOPIC, stack.settings.dlq_topic)]
+        )
+    finally:
+        await admin.close()
+    [(_code, _message, _type, _name, entries)] = response.resources
+    assert {entry[0]: entry[1] for entry in entries}["retention.ms"] == "-1"
 
 
 async def test_legacy_offer_without_recommendation_id_is_not_paid(stack):

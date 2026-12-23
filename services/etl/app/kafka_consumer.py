@@ -225,8 +225,8 @@ class TransactionConsumer:
             msgs.extend(batch)
         return msgs
 
-    def _deserialize(self, msg: Any) -> dict:
-        """Decode one message.
+    def decode(self, value: Any) -> dict:
+        """Decode one message value.
 
         Raises :class:`UndecodableMessageError` if the message can never be
         decoded; any other exception is (potentially) transient and must
@@ -234,9 +234,9 @@ class TransactionConsumer:
         """
         ctx = SerializationContext(self._topic, MessageField.VALUE)
         try:
-            rec = self._deserializer(msg.value, ctx)
+            rec = self._deserializer(value, ctx)
         except Exception as exc:
-            reason = self._permanent_failure(msg.value, exc)
+            reason = self._permanent_failure(value, exc)
             if reason is None:
                 raise
             raise UndecodableMessageError(reason) from exc
@@ -318,7 +318,7 @@ class TransactionConsumer:
         dead: list[dict] = []
         for m in msgs:
             try:
-                records.append(self._deserialize(m))
+                records.append(self.decode(m.value))
             except UndecodableMessageError as exc:
                 dead.append(self._dead_letter(m, exc))
             self._advance(m)
