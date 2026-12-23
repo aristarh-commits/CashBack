@@ -454,7 +454,7 @@ ml_training пушит в **Pushgateway** (:9091, поднимается `make u
 Postgres посреди пачки, DLQ, дневной лимит при 20 параллельных покупках;
 `services/campaign_manager/tests/integration/test_money_integrity.py` —
 архив вместо удаления, гонка activate ↔ планировщик). Исходы начислений —
-`accrual_engine_total{outcome}`, повторы пачек —
+`accrual_engine_total{outcome}`, повторы после сбоя или ошибки —
 `transaction_listener_retries_total`, сбои задач планировщика —
 `scheduler_job_failures_total{job}`.
 
@@ -703,6 +703,12 @@ docker exec cashback-airflow-scheduler python -m app.quarantine list
    движок по обычным правилам; дважды покупка не оплачивается и не загружается.
 2. Испорчены сами данные — источник должен прислать исправленную покупку, а
    отложенное закройте с причиной: `… close <id или файл> --reason "…"`.
+
+Пометка `unexpected, gave up after 5 attempts` у начислений — ошибка в коде, на
+которой споткнулась одна покупка: traceback есть в логе сервиса (`dead_lettered`).
+Пять попыток занимают около 15 секунд, и ждёт только её партиция; число
+попыток — `UNEXPECTED_ERROR_ATTEMPTS`. Сбой Postgres, Redis, Kafka или Schema
+Registry покупки не откладывает: сервис повторяет, пока сбой не кончится.
 
 Что не прошло снова, остаётся отложенным, код возврата — 1. Топик и файлы не
 чистятся: разобранное помнят таблица `dead_letters_closed` и файлы

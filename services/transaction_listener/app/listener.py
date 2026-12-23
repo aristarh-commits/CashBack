@@ -23,12 +23,17 @@ ends in ``duplicate``:
 
 * an offset is committed only past messages that are done: accrued,
   skipped by a business rule, or dead-lettered;
-* a *retryable* failure — Postgres / Redis / Schema Registry unreachable,
-  timeouts, deadlocks, serialisation failures, anything not provably about
-  the message itself — is NOT committed: the failed partition is sought
-  back to the failed offset (every other partition with unprocessed records
-  of the batch to its first one), offsets before it are committed, and the
-  batch is re-read after a pause of 1 s doubling up to 30 s;
+* an *outage* — Postgres / Redis / Kafka / Schema Registry unreachable,
+  timeouts, deadlocks, serialisation failures, a schema not migrated yet — is
+  NOT committed: the failed partition is sought back to the failed offset
+  (every other partition with unprocessed records of the batch to its first
+  one), offsets before it are committed, and the batch is re-read after a
+  pause of 1 s doubling up to 30 s, for as long as the outage lasts;
+* an *unexpected* failure — neither an outage nor provably about the message,
+  e.g. a bug that one purchase runs into — is retried with the same backoff,
+  but only its partition is paused, and only for ``unexpected_error_attempts``
+  attempts. Then the message is dead-lettered like a permanent failure: the
+  purchases behind it are paid, ``app.dlq`` replays it once the bug is fixed;
 * a *permanent* failure — undecodable Avro, missing or invalid fields, a
   data error from Postgres (SQLSTATE class 22/23) — publishes the raw
   message to the DLQ topic ``transactions.accrual.dlq`` (created on demand;
@@ -48,6 +53,7 @@ import contextlib
 import io
 import json
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -57,12 +63,16 @@ import fastavro
 import structlog
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from aiokafka.errors import KafkaError
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.serialization import MessageField, SerializationContext
 from prometheus_client import Counter
+from redis.exceptions import RedisError
 from redis.exceptions import ResponseError as RedisResponseError
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 log = structlog.get_logger("listener")
 
@@ -77,7 +87,7 @@ PROCESSED = Counter(
 PROCESSED.labels(outcome="dead_lettered")
 RETRIES = Counter(
     "transaction_listener_retries_total",
-    "Batches re-read after a retryable failure (offset not committed)",
+    "Messages re-read after an outage or an unexpected failure (offset not committed)",
 )
 OFFER_LOOKUPS = Counter(
     "transaction_listener_offer_lookups_total",
@@ -98,10 +108,17 @@ _SR_SCHEMA_NOT_FOUND = 40403
 # newer confluent-kafka releases).
 _TRANSPORT_MODULES = frozenset({"requests", "urllib3", "httpx", "httpcore", "httpx2", "httpcore2"})
 # Postgres errors about the data of THIS message: data exception (22…),
-# integrity constraint violation (23…). Every other SQLSTATE — connection
-# (08), rollback / deadlock / serialisation (40), resources (53), operator
-# intervention (57), undefined function during a deploy (42) — is retried.
+# integrity constraint violation (23…). Every other SQLSTATE is retried.
 _PERMANENT_SQLSTATE_CLASSES = frozenset({"22", "23"})
+# … and about the database, not the message: connection (08), a plan cached
+# before a migration (0A), transaction state and read-only standby (25, 26),
+# auth (28), no such database / schema (3D, 3F), rollback / deadlock (40),
+# undefined object during a deploy (42), resources (53), locks (55), shutdown
+# (57), I/O (58), internal (XX). The rest, e.g. P0 (RAISE), is unexpected.
+_OUTAGE_SQLSTATE_CLASSES = frozenset(
+    {"08", "0A", "25", "26", "28", "3D", "3F", "40", "42", "53", "55", "57", "58", "XX"}
+)
+_OUTAGE_ERRORS = (OSError, RedisError, KafkaError, SchemaRegistryError, PoolTimeoutError)
 _KAFKA_TOPIC_ALREADY_EXISTS = 36
 # The DLQ holds the only copy of a purchase that is committed past: it waits
 # for ``app.dlq`` however long that takes, not for the broker's default 7 days.
@@ -114,25 +131,38 @@ class PermanentMessageError(ValueError):
     """The message can never be processed; it goes to the DLQ."""
 
 
-def _sqlstate(exc: BaseException) -> Optional[str]:
-    """SQLSTATE of a (SQLAlchemy-wrapped) asyncpg error, if any."""
+@dataclass
+class _Stuck:
+    """A partition whose next message fails unexpectedly."""
+
+    offset: int
+    attempts: int
+    resume_at: Optional[float] = None  # loop time; None — not paused
+
+
+def _causes(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and what it wraps (SQLAlchemy keeps the driver's error in ``orig``)."""
     seen: set[int] = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
+        yield cur
+        cur = getattr(cur, "orig", None) or cur.__cause__
+
+
+def _sqlstate(exc: BaseException) -> Optional[str]:
+    """SQLSTATE of a (SQLAlchemy-wrapped) asyncpg error, if any."""
+    for cur in _causes(exc):
         state = getattr(cur, "sqlstate", None)
         if isinstance(state, str) and state:
             return state
-        cur = getattr(cur, "orig", None) or cur.__cause__
     return None
 
 
 def is_retryable(exc: BaseException) -> bool:
     """``False`` only when the failure is provably about the message itself.
 
-    Anything else — including an error nobody anticipated — is retried: a
-    stuck partition is visible (``transaction_listener_retries_total``) and
-    recovers, a dead-lettered accrual is silently missing money.
+    Anything else is retried, and for how long depends on ``is_outage``.
     """
     if isinstance(exc, PermanentMessageError):
         return False
@@ -142,6 +172,25 @@ def is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, RedisResponseError) and str(exc).startswith("WRONGTYPE"):
         return False  # the offer key holds a non-string: no retry fixes it
     return True
+
+
+def is_outage(exc: BaseException) -> bool:
+    """A dependency is down or being deployed: any purchase would fail now, so
+    it is retried for as long as it takes and never dead-lettered.
+
+    ``False`` for a retryable error — an unexpected one: with everything up,
+    this purchase does not go through.
+    """
+    if not is_retryable(exc):
+        return False
+    state = _sqlstate(exc)
+    if state is not None:
+        return state[:2] in _OUTAGE_SQLSTATE_CLASSES
+    # A DBAPIError without a SQLSTATE comes from the driver: the connection is
+    # gone. (An argument the driver refuses does have one, 22000.)
+    return isinstance(exc, DBAPIError) or any(
+        isinstance(cur, _OUTAGE_ERRORS) or _is_transport_error(cur) for cur in _causes(exc)
+    )
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -242,6 +291,8 @@ class TransactionListener:
         self._owns_dlq_producer = dlq_producer is None
         self._dlq_topic_ready = False
         self._retry_delay = settings.retry_backoff_initial_s
+        # In memory: after a restart or a rebalance the attempts start over.
+        self._stuck: dict[TopicPartition, _Stuck] = {}
         self._stop = asyncio.Event()
 
     # ------------------------------------------------------------------
@@ -416,15 +467,51 @@ class TransactionListener:
         return outcome
 
     async def _handle(self, msg: Any) -> str:
-        """Outcome of ``msg``; a permanent failure is dead-lettered. Raises
-        when the message must be retried (incl. a failed DLQ publish)."""
+        """Outcome of ``msg``; a permanent failure and one unexpected too many
+        are dead-lettered. Raises when the message must be retried (incl. a
+        failed DLQ publish)."""
         try:
             return await self.process(msg.value)
         except Exception as exc:
-            if is_retryable(exc):
+            if is_outage(exc):
                 raise
-            await self._dead_letter(msg, exc)
+            attempts = None
+            if is_retryable(exc):
+                attempts = self._count_attempt(msg)
+                if attempts < self._settings.unexpected_error_attempts:
+                    raise
+            await self._dead_letter(msg, exc, attempts)
             return "dead_lettered"
+
+    def _count_attempt(self, msg: Any) -> int:
+        """Unexpected failures of ``msg`` so far, outages between them aside."""
+        tp = TopicPartition(msg.topic, msg.partition)
+        stuck = self._stuck.get(tp)
+        if stuck is None or stuck.offset != msg.offset:
+            stuck = self._stuck[tp] = _Stuck(msg.offset, 0)
+        stuck.attempts += 1
+        return stuck.attempts
+
+    def _hold(self, tp: TopicPartition, offset: int) -> float:
+        """Pause ``tp`` until its next attempt; the pause in seconds."""
+        # No entry yet: a permanent failure whose DLQ publish failed unexpectedly.
+        stuck = self._stuck.setdefault(tp, _Stuck(offset, 1))
+        delay = min(
+            self._settings.retry_backoff_initial_s * 2 ** (stuck.attempts - 1),
+            self._settings.retry_backoff_max_s,
+        )
+        with contextlib.suppress(Exception):  # partition revoked meanwhile
+            self._consumer.pause(tp)
+        stuck.resume_at = asyncio.get_running_loop().time() + delay
+        return delay
+
+    def _resume_due(self) -> None:
+        now = asyncio.get_running_loop().time()
+        for tp, stuck in self._stuck.items():
+            if stuck.resume_at is not None and stuck.resume_at <= now:
+                stuck.resume_at = None
+                with contextlib.suppress(Exception):
+                    self._consumer.resume(tp)
 
     # ------------------------------------------------------------------
     async def _dlq(self) -> Any:
@@ -467,9 +554,14 @@ class TransactionListener:
             with contextlib.suppress(Exception):
                 await admin.close()
 
-    async def _dead_letter(self, msg: Any, exc: BaseException) -> None:
-        """Raw message + error to the DLQ, acknowledged before it is committed."""
+    async def _dead_letter(self, msg: Any, exc: BaseException, attempts: Optional[int]) -> None:
+        """Raw message + error to the DLQ, acknowledged before it is committed.
+
+        ``attempts`` — how many times an unexpected failure was tried; its
+        traceback is logged, it is the only trace of the bug."""
         error = f"{type(exc).__name__}: {exc}"
+        if attempts is not None:
+            error += f" (unexpected, gave up after {attempts} attempts)"
         headers = [
             *(getattr(msg, "headers", None) or ()),
             ("dlq.error", error.encode("utf-8")),
@@ -489,6 +581,7 @@ class TransactionListener:
             offset=msg.offset,
             dlq=self._settings.dlq_topic,
             error=error,
+            exc_info=exc if attempts is not None else None,
         )
 
     # ------------------------------------------------------------------
@@ -516,7 +609,7 @@ class TransactionListener:
             )
 
     async def _process_batch(self, batch: dict[TopicPartition, list[Any]]) -> bool:
-        """Process a polled batch; ``False`` if it stopped on a retryable failure."""
+        """Process a polled batch; ``False`` if it stopped on an outage."""
         done: dict[TopicPartition, int] = {}
         items = list(batch.items())
         for index, (tp, msgs) in enumerate(items):
@@ -525,23 +618,28 @@ class TransactionListener:
                     outcome = await self._handle(msg)
                 except Exception as exc:  # noqa: BLE001 — retryable by _handle
                     RETRIES.inc()
+                    outage = is_outage(exc)
+                    # The consumer's position is already past the whole batch:
+                    # without a seek the unprocessed records would be skipped.
+                    self._rewind(tp, msg.offset)
                     log.warning(
                         "accrual_retry",
                         topic=tp.topic,
                         partition=tp.partition,
                         offset=msg.offset,
-                        retry_in=self._retry_delay,
+                        outage=outage,
+                        retry_in=self._retry_delay if outage else self._hold(tp, msg.offset),
                         error=f"{type(exc).__name__}: {exc}",
                     )
-                    # The consumer's position is already past the whole batch:
-                    # without a seek the unprocessed records would be skipped.
-                    self._rewind(tp, msg.offset)
+                    if not outage:
+                        break  # the other partitions go on
                     for later_tp, later_msgs in items[index + 1 :]:
                         self._rewind(later_tp, later_msgs[0].offset)
                     await self._commit(done)
                     return False
                 PROCESSED.labels(outcome=outcome).inc()
                 done[tp] = msg.offset + 1
+                self._stuck.pop(tp, None)
         await self._commit(done)
         return True
 
@@ -554,6 +652,7 @@ class TransactionListener:
         await self.start()
         try:
             while not self._stop.is_set():
+                self._resume_due()
                 batch = await self._consumer.getmany(
                     timeout_ms=self.POLL_TIMEOUT_MS,
                     max_records=self.BATCH_SIZE,

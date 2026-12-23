@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # restarting a crashed consumer loop: initial, doubled up to max.
     retry_backoff_initial_s: float = 1.0
     retry_backoff_max_s: float = 30.0
+    # A purchase that fails with an error nobody anticipated goes to the DLQ
+    # after this many attempts (5 — 15 s of the pauses above), so that the
+    # purchases behind it are not held up. An outage is not counted.
+    unexpected_error_attempts: int = Field(default=5, ge=1)
 
     # ---- Late purchases -----------------------------------------------
     # A purchase without a Redis offer key that is at least this old is looked

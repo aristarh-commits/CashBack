@@ -221,14 +221,25 @@ ledger mutable and lacks `transaction_at`.
   `dead_letters_closed` (migration 014). Republishing to `transactions.raw`
   was rejected: the operator would not see the outcome, and a message that is
   bad in itself would come back to the DLQ as a new one.
-* **Everything else is retryable** (connection, timeout, deadlock,
-  serialisation, an undefined function during a deploy, a failed DLQ
-  publish, anything unanticipated): the failed partition is sought back to
-  the failed offset, every later partition of the batch to its first record,
-  the done prefix is committed, and the batch is re-read after a backoff of
-  1 s doubling to 30 s (`RETRY_BACKOFF_INITIAL_S` / `_MAX_S`). A replay is
-  safe: a purchase that was paid — under any offer — ends in `duplicate`,
-  and an offer accepted after the purchase does not pay it.
+* **An outage is retried for as long as it lasts** (connection, timeout,
+  deadlock, serialisation, an undefined function during a deploy, a failed
+  DLQ publish): any purchase would fail now. The failed partition is sought
+  back to the failed offset, every later partition of the batch to its first
+  record, the done prefix is committed, and the batch is re-read after a
+  backoff of 1 s doubling to 30 s (`RETRY_BACKOFF_INITIAL_S` / `_MAX_S`). A
+  replay is safe: a purchase that was paid — under any offer — ends in
+  `duplicate`, and an offer accepted after the purchase does not pay it.
+* **Anything else is unexpected** — a bug that one purchase runs into, a
+  `RAISE` in a trigger. It is tried `UNEXPECTED_ERROR_ATTEMPTS` times (5, 15 s
+  in all) with the same backoff, and only its partition is paused meanwhile.
+  Then it goes to the DLQ like a permanent failure, with a note in
+  `dlq.error` and the traceback in the log. Retrying forever was the first
+  design: safe for that purchase, but every purchase behind it in the
+  partition waited too. The DLQ keeps it just as safe, raises an alert and
+  replays it. More attempts were rejected: a bug that hits one purchase in a
+  hundred would hold the partition longer than it takes the next one to come.
+  The list of outages is explicit (`is_outage`); a separate parking topic
+  was not needed. Attempts are counted in memory: a restart starts them over.
 * `auto_offset_reset='earliest'` for the accrual group; a failed commit
   (rebalance) is logged and the loop goes on. The notification consumer
   skips malformed messages; both loops run under a supervisor that restarts
@@ -383,8 +394,9 @@ PAID.
   serialise on its row (throughput per campaign is bounded by Postgres).
 * − Business rules live in SQL / PL/pgSQL; the FSM exists twice (`fsm.py`
   and the trigger), kept in sync by a test.
-* − A message that keeps failing with a retryable error stalls its partition
-  (visible in `transaction_listener_retries_total`) until it is fixed.
+* − During an outage nothing is accrued (visible in
+  `transaction_listener_retries_total` and the consumer lag); a purchase that
+  runs into a bug waits in the DLQ for a person.
 * − Downgrading 009 drops `recommendation_id`: the single-use guarantee is
   gone again on the old schema.
 
@@ -394,9 +406,10 @@ PAID.
   Consumers of the topic must not be the source of truth for money.
   `offer.accepted` (mobile_api) still has no outbox: it only feeds a counter
   on the dashboard.
-* **Unknown errors are retried forever.** Fail-safe for money, but a bug
-  that raises on one message blocks its partition; there is no retry cap or
-  parking topic, only the metric and logs.
+* **A bug that looks like an outage still stalls everything.** One purchase
+  that always times out, or always hits an undefined column, is
+  retried forever, as during a real outage; only the metric, the lag alert
+  and the logs show it.
 * **The producer's clock is trusted.** `transaction_date` decides the date
   window, the offer's expiry and "accepted before the purchase" (to the
   second); nothing bounds it from above. A purchase stamped in the future
@@ -456,7 +469,7 @@ PAID.
   campaign, key taken over by the next offer), the outbox through a Kafka
   outage, two relays and a crash before the commit, a purchase stamped
   tomorrow against today's limit, the campaign lock vs offer INSERTs, replay of the whole topic,
-  Postgres outage mid-batch, DLQ and its replay, 20 concurrent purchases against a daily
+  Postgres outage mid-batch, a purchase the code always fails on, DLQ and its replay, 20 concurrent purchases against a daily
   limit (CI: service-integration `transaction_listener`).
 * `services/campaign_manager/tests/integration/test_money_integrity.py` —
   delete vs archive, activate vs scheduler, DRAFT edit vs activate, budget

@@ -7,6 +7,7 @@ counterpart is tests/integration/test_listener_kafka.py.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import struct
 import uuid
@@ -26,6 +27,7 @@ from app.config import Settings
 from app.listener import (
     PermanentMessageError,
     TransactionListener,
+    is_outage,
     is_retryable,
     parse_transaction,
     parse_transaction_date,
@@ -33,6 +35,7 @@ from app.listener import (
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.serialization import SerializationError
 from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import TimeoutError as SaPoolTimeout
 
 USER = str(uuid.uuid4())
 CAMPAIGN = str(uuid.uuid4())
@@ -105,6 +108,8 @@ class FakeConsumer:
         self.seeks: list[tuple] = []
         self.commit_error: Optional[Exception] = None
         self.seek_error: Optional[Exception] = None
+        self.pause_error: Optional[Exception] = None
+        self.paused: set[TopicPartition] = set()
         self.started = self.stopped = False
         self.polls = 0
 
@@ -118,6 +123,8 @@ class FakeConsumer:
         self.polls += 1
         batch = {}
         for tp, msgs in self.records.items():
+            if tp in self.paused:
+                continue
             pending = [m for m in msgs if m.offset >= self.position[tp]]
             if pending:
                 batch[tp] = pending
@@ -136,6 +143,16 @@ class FakeConsumer:
             raise self.seek_error
         self.seeks.append((tp, offset))
         self.position[tp] = offset
+
+    def pause(self, tp: TopicPartition) -> None:
+        if self.pause_error is not None:
+            raise self.pause_error
+        self.paused.add(tp)
+
+    def resume(self, tp: TopicPartition) -> None:
+        if self.pause_error is not None:
+            raise self.pause_error
+        self.paused.discard(tp)
 
 
 class FakeRedis:
@@ -683,33 +700,238 @@ async def test_dlq_publish_is_attempted_when_the_topic_cannot_be_created(monkeyp
 
 
 # ---------------------------------------------------------------------------
+# unexpected failures — a bug that one purchase runs into
+# ---------------------------------------------------------------------------
+class Clock:
+    """The loop's time, moved by hand."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.now = 1000.0
+        monkeypatch.setattr(mod.asyncio, "get_running_loop", lambda: self)
+
+    def time(self) -> float:
+        return self.now
+
+
+class BuggyEngine(FakeEngine):
+    """Fails with ``error`` on the purchases named in ``bad``, every time."""
+
+    def __init__(self, *bad: str, error: Optional[Exception] = None) -> None:
+        super().__init__()
+        self.bad, self.error = set(bad), error or RuntimeError("bug")
+
+    async def accrue(self, **kwargs: Any) -> AccrualResult:
+        result = await super().accrue(**kwargs)
+        if kwargs["transaction_id"] in self.bad:
+            raise self.error
+        return result
+
+    @property
+    def seen(self) -> list[str]:
+        return [call["transaction_id"] for call in self.calls]
+
+
+def tx(partition: int, offset: int, tx_id: str) -> Msg:
+    return msg(partition, offset, event(transaction_id=tx_id))
+
+
+async def test_unexpected_failure_holds_only_its_own_partition(monkeypatch):
+    clock = Clock(monkeypatch)
+    engine = BuggyEngine("bad")
+    lst, consumer = make(
+        [tx(0, 5, "ok"), tx(0, 6, "bad"), tx(0, 7, "behind"), tx(1, 1, "other")], engine=engine
+    )
+
+    assert await one_batch(lst, consumer)  # not an outage: the loop does not pause
+
+    assert engine.seen == ["ok", "bad", "other"]
+    assert consumer.commits == [{TP0: 6, TP1: 2}]
+    assert consumer.seeks == [(TP0, 6)] and consumer.paused == {TP0}
+    clock.now += 0.9
+    lst._resume_due()
+    assert consumer.paused == {TP0}
+    clock.now += 0.2
+    lst._resume_due()
+    assert consumer.paused == set()
+    again = await consumer.getmany()
+    assert {tp: [m.offset for m in ms] for tp, ms in again.items()} == {TP0: [6, 7]}
+
+
+async def test_unexpected_failure_is_dead_lettered_after_five_attempts(monkeypatch):
+    clock = Clock(monkeypatch)
+    dlq, engine = FakeProducer(), BuggyEngine("bad")
+    lst, consumer = make([tx(0, 6, "bad"), tx(0, 7, "behind")], engine=engine, dlq=dlq)
+    before = mod.PROCESSED.labels(outcome="dead_lettered")._value.get()
+    waits = []
+
+    for _ in range(4):
+        assert await one_batch(lst, consumer)
+        assert dlq.sent == [] and consumer.commits == []
+        waits.append(lst._stuck[TP0].resume_at - clock.now)
+        clock.now += waits[-1]
+        lst._resume_due()
+    assert await one_batch(lst, consumer)
+
+    assert waits == [1.0, 2.0, 4.0, 8.0]
+    assert engine.seen == ["bad"] * 5 + ["behind"]
+    assert consumer.commits == [{TP0: 8}] and consumer.paused == set() and lst._stuck == {}
+    [dead] = dlq.sent
+    assert dead["value"] == consumer.records[TP0][0].value
+    assert dead["headers"]["dlq.error"] == (
+        b"RuntimeError: bug (unexpected, gave up after 5 attempts)"
+    )
+    assert mod.PROCESSED.labels(outcome="dead_lettered")._value.get() == before + 1
+
+
+async def test_every_message_has_its_own_attempts(monkeypatch):
+    Clock(monkeypatch)
+    dlq, engine = FakeProducer(), BuggyEngine("a", "b")
+    lst, consumer = make([tx(0, 0, "a"), tx(0, 1, "b")], engine=engine, dlq=dlq)
+
+    for _ in range(9):
+        consumer.paused.clear()
+        await one_batch(lst, consumer)
+
+    assert engine.seen == ["a"] * 5 + ["b"] * 5  # the 5th batch dead-letters a, tries b
+    assert len(dlq.sent) == 2
+
+
+async def test_attempts_after_a_rebalance_belong_to_the_new_offset(monkeypatch):
+    """The partition came back from another replica, past the message it was stuck on."""
+    Clock(monkeypatch)
+    dlq = FakeProducer()
+    lst, consumer = make([tx(0, 3, "bad")], engine=BuggyEngine("bad"), dlq=dlq)
+    lst._stuck[TP0] = mod._Stuck(offset=2, attempts=4)
+
+    assert await one_batch(lst, consumer)
+
+    assert dlq.sent == [] and lst._stuck[TP0].attempts == 1
+
+
+async def test_outage_is_never_dead_lettered_and_does_not_count(monkeypatch):
+    Clock(monkeypatch)
+    dlq, engine = FakeProducer(), BuggyEngine("bad", error=retryable_db_error("08006"))
+    lst, consumer = make([tx(0, 0, "bad"), tx(1, 0, "other")], engine=engine, dlq=dlq)
+
+    for _ in range(50):
+        assert await one_batch(lst, consumer) is False  # the loop pauses as a whole
+    engine.error = RuntimeError("bug")
+    assert await one_batch(lst, consumer)
+
+    assert dlq.sent == [] and lst._stuck[TP0].attempts == 1
+    assert engine.seen == ["bad"] * 51 + ["other"]
+
+
+async def test_given_up_message_is_kept_until_the_dlq_accepts_it(monkeypatch):
+    Clock(monkeypatch)
+    dlq = FakeProducer(fail=KafkaConnectionError())
+    lst, consumer = make([tx(0, 0, "bad")], engine=BuggyEngine("bad"), dlq=dlq)
+    lst._stuck[TP0] = mod._Stuck(offset=0, attempts=4)
+
+    assert await one_batch(lst, consumer) is False
+    assert consumer.commits == [] and consumer.seeks == [(TP0, 0)]
+    dlq.fail = None
+    assert await one_batch(lst, consumer)
+    assert len(dlq.sent) == 1 and consumer.commits == [{TP0: 1}]
+
+
+async def test_unexpected_failure_of_the_dlq_publish_loses_nothing(monkeypatch):
+    Clock(monkeypatch)
+    dlq = FakeProducer(fail=RuntimeError("bug in the producer"))
+    lst, consumer = make([msg(0, 0, b"junk"), tx(1, 0, "other")], dlq=dlq)
+
+    for _ in range(8):
+        consumer.paused.clear()
+        assert await one_batch(lst, consumer)
+
+    assert consumer.commits[0] == {TP1: 1} and not any(TP0 in c for c in consumer.commits)
+    assert consumer.position[TP0] == 0
+
+
+async def test_partition_revoked_while_held_is_not_fatal(monkeypatch):
+    clock = Clock(monkeypatch)
+    lst, consumer = make([tx(0, 0, "bad")], engine=BuggyEngine("bad"))
+    consumer.pause_error = IllegalStateError("No current assignment for partition")
+
+    assert await one_batch(lst, consumer)
+    clock.now += 60
+    lst._resume_due()
+
+    assert lst._stuck[TP0].resume_at is None
+
+
+async def test_run_goes_past_a_purchase_that_always_fails():
+    dlq, engine = FakeProducer(), BuggyEngine("bad")
+    lst, consumer = make([tx(0, 0, "bad"), tx(0, 1, "behind"), tx(1, 0, "other")], engine=engine)
+    lst._dlq_producer = dlq
+    lst._settings = settings().model_copy(update={"retry_backoff_initial_s": 0.01})
+    lst.start = _noop  # consumer injected
+    consumer.on_drained = lambda: consumer.position[TP0] == 2 and lst._stop.set()
+    getmany = consumer.getmany
+
+    async def polling(**kwargs: Any) -> dict:
+        await asyncio.sleep(0.001)
+        return await getmany(**kwargs)
+
+    consumer.getmany = polling
+
+    await asyncio.wait_for(lst.run(), 5)
+
+    assert engine.seen == ["bad", "other"] + ["bad"] * 4 + ["behind"]
+    assert len(dlq.sent) == 1
+
+
+# ---------------------------------------------------------------------------
 # error classification
 # ---------------------------------------------------------------------------
+PERMANENT, OUTAGE, UNEXPECTED = "permanent", "outage", "unexpected"
+
+
 @pytest.mark.parametrize(
-    "exc,retry",
+    "exc,kind",
     [
-        (PermanentMessageError("bad"), False),
-        (OperationalError("q", {}, _PgError("40P01")), True),  # deadlock
-        (OperationalError("q", {}, _PgError("40001")), True),  # serialization failure
-        (OperationalError("q", {}, _PgError("08006")), True),  # connection failure
-        (DBAPIError("q", {}, _PgError("55000")), True),  # db not accepting conns
-        (DBAPIError("q", {}, _PgError("57P01")), True),  # admin shutdown
-        (DBAPIError("q", {}, _PgError("42883")), True),  # function missing: deploy
-        (DBAPIError("q", {}, _PgError("22P02")), False),  # invalid text
-        (DBAPIError("q", {}, _PgError("23503")), False),  # FK violation
-        (ConnectionRefusedError(), True),
-        (TimeoutError(), True),
-        (redis_exc.ConnectionError(), True),
-        (redis_exc.TimeoutError(), True),
-        (redis_exc.ReadOnlyError("READONLY replica"), True),
-        (redis_exc.ResponseError("WRONGTYPE Operation against a key"), False),
-        (KafkaConnectionError(), True),
-        (RuntimeError("unexpected"), True),
+        (PermanentMessageError("bad"), PERMANENT),
+        (OperationalError("q", {}, _PgError("40P01")), OUTAGE),  # deadlock
+        (OperationalError("q", {}, _PgError("40001")), OUTAGE),  # serialization failure
+        (OperationalError("q", {}, _PgError("08006")), OUTAGE),  # connection failure
+        (DBAPIError("q", {}, _PgError("0A000")), OUTAGE),  # cached plan after a migration
+        (DBAPIError("q", {}, _PgError("25006")), OUTAGE),  # read-only standby
+        (DBAPIError("q", {}, _PgError("28P01")), OUTAGE),  # password rotated
+        (DBAPIError("q", {}, _PgError("53300")), OUTAGE),  # too many connections
+        (DBAPIError("q", {}, _PgError("55000")), OUTAGE),  # db not accepting conns
+        (DBAPIError("q", {}, _PgError("57P01")), OUTAGE),  # admin shutdown
+        (DBAPIError("q", {}, _PgError("42883")), OUTAGE),  # function missing: deploy
+        (DBAPIError("q", {}, Exception("connection is closed")), OUTAGE),  # the driver
+        (DBAPIError("q", {}, _PgError("22P02")), PERMANENT),  # invalid text
+        (DBAPIError("q", {}, _PgError("23503")), PERMANENT),  # FK violation
+        (DBAPIError("q", {}, _PgError("P0001")), UNEXPECTED),  # RAISE in a trigger
+        (SaPoolTimeout("QueuePool limit"), OUTAGE),
+        (ConnectionRefusedError(), OUTAGE),
+        (TimeoutError(), OUTAGE),
+        (redis_exc.ConnectionError(), OUTAGE),
+        (redis_exc.TimeoutError(), OUTAGE),
+        (redis_exc.ReadOnlyError("READONLY replica"), OUTAGE),
+        (redis_exc.ResponseError("WRONGTYPE Operation against a key"), PERMANENT),
+        (KafkaConnectionError(), OUTAGE),
+        (SchemaRegistryError(503, 50301, "down"), OUTAGE),
+        (RuntimeError("unexpected"), UNEXPECTED),
+        (KeyError("campaign_id"), UNEXPECTED),
     ],
     ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else str(v),
 )
-def test_only_failures_about_the_message_itself_are_permanent(exc, retry):
-    assert is_retryable(exc) is retry
+def test_failures_are_told_apart(exc, kind):
+    assert is_retryable(exc) is (kind != PERMANENT)
+    assert is_outage(exc) is (kind == OUTAGE)
+
+
+def test_outage_is_found_through_the_cause_chain():
+    try:
+        try:
+            raise ConnectionResetError("peer")
+        except ConnectionResetError as inner:
+            raise RuntimeError("wrapped") from inner
+    except RuntimeError as outer:
+        assert is_outage(outer) is True
 
 
 def test_sqlstate_is_found_through_the_cause_chain():

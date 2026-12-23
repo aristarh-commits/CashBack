@@ -35,7 +35,7 @@ from sqlalchemy import text
 
 from app.accrual.engine import AccrualEngine
 from app.config import Settings, get_settings
-from app.listener import PermanentMessageError, TransactionListener, is_retryable
+from app.listener import PermanentMessageError, TransactionListener, is_outage
 from app.main import build_clients
 
 # No record for this long although the end is not reached: the broker is gone.
@@ -181,7 +181,7 @@ class DeadLetters:
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 print(f"{_id(record)}: не обработано — {type(exc).__name__}: {exc}")
-                if is_retryable(exc):
+                if is_outage(exc):
                     # About a dependency, not the message: the next would fail too.
                     print("Похоже на временный сбой, остальные не трогаю. Повторите позже.")
                     break

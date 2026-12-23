@@ -79,6 +79,17 @@ async def test_replay_stops_at_an_outage(capsys):
     assert "временный сбой" in capsys.readouterr().out
 
 
+async def test_replay_goes_on_after_an_unexpected_failure(capsys):
+    """The bug is still there for one purchase; the others are fine."""
+    letters = Letters({b"a": RuntimeError("bug"), b"b": "accrued"})
+
+    assert await letters.replay([record(1, b"a"), record(2, b"b")], None) == 1
+
+    assert letters.closed == [("0:2", "accrued", None)]
+    out = capsys.readouterr().out
+    assert "0:1: не обработано — RuntimeError: bug" in out and "временный сбой" not in out
+
+
 async def test_replay_takes_only_the_chosen_ones_once(capsys):
     letters = Letters({b"a": "accrued", b"b": "accrued"})
     records = [record(1, b"a"), record(2, b"b")]
