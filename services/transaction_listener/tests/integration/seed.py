@@ -235,6 +235,32 @@ class Seed:
                 ).all()
             )
 
+    async def events(self, campaign_id: str) -> list[Any]:
+        """The campaign's unpublished events, oldest first."""
+        async with self.db.connect() as conn:
+            return list(
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT topic, event_key, payload FROM event_outbox"
+                            " WHERE payload->>'campaign_id' = :c ORDER BY event_id"
+                        ),
+                        {"c": campaign_id},
+                    )
+                ).all()
+            )
+
+    async def complete(self, campaign_id: str) -> None:
+        """What campaign_manager's scheduler does once ``end_date`` has passed."""
+        async with self.db.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE cashback_campaigns SET status = 'COMPLETED'"
+                    " WHERE campaign_id = :c AND status = 'ACTIVE' AND end_date <= now()"
+                ),
+                {"c": campaign_id},
+            )
+
     async def budget_spent(self, campaign_id: str) -> Decimal:
         async with self.db.connect() as conn:
             return (

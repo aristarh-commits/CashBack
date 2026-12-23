@@ -1,7 +1,7 @@
 # 0014 — Money integrity: one eligibility function, single-use offers, ledger that cannot be deleted
 
 * **Status:** Accepted
-* **Date:** 2026-10-18
+* **Date:** 2026-10-18, extended 2026-12-23 (late purchases, outbox — migration 012)
 * **Fixes:** B45, B24, B23, B22, B25, B21, B26, B38, B39 (`docs/AUDIT.md`), stage C
 
 ## Context
@@ -126,8 +126,9 @@ After the commit (best effort — the ledger is already right): a Lua
 compare-and-delete removes the Redis key only while it still holds *this*
 `recommendation_id` (mobile_api may have written a newer offer), also after a
 duplicate of the same offer, so a lost `DEL` is repaired by the next
-purchase; then `cashback.accrued` is published with `recommendation_id` and
-`transaction_at`. The daily limit is enforced here and in eligibility; there
+purchase. The `cashback.accrued` event (with `recommendation_id` and
+`transaction_at`) is written in the same transaction and published by the
+outbox relay (below). The daily limit is enforced here and in eligibility; there
 is no status flip, so nothing has to "resume" a campaign the next day
 (`auto_pause` stays as a column and means "stop paying for the rest of the
 UTC day", which is now always the behaviour; the campaign wizard shows that
@@ -138,6 +139,65 @@ unknown `recommendation_id`), `offer_not_accepted`,
 `accepted_after_purchase`, `offer_expired`, `not_eligible`, `zero_cashback`,
 `daily_limit_reached`, `budget_exhausted`, `duplicate`; listener outcomes add
 `no_offer`, `legacy_offer`, `bad_offer`, `dead_lettered`.
+
+### Late purchases (migration 012)
+
+A purchase made in time must be paid however late it is processed (consumer
+lag, a Postgres or Kafka outage). Before 012 three things denied it: the Redis
+key expired with the offer (`no_offer`), the next accepted offer had taken the
+key over (`accepted_after_purchase`), or campaign_manager had completed the
+campaign after its `end_date` (`not_eligible`).
+
+* **Offer lookup in Postgres.** `AccrualEngine.find_offer(user, mcc, at)`
+  returns the latest ACCEPTED offer that covered the purchase time (partial
+  index `ix_recommendations_accepted`). The listener asks for it when there is
+  no key and the purchase is at least `LATE_PURCHASE_AFTER_S` (60 s) old, or
+  when the key holds an offer accepted after the purchase. `accrue()` then
+  applies every rule as usual, so the lookup cannot pay anything twice.
+* **The hot path stays one Redis read.** Most purchases have no offer; asking
+  Postgres about each of them would defeat the key. For purchases younger
+  than 60 s mobile_api keeps the key `ACCEPTED_OFFER_GRACE_S` (600 s) after
+  the offer expires — this must stay above `LATE_PURCHASE_AFTER_S`. The grace
+  does not prolong the offer: `expires_at` is compared with the purchase time.
+* **A campaign that ran to its end.** Trigger `trg_campaign_active_until`
+  stamps `cashback_campaigns.active_until` on ACTIVE → COMPLETED.
+  `eligible_campaigns` accepts a COMPLETED campaign when
+  `active_until >= end_date`; the date window still applies, so nothing
+  changes for `p_at = now()` (offers, `/applicable`). A campaign completed
+  early, expired while PAUSED, archived, or completed before 012 pays nobody,
+  as before.
+* Catching up after a lag costs one indexed Postgres read per purchase without
+  a key; the consumer returns to one Redis read once it is less than 60 s
+  behind.
+* Segment, RFM, consent and budget are judged as of processing, as before:
+  only the offer, the campaign's status and its dates are judged as of the
+  purchase.
+* Metric `transaction_listener_offer_lookups_total{result}`; log
+  `late_purchase` with the outcome.
+
+### Outbox for `cashback.accrued` (migration 012)
+
+The accrual transaction also inserts the event into `event_outbox`:
+both commit or neither does. `app.outbox.OutboxRelay`, a third supervised
+loop of transaction_listener, takes the oldest rows `FOR UPDATE SKIP LOCKED`,
+publishes them with `acks=all`, deletes the acknowledged ones and commits. The
+engine wakes it after every accrual; a 5 s poll picks up what a crashed
+replica left.
+
+* Delivery is **at least once**: a crash between Kafka's acknowledgement and
+  the commit repeats the event. Consumers deduplicate by `accrual_id`
+  (campaign_manager's SSE bridge remembers the last 10 000).
+* Order is oldest first, not guaranteed across replicas; each event stands on
+  its own.
+* With Kafka down accruals continue and the queue grows: gauges
+  `outbox_pending_events`, `outbox_oldest_event_age_seconds`, alert
+  `OutboxStuck` (> 5 min).
+* The service no longer needs Kafka to start: every Kafka client belongs to a
+  supervised loop.
+
+A debezium-style CDC connector was rejected (another service to run for one
+topic), and so was a `published_at` column on the ledger: it would make the
+ledger mutable and lacks `transaction_at`.
 
 ### Kafka delivery: retry, seek, DLQ (B45)
 
@@ -235,6 +295,15 @@ offer is not money; the accrual decides.
   (the UNIQUE keys). Without the link the new engine would pay an offer
   again whose key survived the old listener's `DEL`.
 
+### Upgrading to 012
+
+Migrate first, then roll out transaction_listener: without `event_outbox` the
+new listener does not accrue but retries (SQLSTATE class 42). The old listener
+works on the 012 schema. mobile_api can go in any order; until it is updated,
+a purchase made in the offer's last minute can still miss its key. Before a
+downgrade stop the new listener and wait for an empty `event_outbox`: the table
+is dropped with whatever is in it.
+
 ### ML-limits kill switch fails closed (B39)
 
 `PUT /ml-limits` commits to Postgres, then publishes the snapshot (built
@@ -279,9 +348,10 @@ exactly the accrued sum.
 
 ## Residual risks
 
-* **No outbox for `cashback.accrued`.** The event is published after the
-  commit; a crash in between loses the event (the accrual itself is safe).
+* **`cashback.accrued` may repeat and may be late** (outbox, at least once).
   Consumers of the topic must not be the source of truth for money.
+  `offer.accepted` (mobile_api) still has no outbox: it only feeds a counter
+  on the dashboard.
 * **Unknown errors are retried forever.** Fail-safe for money, but a bug
   that raises on one message blocks its partition; there is no retry cap or
   parking topic, only the metric and logs.
@@ -295,7 +365,10 @@ exactly the accrued sum.
   (processing time) since UTC midnight of the transaction day or today,
   whichever is earlier, with no upper bound — a late transaction from
   yesterday is checked against today's spending too (conservative), and the
-  day boundary is UTC, not the bank's time zone.
+  day boundary is UTC, not the bank's time zone. A purchase that is days late
+  is checked against the spending of all those days, so a campaign with a
+  tight `daily_limit` may refuse it (`daily_limit_reached` or `not_eligible`).
+  An exact answer needs the purchase time in the ledger and a limit counted by it.
 * **The daily limit is now a hard cap for every campaign.** Before stage C
   it was never enforced (B22), and campaigns created with `auto_pause =
   false` were exempt from the intended pause. After 009 every `daily_limit`
@@ -312,17 +385,11 @@ exactly the accrued sum.
   row decides, even if it was written after the purchase; `rfm_score` is
   whatever was computed last. Outside the demo nobody has an `rfm_score`
   until the ETL fills it (follow-up), so RFM-filtered campaigns pay nobody.
-* **A purchase consumed after the offer key's TTL is not paid.** The key lives
-  until the offer expires (the campaign's `end_date` at most); a purchase made
-  before that but processed later (consumer lag, a Postgres outage that runs
-  past `end_date`) finds no key, ends as `no_offer` and is committed — the
-  cashback is lost (reproduced by the integration run, scenario S3b). Follow-up:
-  a listener fallback to the unpaid ACCEPTED offer in Postgres, or a TTL grace
-  period in mobile_api, plus the reconciliation job below.
-* **The Redis key is still the trigger.** A lost key (Redis flush) means the
-  listener never looks at an ACCEPTED offer: the customer is not paid, and
-  there is no reconciliation job yet (AUDIT §4 — nightly `SUM(accruals)` ↔
-  `budget_spent`).
+* **The Redis key is still the trigger for a fresh purchase.** After a lost key
+  (Redis flush) the listener does not look at the ACCEPTED offer for a purchase
+  younger than `LATE_PURCHASE_AFTER_S`: the customer is not paid, and there is
+  no reconciliation job yet (AUDIT §4 — nightly `SUM(accruals)` ↔
+  `budget_spent`, ACCEPTED offers without a key).
 * **DLQ durability** depends on `DLQ_REPLICATION_FACTOR` (1 in the demo);
   there is no tool to replay the DLQ.
 * **Deploy order is a runbook, not enforced.** Migrating to 009 while a
@@ -340,8 +407,10 @@ exactly the accrued sum.
   service-integration `db_migrations`).
 * `services/transaction_listener/tests/integration` — single-use offers and
   purchases (a replay under another campaign's offer, concurrent replays),
-  purchases before the accept, a purchase stamped tomorrow against today's
-  limit, the campaign lock vs offer INSERTs, replay of the whole topic,
+  purchases before the accept, late purchases (expired key, completed
+  campaign, key taken over by the next offer), the outbox through a Kafka
+  outage, two relays and a crash before the commit, a purchase stamped
+  tomorrow against today's limit, the campaign lock vs offer INSERTs, replay of the whole topic,
   Postgres outage mid-batch, DLQ, 20 concurrent purchases against a daily
   limit (CI: service-integration `transaction_listener`).
 * `services/campaign_manager/tests/integration/test_money_integrity.py` —
@@ -360,7 +429,8 @@ exactly the accrued sum.
 
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
-* `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/main.py`.
+* `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`.
+* `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.
 * `services/recommendation_api/app/api/recommendations.py`,

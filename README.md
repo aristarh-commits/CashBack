@@ -425,7 +425,7 @@ make down-obs
 
 | Компонент | URL | Что смотреть |
 |-----------|-----|--------------|
-| Prometheus | http://localhost:9090 | вкладка **Alerts** — 5 правил (lag, p95, бюджет, PSI, up) |
+| Prometheus | http://localhost:9090 | вкладка **Alerts** — 6 правил (lag, p95, бюджет, outbox, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
 | Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
@@ -436,6 +436,7 @@ make down-obs
 | `KafkaConsumerLagHigh` | lag > 10 000 за 5 мин | ETL/listener не успевает за потоком транзакций |
 | `RecommendationLatencyHigh` | p95 > 100 мс за 5 мин | нарушен бюджет задержки горячего пути (гл. 3.1) |
 | `CampaignBudgetNearlyExhausted` | освоение > 95 % | R6 скоро начнёт отклонять рекомендации |
+| `OutboxStuck` | событие о начислении ждёт отправки > 5 мин | Kafka недоступна или цикл outbox стоит; начисления при этом идут |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |
 | `ServiceDown` | up == 0 за 2 мин | сервис перестал отвечать на scrape |
 

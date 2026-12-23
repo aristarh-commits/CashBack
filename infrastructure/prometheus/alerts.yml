@@ -1,8 +1,8 @@
 # =====================================================================
 # Alert rules — фаза 17 «Надёжность fintech-контура».
 #
-# Пять правил закрывают четыре класса деградаций:
-#   поток данных (lag), горячий путь (latency), деньги (budget),
+# Шесть правил закрывают пять классов деградаций:
+#   поток данных (lag), горячий путь (latency), деньги (budget, outbox),
 #   ML-качество (PSI, публикуется ml_training в фазе 18), живость (up).
 # =====================================================================
 groups:
@@ -49,6 +49,20 @@ groups:
             Освоено {{ $value | humanizePercentage }} бюджета —
             R6 (Budget Reservation) скоро начнёт отклонять рекомендации,
             маркетологу пора пополнить бюджет или завершить кампанию.
+
+      - alert: OutboxStuck
+        # Начисления при этом идут: событие ждёт в event_outbox, а не теряется.
+        expr: max(outbox_oldest_event_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "События о начислениях не уходят в Kafka"
+          description: >-
+            Самое старое неотправленное событие cashback.accrued ждёт
+            {{ $value | humanizeDuration }}: Kafka недоступна или цикл outbox
+            в transaction-listener не работает (outbox_pending_events,
+            outbox_publish_failures_total). Дашборд обновится после отправки.
 
   - name: cashback-ml
     rules:

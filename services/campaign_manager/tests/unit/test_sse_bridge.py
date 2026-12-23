@@ -108,6 +108,11 @@ def _accrual(cid, amount):
     return _Msg(json.dumps({"campaign_id": cid, "cashback_amount": amount}).encode())
 
 
+def _accrual_event(accrual_id, cid="c1", amount=10):
+    body = {"accrual_id": accrual_id, "campaign_id": cid, "cashback_amount": amount}
+    return json.dumps(body).encode()
+
+
 def _accepted(cid):
     return _Msg(
         json.dumps({"campaign_id": cid, "recommendation_id": "r", "mcc_code": "5411"}).encode(),
@@ -133,6 +138,19 @@ async def _until(predicate, timeout=2.0):
 
 
 # ── AccrualStreamBridge ───────────────────────────────────────────────────────
+def test_accrual_delivered_twice_is_counted_once(monkeypatch):
+    """Outbox доставляет событие хотя бы один раз — дашборд не должен расти дважды."""
+    monkeypatch.setattr(events, "SEEN_ACCRUALS", 2)
+    bridge = AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092")
+
+    for accrual_id in ("a1", "a2", "a1"):
+        bridge._ingest(_accrual_event(accrual_id), "cashback.accrued")
+    assert bridge._pending == {"c1": 20.0} and bridge._accrued_delta == {"c1": 2}
+
+    bridge._ingest(_accrual_event("a3"), "cashback.accrued")
+    assert list(bridge._seen) == ["a2", "a3"]  # память ограничена
+
+
 @pytest.mark.asyncio
 async def test_bridge_aggregates_accruals_into_batched_stats(monkeypatch):
     monkeypatch.setattr(events, "FLUSH_INTERVAL", 0.01)

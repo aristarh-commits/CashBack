@@ -665,8 +665,9 @@ async def respond_to_recommendation(
                 raise _respond_rejection(current)
 
             if payload.action is RespondAction.ACCEPTED:
-                # TTL = остаток жизни оффера по часам БД: responded_at — это
+                # Остаток жизни оффера по часам БД: responded_at — это
                 # now() транзакции, а guard гарантирует expires_at > now().
+                # TTL ключа — с запасом на обработку последних покупок.
                 accepted_at = row.responded_at
                 ttl = math.ceil((row.expires_at - accepted_at).total_seconds())
                 activation_id = uuid.uuid4().hex
@@ -686,7 +687,9 @@ async def respond_to_recommendation(
                     ),
                 )
                 try:
-                    await _activate_offer(state.redis, activation, ttl)
+                    await _activate_offer(
+                        state.redis, activation, ttl + settings.accepted_offer_grace_s
+                    )
                 except Exception as exc:  # noqa: BLE001
                     log.warning("offer_activation_failed", key=activation.key, error=_describe(exc))
                     raise HTTPException(

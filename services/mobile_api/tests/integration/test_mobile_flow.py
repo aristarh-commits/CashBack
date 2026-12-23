@@ -252,9 +252,9 @@ async def test_respond_accepted_creates_redis_hot_path_key(primed):
     payload = json.loads(raw)
     assert payload["recommendation_id"] == rec_id
     ttl = await r.ttl(body["accepted_offer_key"])
-    # TTL = expires_at оффера (7 дней, кампания — 14: срок — меньший) − now,
-    # без пола в 60 с.
-    assert 6 * 86400 < ttl <= 7 * 86400
+    # TTL = expires_at оффера (7 дней, кампания — 14: срок — меньший) − now
+    # + запас accepted_offer_grace_s на обработку последних покупок.
+    assert 6 * 86400 < ttl <= 7 * 86400 + 600
     await r.aclose()
 
 

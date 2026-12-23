@@ -40,6 +40,20 @@ class Settings(BaseSettings):
     retry_backoff_initial_s: float = 1.0
     retry_backoff_max_s: float = 30.0
 
+    # ---- Late purchases -----------------------------------------------
+    # A purchase without a Redis offer key that is at least this old is looked
+    # up in Postgres: its key may have expired since. Younger ones cost only the
+    # Redis read — mobile_api keeps the key for accepted_offer_grace_s (600 s)
+    # after the offer expires, which must stay above this value.
+    late_purchase_after_s: float = 60.0
+
+    # ---- Outbox (cashback.accrued) --------------------------------------
+    outbox_batch_size: int = 100
+    # The engine wakes the relay after each accrual; the poll is for events a
+    # crashed replica left behind.
+    outbox_poll_interval_s: float = 5.0
+    outbox_send_timeout_s: float = 10.0
+
     # ---- Postgres ---------------------------------------------------
     postgres_dsn: str = "postgresql+asyncpg://cashback:cashback@postgres:5432/cashback"
     # A hung connection must fail (and be retried), not stall the partition.
