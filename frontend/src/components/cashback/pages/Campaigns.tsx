@@ -817,7 +817,7 @@ function StepBudget({ form, setField }: StepProps) {
           auto_pause уходит в API как есть и поведения не меняет. */}
       <div style={{ padding: "12px 16px", background: "#f8fafc", borderRadius: 10 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: "#374151" }}>Дневной лимит не превышается</div>
-        <div style={{ fontSize: 12, color: "#8896a8" }}>По достижении дневного лимита кампания не платит до конца суток (UTC), со следующих суток — снова платит</div>
+        <div style={{ fontSize: 12, color: "#8896a8" }}>По достижении дневного лимита кампания не платит до конца суток (по Москве), со следующих суток — снова платит</div>
       </div>
       {daysLeft > 0 && (
         <div style={{ background: projectedSpend > form.budget ? "#fef2f2" : "#f0fdf4", borderRadius: 10, padding: "14px 16px", border: `1px solid ${projectedSpend > form.budget ? "#fca5a5" : "#86efac"}` }}>
@@ -886,7 +886,7 @@ function StepReview({ form, segments, categories, totalReach, onJump }: {
       <ReviewSection title="Бюджет" onEdit={() => onJump(3)}>
         <ReviewRow label="Общий бюджет" value={fmtRub(form.budget)} />
         <ReviewRow label="Дневной лимит" value={fmtRub(form.dailyLimit) + " / день"} />
-        <ReviewRow label="При исчерпании лимита" value="без выплат до конца суток (UTC)" />
+        <ReviewRow label="При исчерпании лимита" value="без выплат до конца суток (по Москве)" />
       </ReviewSection>
       <div style={{ background: "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))", borderRadius: 12, padding: "16px 20px", border: "1px solid oklch(0.85 0.08 230)" }}>
         <div style={{ fontSize: 13, fontWeight: 700, color: "#0d1929", marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}><Icon name="rocket" size={15} color="#0d1929" /> Готово к запуску</div>

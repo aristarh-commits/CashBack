@@ -186,11 +186,11 @@ class CashbackCampaign(Base):
     rate_tiers: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
 
     # Поля визарда (миграция 006, фаза 22).
-    # daily_limit — «не платить до конца UTC-дня», как только начисления
-    # кампании за день его достигли (eligible_campaigns + AccrualEngine, этап C,
-    # B22); статус кампании при этом не меняется. auto_pause — прежний флаг
-    # визарда: хранится и отдаётся, но на поведение больше не влияет (оно
-    # всегда такое, как при auto_pause=true).
+    # daily_limit — «больше не платить за покупки этого дня» (по Москве), как
+    # только начисления за них его достигли (eligible_campaigns +
+    # AccrualEngine, этап C, B22; миграция 016); статус кампании при этом не
+    # меняется. auto_pause — прежний флаг визарда: хранится и отдаётся, но на
+    # поведение больше не влияет (оно всегда такое, как при auto_pause=true).
     daily_limit: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
     auto_pause: Mapped[bool] = mapped_column(Boolean, default=True)
     rfm_min: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)

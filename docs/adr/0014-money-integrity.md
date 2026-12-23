@@ -67,10 +67,10 @@ caller adds conditions of its own. A campaign is eligible when all hold:
 * with `rfm_min` / `rfm_max` set, `users.rfm_score` is known and in range
   (fail-closed: an unknown score is not eligible);
 * budget left > 0, and with a `daily_limit`, `spent_today < daily_limit`,
-  where `spent_today` sums the campaign's accruals since UTC midnight of
-  `p_at` — or of today, if `p_at` is later: an accrual is booked today
-  (`accrued_at = now()`), so a purchase stamped tomorrow still sees today's
-  spending.
+  where `spent_today` sums the campaign's accruals for purchases made on the
+  same Moscow day as `p_at` (migration 016). A purchase stamped in the future
+  counts on the day it is booked, both as `p_at` and in the ledger
+  (`LEAST(transaction_at, accrued_at)`), so it cannot get round today's limit.
 
 Rows are ordered by `cashback_rate DESC, start_date DESC, campaign_id`;
 rec_api takes the first row per candidate MCC (a candidate without an
@@ -131,8 +131,8 @@ purchase. The `cashback.accrued` event (with `recommendation_id` and
 outbox relay (below). The daily limit is enforced here and in eligibility; there
 is no status flip, so nothing has to "resume" a campaign the next day
 (`auto_pause` stays as a column and means "stop paying for the rest of the
-UTC day", which is now always the behaviour; the campaign wizard shows that
-as a note instead of a switch).
+day" (Moscow time), which is now always the behaviour; the campaign wizard
+shows that as a note instead of a switch).
 
 Metric `accrual_engine_total{outcome}`: `success`, `offer_mismatch` (also an
 unknown `recommendation_id`), `offer_not_accepted`,
@@ -271,7 +271,7 @@ ledger mutable and lacks `transaction_at`.
 `POST /campaigns/{id}/budget/check` and its Redis holds are gone. Read-only
 `GET /campaigns/{id}/budget` (permission `campaigns_view`) returns
 `budget_total, budget_spent, remaining, daily_limit, spent_today,
-remaining_today` (today = since UTC midnight, as in `eligible_campaigns`).
+remaining_today` (today = purchases since Moscow midnight, as in `eligible_campaigns`).
 rec_api's R6 judges the `eligible_campaigns` row it already has (budget left,
 `spent_today < daily_limit`) without a query or row lock of its own — an
 offer is not money; the accrual decides.
@@ -395,16 +395,12 @@ PAID.
   window, the offer's expiry and "accepted before the purchase" (to the
   second); nothing bounds it from above. A purchase stamped in the future
   (clock skew, a producer bug) can pass the last check; the daily limit is
-  not affected (it counts the day the accrual is booked).
-* **Accrual time vs transaction time.** Eligibility and the date window use
-  the transaction time; `spent_today` counts accruals by `accrued_at`
-  (processing time) since UTC midnight of the transaction day or today,
-  whichever is earlier, with no upper bound — a late transaction from
-  yesterday is checked against today's spending too (conservative), and the
-  day boundary is UTC, not the bank's time zone. A purchase that is days late
-  is checked against the spending of all those days, so a campaign with a
-  tight `daily_limit` may refuse it (`daily_limit_reached` or `not_eligible`).
-  An exact answer needs the purchase time in the ledger and a limit counted by it.
+  not affected (such a purchase counts on the day the accrual is booked).
+* **The daily limit is per day of purchase, not per day of payment.** Late
+  purchases use up the limit of their own day, so on the day they are processed
+  a campaign can pay out more than one `daily_limit`. The budget still caps the
+  total. Accruals made before migration 015 have no purchase time and count on
+  the day they were booked.
 * **The daily limit is now a hard cap for every campaign.** Before stage C
   it was never enforced (B22), and campaigns created with `auto_pause =
   false` were exempt from the intended pause. After 009 every `daily_limit`

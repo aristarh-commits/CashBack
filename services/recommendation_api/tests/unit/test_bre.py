@@ -502,8 +502,8 @@ async def test_budget_rule_skips_without_campaign(settings):
     ],
 )
 async def test_budget_rule_daily_limit(settings, daily_limit, spent_today, expected):
-    """B22: the campaign's daily limit (``spent_today`` — today's accruals,
-    UTC day) already used up → no offer."""
+    """B22: the campaign's daily limit (``spent_today`` — accruals for
+    purchases made today) already used up → no offer."""
     campaign = _campaign(daily_limit=daily_limit, spent_today=spent_today)
     verdict = await budget_reservation.evaluate(_ctx(settings=settings, campaign=campaign))
     assert verdict.outcome is expected, verdict.reason

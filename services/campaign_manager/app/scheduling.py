@@ -21,7 +21,7 @@ the scheduler, and every failure increments
 
 There is no daily-limit pause any more (B22): ``daily_limit`` is enforced by
 ``eligible_campaigns`` and the accrual transaction — the campaign stops
-paying for the rest of the UTC day, its status does not change, so nothing
+paying for the rest of the Moscow day, its status does not change, so nothing
 has to resume it the next day.
 """
 

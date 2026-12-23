@@ -101,11 +101,11 @@ test('визард не пускает дальше при несогласов�
   await page.locator('input[type="number"]').nth(1).fill('50000');
   await expect(next).toBeEnabled();
   // Этап C (B22): дневной лимит всегда жёсткий — переключателя «авто-паузы» нет.
-  await expect(page.getByText('По достижении дневного лимита кампания не платит до конца суток (UTC)',
+  await expect(page.getByText('По достижении дневного лимита кампания не платит до конца суток (по Москве)',
                               { exact: false })).toBeVisible();
   await expect(page.getByText(/Авто-приостановка/)).toHaveCount(0);
   await next.click();
-  await expect(page.getByText('без выплат до конца суток (UTC)')).toBeVisible();
+  await expect(page.getByText('без выплат до конца суток (по Москве)')).toBeVisible();
   await page.locator('button:has-text("×")').first().click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
 });

@@ -578,7 +578,7 @@
         "type": "object"
       },
       "CampaignBudget": {
-        "description": "``GET /campaigns/{id}/budget`` — только чтение (этап C, B23).\n\n``spent_today`` — начисления кампании с полуночи UTC; ``remaining_today``\n— сколько ещё можно начислить сегодня (null без ``daily_limit``).",
+        "description": "``GET /campaigns/{id}/budget`` — только чтение (этап C, B23).\n\n``spent_today`` — начисления за покупки с полуночи по Москве; ``remaining_today``\n— сколько ещё можно начислить сегодня (null без ``daily_limit``).",
         "properties": {
           "budget_spent": {
             "title": "Budget Spent",
@@ -646,7 +646,7 @@
           },
           "auto_pause": {
             "default": true,
-            "description": "Kept for compatibility, no longer changes behaviour: once today's accruals reach daily_limit the campaign stops paying for the rest of the UTC day (status unchanged).",
+            "description": "Kept for compatibility, no longer changes behaviour: once the accruals for a day's purchases (Moscow time) reach daily_limit, the campaign pays for no more of them (status unchanged).",
             "title": "Auto Pause",
             "type": "boolean"
           },
@@ -3631,7 +3631,7 @@
     },
     "/campaigns/{campaign_id}/budget": {
       "get": {
-        "description": "Бюджет кампании и её расход за текущие UTC-сутки — только чтение.\n\nСписывает бюджет только транзакция начисления (transaction_listener):\nпрежний ``POST …/budget/check`` «резервировал» сумму навсегда (B23).",
+        "description": "Бюджет кампании и её расход за текущие московские сутки — только чтение.\n\nСписывает бюджет только транзакция начисления (transaction_listener):\nпрежний ``POST …/budget/check`` «резервировал» сумму навсегда (B23).",
         "operationId": "campaign_budget_campaigns__campaign_id__budget_get",
         "parameters": [
           {

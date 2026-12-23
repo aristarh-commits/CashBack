@@ -175,7 +175,7 @@ def has_history(campaign_id):
     return bool(s.get("impressions") or s.get("transactions"))
 
 
-# Начисления «с полуночи UTC» (spent_today в GET …/budget); остальным — 0.
+# Начисления за покупки с полуночи по Москве (spent_today в GET …/budget); остальным — 0.
 SPENT_TODAY = {CAMPAIGNS[0]["campaign_id"]: "1250.00"}
 
 

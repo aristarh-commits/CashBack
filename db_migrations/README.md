@@ -31,8 +31,9 @@ plpgsql-функция `calculate_cashback(p_campaign_id, p_mcc, p_amount)` —
   `GRANTED`; при `rfm_min`/`rfm_max` у клиента известен `rfm_score` и он в
   диапазоне (неизвестен — не положено); остаток бюджета > 0; при
   `daily_limit` — `spent_today < daily_limit`, где `spent_today` — начисления
-  кампании с полуночи UTC дня `p_at` (или сегодняшнего дня, если `p_at` позже —
-  `LEAST(p_at, now())`: в дневной лимит всегда входит день, на который ляжет начисление). Порядок: `cashback_rate DESC,
+  кампании за покупки тех же московских суток, что и `p_at` (миграция 016;
+  покупка «из будущего» — и `p_at`, и строка журнала — относится к дню, когда её
+  начисляют). Начало суток — `cashback_day_start(at)`. Порядок: `cashback_rate DESC,
   start_date DESC` (затем `campaign_id`). Колонки: `campaign_id, mcc_code,
   cashback_rate, rate_tiers, min_transaction_amount, allowed_channels,
   budget_total, budget_spent, daily_limit, spent_today, start_date, end_date,

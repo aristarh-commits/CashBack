@@ -117,7 +117,15 @@ class World:
         )
         return transaction_id
 
-    def pay(self, user_id: str, campaign_id: str, offer_id: str | None, tx: str, amount=50):
+    def pay(
+        self,
+        user_id: str,
+        campaign_id: str,
+        offer_id: str | None,
+        tx: str,
+        amount=50,
+        at=NOW - timedelta(days=1),
+    ):
         self.sql(
             """
             INSERT INTO cashback_accruals (user_id, campaign_id, recommendation_id,
@@ -128,7 +136,7 @@ class World:
             offer_id,
             tx,
             amount,
-            NOW - timedelta(days=1),
+            at,
         )
         self.sql(
             "UPDATE cashback_campaigns SET budget_spent = budget_spent + %s WHERE campaign_id = %s",
@@ -300,12 +308,18 @@ def test_window_budget_and_daily_limit(world):
     _case(day, w.campaign(budget=49))  # остатка не хватает на 50 ₽
     enough = _case(day, w.campaign(budget=50))
     capped = w.campaign(daily_limit=80)
-    w.pay(w.user(), capped, None, "tx-other", amount=40)  # сегодня уже 40 из 80
+    w.pay(w.user(), capped, None, "tx-same-day", amount=40, at=day)  # в тот день 40 из 80
     _case(day, capped)
+    # Лимит соседних дней покупку не касается (миграция 016).
+    other_days = w.campaign(daily_limit=80)
+    for i in (-1, 1):
+        at = day + timedelta(days=i)
+        w.pay(w.user(), other_days, None, f"tx-other-day{i}", amount=80, at=at)
+    own_day = _case(day, other_days)
 
     w.reconcile()
 
-    assert set(w.open()) == {settled, oldest, enough}
+    assert set(w.open()) == {settled, oldest, enough, own_day}
 
 
 def test_offers_are_checked_in_chunks(world, monkeypatch):

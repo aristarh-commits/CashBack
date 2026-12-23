@@ -69,16 +69,16 @@ class CampaignCreate(BaseModel):
     allowed_channels: list[str] = Field(default_factory=list)
     require_existing_behavior: bool = False
     rate_tiers: list[RateTier] | None = None
-    # Поля визарда (фаза 22). daily_limit — не платить до конца UTC-дня, как
-    # только начисления кампании за день его достигли (этап C, B22): статус
-    # не меняется, поэтому и авто-возобновления не нужно.
+    # Поля визарда (фаза 22). daily_limit — не платить за покупки этого дня
+    # (по Москве), как только начисления кампании за них его достигли (этап C,
+    # B22): статус не меняется, поэтому и авто-возобновления не нужно.
     daily_limit: Money | None = Field(default=None, gt=0)
     auto_pause: bool = Field(
         default=True,
         description=(
-            "Kept for compatibility, no longer changes behaviour: once "
-            "today's accruals reach daily_limit the campaign stops "
-            "paying for the rest of the UTC day (status unchanged)."
+            "Kept for compatibility, no longer changes behaviour: once the "
+            "accruals for a day's purchases (Moscow time) reach daily_limit, "
+            "the campaign pays for no more of them (status unchanged)."
         ),
     )
     rfm_min: int | None = Field(default=None, ge=1, le=5)
@@ -218,7 +218,7 @@ class StatusActionResponse(BaseModel):
 class CampaignBudget(BaseModel):
     """``GET /campaigns/{id}/budget`` — только чтение (этап C, B23).
 
-    ``spent_today`` — начисления кампании с полуночи UTC; ``remaining_today``
+    ``spent_today`` — начисления за покупки с полуночи по Москве; ``remaining_today``
     — сколько ещё можно начислить сегодня (null без ``daily_limit``).
     """
 

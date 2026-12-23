@@ -351,16 +351,17 @@ def test_without_daily_limit_spending_today_does_not_matter(pg):
     assert row["spent_today"] == Decimal("5000.00")
 
 
-def test_spent_today_counts_from_utc_midnight_of_the_moment(pg):
+def test_spent_today_is_the_moscow_day_of_the_moment(pg):
     user_id = pg.user()
     campaign_id = pg.campaign(daily_limit=300)
-    midnight = NOW.replace(hour=0)
+    midnight = NOW.replace(hour=0) - timedelta(hours=3)  # полночь по Москве
     pg.accrual(user_id, campaign_id, cashback=290, accrued_at=midnight - timedelta(seconds=1))
     pg.accrual(user_id, campaign_id, cashback=10, accrued_at=midnight)
     (row,) = _eligible(pg, user_id)
     assert row["spent_today"] == Decimal("10.00")
-    # тот же момент «вчера»: вчерашние 290 + сегодняшние 10 = лимит
-    assert _ids(pg, user_id, at=midnight - timedelta(hours=1)) == []
+    # «вчера» — свои сутки: сегодняшние 10 в них не входят (016)
+    (row,) = _eligible(pg, user_id, at=midnight - timedelta(hours=1))
+    assert row["spent_today"] == Decimal("290.00")
 
 
 def test_moment_after_today_still_counts_todays_spending(pg):
@@ -379,16 +380,16 @@ def test_moment_after_today_still_counts_todays_spending(pg):
     assert row["spent_today"] == Decimal("300.00")
 
 
-def test_utc_day_does_not_depend_on_session_time_zone(pg):
+@pytest.mark.parametrize("session_tz", ["UTC", "Asia/Vladivostok"])
+def test_moscow_day_does_not_depend_on_session_time_zone(pg, session_tz):
     user_id = pg.user()
     campaign_id = pg.campaign(daily_limit=300)
     # 23:30 UTC 16-го = 02:30 МСК 17-го: по Москве это «сегодня», по UTC — вчера
     pg.accrual(
         user_id, campaign_id, cashback=300, accrued_at=NOW.replace(hour=0) - timedelta(minutes=30)
     )
-    pg.rows("SET LOCAL TIME ZONE 'Europe/Moscow'")
-    (row,) = _eligible(pg, user_id)
-    assert row["spent_today"] == 0
+    pg.rows(f"SET LOCAL TIME ZONE '{session_tz}'")
+    assert _ids(pg, user_id) == []
 
 
 def test_spent_today_is_per_campaign(pg):

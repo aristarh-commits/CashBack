@@ -775,8 +775,8 @@ def test_offers_and_cashback_only_where_eligible_campaigns_allows(stores):
 
 
 def test_accruals_never_exceed_the_daily_limit(stores):
-    """B22: как у движка начислений — расход кампании за UTC-сутки не выше
-    daily_limit, без частичных выплат."""
+    """B22: как у движка начислений — расход кампании за московские сутки не
+    выше daily_limit, без частичных выплат."""
     first = _run_seeder(stores, "--users", "30", "--tx-per-user", "2")
     assert first.rc == 0, first.log
     with stores.pg.cursor() as cur:  # журнал с чистого листа, лимит 300 ₽ в сутки
@@ -794,7 +794,7 @@ def test_accruals_never_exceed_the_daily_limit(stores):
             """
         SELECT count(*) FROM (
             SELECT campaign_id FROM cashback_accruals
-             GROUP BY campaign_id, date_trunc('day', accrued_at AT TIME ZONE 'UTC')
+             GROUP BY campaign_id, cashback_day_start(accrued_at)
             HAVING sum(cashback_amount) > 300) d""",
         )
         == 0
