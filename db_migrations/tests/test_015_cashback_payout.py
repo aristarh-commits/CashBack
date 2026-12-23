@@ -1,6 +1,6 @@
-"""015: время выплаты начисления.
+"""015: время покупки и время выплаты начисления.
 
-* время есть только у выплаченного; у выплаченных раньше оно неизвестно;
+* время выплаты есть только у выплаченного; у прежних строк оба неизвестны;
 * upgrade на базе с начислениями их не меняет, downgrade возвращает схему 014.
 """
 
@@ -43,10 +43,10 @@ def test_upgrade_downgrade_upgrade_with_accruals(fresh_dsn):
         assert before == [("tx-paid", "PAID"), ("tx-pending", "PENDING")]
         run_alembic(fresh_dsn, "upgrade", "015")
         assert ledger("transaction_id, status::text") == before
-        assert ledger("paid_at") == [(None,), (None,)]
+        assert ledger("transaction_at, paid_at") == [(None, None), (None, None)]
         run_alembic(fresh_dsn, "downgrade", "014")
         assert ledger("transaction_id, status::text") == before
         run_alembic(fresh_dsn, "upgrade", "head")
-        assert ledger("paid_at") == [(None,), (None,)]
+        assert ledger("transaction_at, paid_at") == [(None, None), (None, None)]
     finally:
         conn.close()

@@ -129,10 +129,12 @@ _INSERT_ACCRUAL_SQL = text(
     """
     INSERT INTO cashback_accruals (
         accrual_id, user_id, campaign_id, recommendation_id, transaction_id,
-        mcc_code, transaction_amount, cashback_amount, status, accrued_at
+        mcc_code, transaction_amount, cashback_amount, status, accrued_at,
+        transaction_at
     ) VALUES (
         :accrual_id, :user_id, :campaign_id, :recommendation_id, :transaction_id,
-        :mcc_code, :transaction_amount, :cashback_amount, 'PENDING', :accrued_at
+        :mcc_code, :transaction_amount, :cashback_amount, 'PENDING', :accrued_at,
+        :transaction_at
     )
     ON CONFLICT DO NOTHING
     RETURNING accrual_id::text
@@ -412,6 +414,8 @@ class AccrualEngine:
                     "transaction_amount": amount,
                     "cashback_amount": cashback,
                     "accrued_at": accrued_at,
+                    # Its month decides when campaign_manager pays (015).
+                    "transaction_at": transaction_at,
                 },
             )
         ).first()

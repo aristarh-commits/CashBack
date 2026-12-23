@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db_engine,
         redis_client=redis,
         interval_minutes=settings.scheduling_interval_minutes,
-        hold_days=settings.cashback_hold_days,
+        payout_timezone=settings.cashback_payout_timezone,
     )
     try:
         scheduler.start()

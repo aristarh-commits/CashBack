@@ -68,8 +68,8 @@ config:
   # comma-separated). Empty: the UI is same-origin through the ingress;
   # "*" is rejected by the services (B36).
   corsOrigins: ""
-  # Days between an accrual and its PAID status (campaign-manager scheduler).
-  cashbackHoldDays: 14
+  # Cashback is paid on the 1st of the month after the purchase, in this zone.
+  cashbackPayoutTimezone: Europe/Moscow
   # `iss` of the customer tokens mobile-api accepts: the bank IdP in
   # production, scripts/mint_customer_token.py in the demo (ADR-0013).
   mobileJwtIssuer: cashback-demo-idp

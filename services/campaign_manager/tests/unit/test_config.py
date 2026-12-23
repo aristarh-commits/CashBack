@@ -117,3 +117,10 @@ def test_cors_wildcard_is_rejected(monkeypatch, raw):
 def test_cors_wildcard_rejected_in_python_list_too():
     with pytest.raises(ValidationError):
         _settings(cors_origins=["http://a.ru", "*"])
+
+
+def test_payout_timezone_is_checked_at_start():
+    assert _settings().cashback_payout_timezone == "Europe/Moscow"
+    for bad in ("Moscow", "", "../etc/passwd"):
+        with pytest.raises(ValidationError, match="not an IANA time zone"):
+            _settings(cashback_payout_timezone=bad)

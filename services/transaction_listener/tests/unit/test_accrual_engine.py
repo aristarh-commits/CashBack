@@ -257,6 +257,7 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
     insert = conn.params(mod._INSERT_ACCRUAL_SQL)
     assert insert["recommendation_id"] == REC
     assert insert["cashback_amount"] == Decimal("75.00")
+    assert insert["transaction_at"] == AT  # the month of the payout
     assert conn.params(mod._UPDATE_BUDGET_SQL) == {"amount": Decimal("75.00"), "cid": CAMPAIGN}
     # compare-and-delete with this offer's id
     [(script, numkeys, key, rid)] = redis.evals

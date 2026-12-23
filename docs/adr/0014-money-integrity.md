@@ -313,21 +313,31 @@ a purchase made in the offer's last minute can still miss its key. Before a
 downgrade stop the new listener and wait for an empty `event_outbox`: the table
 is dropped with whatever is in it.
 
-### Payout: PENDING → PAID after a hold (015)
+### Payout: on the 1st of the month after the purchase (015)
 
-An accrual matures `CASHBACK_HOLD_DAYS` (14) days after `accrued_at`; the
-campaign_manager job `pay-due-cashback` then sets `status = 'PAID'` and
-`paid_at` in one UPDATE, hourly, in batches of 5000 with `FOR UPDATE SKIP
-LOCKED`, so replicas neither wait for nor repeat each other. Eligibility is not
-checked again: it decided whether to accrue, and what is accrued is owed. The
-hold counts from the accrual, not from the purchase, so a late or manually paid
-purchase is held just as long. `budget_spent` does not change: it is charged at
-accrual. No money moves: a transfer to the client's account would replace this
-UPDATE with an instruction to the bank and a confirmed result.
+Cashback is paid on the 1st of the month that follows the month of the
+purchase. The accrual engine stores the purchase time in
+`cashback_accruals.transaction_at`; the campaign_manager job
+`pay-due-cashback` sets `status = 'PAID'` and `paid_at` for every PENDING
+accrual whose purchase is older than the start of the current month in
+`CASHBACK_PAYOUT_TIMEZONE` (Europe/Moscow, the calendar the client sees).
 
-Migrate first, then roll out campaign_manager: without `paid_at` only this job
-fails. Its first run pays everything that is already past the hold. Rows that
-were PAID before 015 keep `paid_at` NULL.
+* The month is the purchase's, not the accrual's: a purchase made on the 31st
+  and processed on the 1st is paid on that 1st.
+* The job runs hourly, not once a month: a missed run costs an hour, and an
+  accrual booked after its 1st (a late or manually paid purchase) is paid
+  within the hour instead of a month later.
+* One UPDATE per batch of 5000 with `FOR UPDATE SKIP LOCKED`: replicas neither
+  wait for nor repeat each other.
+* Eligibility is not checked again: it decided whether to accrue, and what is
+  accrued is owed. `budget_spent` does not change: it is charged at accrual.
+* No money moves: a transfer to the client's account would replace this UPDATE
+  with an instruction to the bank and a confirmed result.
+
+Migrate first, then roll out transaction_listener and campaign_manager: without
+the columns the new listener does not accrue but retries, and the payout job
+fails. The first run pays everything bought before the current month. Accruals
+written before 015 have no `transaction_at`; `accrued_at` stands in for it.
 
 ### ML-limits kill switch fails closed (B39)
 
@@ -348,7 +358,8 @@ returns now, and creates an accrual only for an ACCEPTED recommendation (its
 acceptance and expiry, and only if the accrual engine would pay it:
 `eligible_campaigns` at the purchase time, `calculate_cashback`, the daily
 limit and the budget without partial payouts; `budget_spent` grows by
-exactly the accrued sum. An accrual past the 14-day hold is written as PAID.
+exactly the accrued sum. An accrual whose payout day has come is written as
+PAID.
 
 ## Consequences
 

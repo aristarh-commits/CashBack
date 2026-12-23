@@ -66,12 +66,12 @@ def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
         assert r.headers["x-request-id"] == "rid-42"
 
         state = app.state
-        # планировщику нужны только PG, Redis, интервал и срок холда (B22)
+        # планировщику нужны только PG, Redis, интервал и часовой пояс выплат (B22)
         assert state.scheduler.db_engine is state.db_engine
         assert state.scheduler.kwargs == {
             "redis_client": state.redis,
             "interval_minutes": get_settings().scheduling_interval_minutes,
-            "hold_days": 14,
+            "payout_timezone": "Europe/Moscow",
         }
         assert isinstance(state.db_engine, AsyncEngine)
         assert state.db_engine.url == make_url(get_settings().postgres_dsn)

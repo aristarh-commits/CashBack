@@ -396,15 +396,19 @@ _RECOMMENDATIONS_OFF_THE_LIVE_PATH = """
             SELECT 1 FROM eligible_campaigns(r.user_id, r.mcc_code, NULL, now()) e
              WHERE e.campaign_id = r.campaign_id)
 """
-# Выплачено (PAID, paid_at) ровно то, что созрело бы у планировщика
-# campaign_manager: через CASHBACK_HOLD_DAYS (14) дней после начисления. Час
-# запаса — начисления, созревшие уже после сидера.
+# Выплачено (PAID, paid_at) ровно то, что выплатил бы планировщик
+# campaign_manager: 1-го числа следующего за покупкой месяца по Москве. Час
+# запаса — месяц, начавшийся уже после сидера.
 _PAYOUTS_OFF_SCHEDULE = """
-    SELECT count(*) FROM cashback_accruals
-     WHERE (status = 'PAID') <> (paid_at IS NOT NULL)
-        OR paid_at <> accrued_at + interval '14 days'
-        OR (status = 'PAID' AND accrued_at > now() - interval '14 days')
-        OR (status = 'PENDING' AND accrued_at < now() - interval '14 days 1 hour')
+    SELECT count(*)
+      FROM (SELECT *, (date_trunc('month', transaction_at AT TIME ZONE 'Europe/Moscow')
+                       + interval '1 month') AT TIME ZONE 'Europe/Moscow' AS due
+              FROM cashback_accruals) a
+     WHERE transaction_at IS DISTINCT FROM accrued_at
+        OR (status = 'PAID') <> (paid_at IS NOT NULL)
+        OR paid_at <> due
+        OR (status = 'PAID' AND due > now())
+        OR (status = 'PENDING' AND due < now() - interval '1 hour')
 """
 _BUDGET_MISMATCH = """
     SELECT count(*) FROM cashback_campaigns c

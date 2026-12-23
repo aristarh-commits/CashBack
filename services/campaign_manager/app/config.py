@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -86,8 +87,9 @@ class Settings(BaseSettings):
     # Business knobs. Кому положена кампания (в том числе остаток бюджета и
     # дневной лимит) решает eligible_campaigns в БД, а не настройки сервиса.
     scheduling_interval_minutes: int = 15
-    # Через сколько дней после начисления кэшбэк считается выплаченным.
-    cashback_hold_days: int = Field(default=14, ge=0)
+    # Кэшбэк выплачивают 1-го числа месяца, следующего за месяцем покупки, —
+    # по календарю этого часового пояса.
+    cashback_payout_timezone: str = "Europe/Moscow"
 
     # A/B testing
     ab_significance_alpha: float = 0.05
@@ -98,6 +100,15 @@ class Settings(BaseSettings):
     @classmethod
     def _strong_secret(cls, v: SecretStr, info) -> SecretStr:
         check_secret(info.field_name.upper(), v.get_secret_value())
+        return v
+
+    @field_validator("cashback_payout_timezone")
+    @classmethod
+    def _known_timezone(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("CASHBACK_PAYOUT_TIMEZONE is not an IANA time zone") from exc
         return v
 
     @model_validator(mode="after")

@@ -87,6 +87,7 @@ async def test_accepted_offer_accrues_and_consumes_the_key(env):
     [row] = await seed.accruals(campaign_id=cid)
     assert row.recommendation_id == offer.recommendation_id
     assert row.transaction_id == "tx-one"
+    assert row.transaction_at == at  # the purchase, not the accrual: its month is the payout's
     assert row.cashback_amount == Decimal("75.00")
     assert await seed.budget_spent(cid) == Decimal("75.00")
     assert await seed.redis.get(offer.key) is None

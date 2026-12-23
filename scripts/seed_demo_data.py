@@ -910,9 +910,15 @@ _ACCRUAL_CHECK_SQL = """
      WHERE e.campaign_id = %(campaign_id)s::uuid
 """
 
-# Как CASHBACK_HOLD_DAYS campaign_manager по умолчанию: созревшее начисление
-# выплачено, остальные он выплатит сам.
-HOLD = timedelta(days=14)
+MSK = timezone(timedelta(hours=3))
+
+
+def payout_at(purchased_at: datetime) -> datetime:
+    """1-е число следующего за покупкой месяца по Москве, как у планировщика
+    campaign_manager: наступило — начисление выплачено, остальные он выплатит сам."""
+    month = purchased_at.astimezone(MSK).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return (month + timedelta(days=32)).replace(day=1)
+
 
 # Не больше одного начисления на оффер (UNIQUE recommendation_id). Как у
 # движка, без цели конфликта: любой уникальный ключ означает «уже
@@ -920,8 +926,9 @@ HOLD = timedelta(days=14)
 _INSERT_ACCRUAL_SQL = """
     INSERT INTO cashback_accruals (
         accrual_id, user_id, campaign_id, recommendation_id, transaction_id,
-        mcc_code, transaction_amount, cashback_amount, status, accrued_at, paid_at
-    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        mcc_code, transaction_amount, cashback_amount, status, accrued_at,
+        transaction_at, paid_at
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT DO NOTHING
     RETURNING accrual_id
 """
@@ -1098,7 +1105,7 @@ def seed_accruals(
         ):
             refused += 1
             return
-        paid_at = purchase.at + HOLD
+        paid_at = payout_at(purchase.at)
         is_paid = paid_at <= datetime.now(UTC)
         cur.execute(
             _INSERT_ACCRUAL_SQL,
@@ -1112,6 +1119,7 @@ def seed_accruals(
                 purchase.amount,
                 cashback,
                 "PAID" if is_paid else "PENDING",
+                purchase.at,
                 purchase.at,
                 paid_at if is_paid else None,
             ),

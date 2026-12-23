@@ -7,8 +7,9 @@
   (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
-* ``pay-due-cashback`` — PENDING accruals older than ``CASHBACK_HOLD_DAYS``
-  become PAID, hourly. Only the status changes: no money is transferred here;
+* ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
+  months become PAID; checked hourly, so that late ones do not wait for the
+  next 1st. Only the status changes: no money is transferred here;
 * ``republish-ml-limits`` — the ML-limits snapshot for BRE rule R7, every
   ``ML_LIMITS_REPUBLISH_SECONDS`` (B39: a failed publish after
   ``PUT /ml-limits`` is retried here, whatever the other jobs do).
@@ -27,9 +28,10 @@ has to resume it the next day.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -102,17 +104,19 @@ COMPLETE_EXPIRED_SQL = text(
 )
 
 
-# Холд считается от начисления, а не от покупки: запоздавшую или оплаченную
-# вручную покупку тоже держим полный срок. SKIP LOCKED: вторая реплика
-# сервиса берёт другие строки, а не ждёт эти же. Статус кампании, согласие и
-# бюджет не проверяются — они решали, начислять ли; начисленное уже должны.
+# Кэшбэк выплачивают 1-го числа месяца, следующего за месяцем покупки:
+# созрело всё, что куплено до начала текущего месяца (:month_start). Время
+# покупки неизвестно только у начислений до миграции 015 — берём время
+# начисления. SKIP LOCKED: вторая реплика сервиса берёт другие строки, а не
+# ждёт эти же. Статус кампании, согласие и бюджет не проверяются — они решали,
+# начислять ли; начисленное уже должны.
 PAY_DUE_SQL = text(
     """
     WITH due AS MATERIALIZED (
         SELECT accrual_id
           FROM cashback_accruals
          WHERE status = 'PENDING'
-           AND accrued_at <= now() - make_interval(days => :hold_days)
+           AND COALESCE(transaction_at, accrued_at) < :month_start
          ORDER BY accrued_at
          LIMIT :batch
            FOR UPDATE SKIP LOCKED
@@ -245,24 +249,36 @@ async def complete_expired_campaigns(db_engine: Any) -> int:
     return len(rows)
 
 
+def month_start(now: datetime, tz: tzinfo) -> datetime:
+    return now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
 async def pay_due_cashback(
-    db_engine: Any, *, hold_days: int, batch: int = PAYOUT_BATCH
+    db_engine: Any, *, tz: tzinfo, now: datetime | None = None, batch: int = PAYOUT_BATCH
 ) -> tuple[int, Decimal]:
-    """Созревшие начисления → PAID, пачками; (сколько, на какую сумму).
+    """Кэшбэк за покупки прошлых месяцев → PAID, пачками; (сколько, сумма).
 
     Сбой посреди журнала не отменяет уже выплаченные пачки, остальное возьмёт
     следующий прогон.
     """
+    due_before = month_start(now or datetime.now(UTC), tz)
     total, amount = 0, Decimal("0")
     while True:
         async with db_engine.begin() as conn:
-            row = (await conn.execute(PAY_DUE_SQL, {"hold_days": hold_days, "batch": batch})).one()
+            row = (
+                await conn.execute(PAY_DUE_SQL, {"month_start": due_before, "batch": batch})
+            ).one()
         total += row.n
         amount += row.amount
         if row.n < batch:
             break
     if total:
-        log.info("cashback_paid", accruals=total, amount=str(amount), hold_days=hold_days)
+        log.info(
+            "cashback_paid",
+            accruals=total,
+            amount=str(amount),
+            purchased_before=due_before.isoformat(),
+        )
     return total, amount
 
 
@@ -283,13 +299,13 @@ class CampaignScheduler:
         *,
         redis_client: Any = None,
         interval_minutes: int = 15,
-        hold_days: int = 14,
+        payout_timezone: str = "Europe/Moscow",
         republish_seconds: int = ML_LIMITS_REPUBLISH_SECONDS,
     ) -> None:
         self._db = db_engine
         self._redis = redis_client
         self._interval = interval_minutes
-        self._hold_days = hold_days
+        self._payout_tz = ZoneInfo(payout_timezone)
         self._republish = republish_seconds
         self._scheduler: AsyncIOScheduler | None = None
 
@@ -308,7 +324,7 @@ class CampaignScheduler:
             ),
             (
                 "pay-due-cashback",
-                lambda: pay_due_cashback(self._db, hold_days=self._hold_days),
+                lambda: pay_due_cashback(self._db, tz=self._payout_tz),
                 {"hours": PAYOUT_HOURS},
             ),
             (

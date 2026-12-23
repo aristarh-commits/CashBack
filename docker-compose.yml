@@ -557,8 +557,8 @@ services:
       # dodge the throttle. Behind another proxy set its address here.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.10}
       SCHEDULING_INTERVAL_MINUTES: "15"
-      # Days between an accrual and its PAID status.
-      CASHBACK_HOLD_DAYS: ${CASHBACK_HOLD_DAYS:-14}
+      # Cashback is paid on the 1st of the month after the purchase, in this zone.
+      CASHBACK_PAYOUT_TIMEZONE: ${CASHBACK_PAYOUT_TIMEZONE:-Europe/Moscow}
       AB_SIGNIFICANCE_ALPHA: "0.05"
       AB_TRENDING_ALPHA: "0.20"
       AB_MIN_OBSERVATIONS: "200"

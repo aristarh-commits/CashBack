@@ -295,7 +295,11 @@ class CashbackAccrual(Base):
     cashback_amount: Mapped[Decimal] = mapped_column(Numeric(15, 2))
     status: Mapped[str] = mapped_column(accrual_status_enum, default="PENDING")
     accrued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # Миграция 015: когда планировщик перевёл в PAID; NULL — ещё не выплачено.
+    # Миграция 015: время покупки (NULL — начислено до неё) и когда планировщик
+    # перевёл в PAID (NULL — ещё не выплачено).
+    transaction_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
