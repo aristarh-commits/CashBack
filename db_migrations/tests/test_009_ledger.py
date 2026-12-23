@@ -189,15 +189,6 @@ def test_paid_recommendation_cannot_be_deleted(pg):
     assert pg.value("SELECT count(*) FROM recommendations WHERE campaign_id = %s", campaign_id) == 1
 
 
-def test_daily_spend_index_covers_campaign_and_time(pg):
-    assert pg.value(
-        "SELECT indexdef FROM pg_indexes " "WHERE indexname = 'ix_accruals_campaign_day'"
-    ) == (
-        "CREATE INDEX ix_accruals_campaign_day ON public.cashback_accruals "
-        "USING btree (campaign_id, accrued_at)"
-    )
-
-
 # ── удаление кампании не стирает историю (B24) ───────────────────────────────
 def test_campaign_with_accruals_cannot_be_deleted_and_ledger_survives(pg):
     user_id = pg.user()

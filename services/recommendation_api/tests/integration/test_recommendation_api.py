@@ -43,7 +43,7 @@ import socket
 import subprocess
 import sys
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -818,8 +818,8 @@ async def test_best_eligible_rate_wins_per_mcc(stack, client):
 
 
 async def test_budget_and_daily_limit(stack, client):
-    """B22: дневной лимит — по начислениям текущих суток UTC (вчерашние не
-    в счёт); исчерпанный бюджет и остаток меньше минимальной выплаты (R6) —
+    """B22: дневной лимит — по начислениям текущих московских суток
+    (вчерашние не в счёт); исчерпанный бюджет и остаток меньше минимальной выплаты (R6) —
     нет оффера."""
     now = datetime.now(UTC)
     payer = await _seed_user(stack, segment_id=30)
@@ -830,7 +830,8 @@ async def test_budget_and_daily_limit(stack, client):
     fresh_day = await _seed_campaign(
         stack, {"5611": None}, segments=(30,), daily_limit="300", budget_spent="300"
     )
-    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    msk = timezone(timedelta(hours=3))
+    midnight = now.astimezone(msk).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_accrual(stack, fresh_day, payer, "5611", "300", midnight - timedelta(minutes=1))
     await _seed_campaign(
         stack, {"5641": None}, segments=(30,), budget_total="1000", budget_spent="1000"

@@ -6,8 +6,8 @@
 
 A person decides which findings to pay. ``AccrualEngine`` pays them, by the
 rules and under the locks of any other purchase: a finding that is paid already
-or not payable any more is refused, never paid twice. The accrual is dated now,
-so it counts against today's daily limit. A paid finding leaves
+or not payable any more is refused, never paid twice. It counts against the daily
+limit of the day of the purchase, not of today. A paid finding leaves
 ``unpaid_purchases_open`` by itself; ``cashback.accrued`` goes out through the
 outbox of the running listener.
 

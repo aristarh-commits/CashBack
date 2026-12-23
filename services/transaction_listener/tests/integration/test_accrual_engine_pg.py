@@ -471,8 +471,8 @@ async def test_daily_limit_pays_nothing_partial(env):
 
 
 async def test_daily_limit_counts_only_the_transaction_day(env):
-    """spent_today starts at UTC midnight of the transaction: yesterday's
-    accruals do not use up today's limit."""
+    """spent_today is the Moscow day of the purchase: yesterday's accruals do
+    not use up today's limit."""
     seed, engine = env
     cid = await seed.campaign(daily_limit="100", start=_now() - timedelta(days=5))
     yesterday, today = [await seed.accepted_offer(cid) for _ in range(2)]
@@ -489,9 +489,28 @@ async def test_daily_limit_counts_only_the_transaction_day(env):
     assert (await _accrue(engine, today)).accrued
 
 
+async def test_late_purchase_uses_the_limit_of_its_own_day(env):
+    """A purchase processed days later is checked against the spending of its
+    day only, and leaves today's limit alone (migration 016)."""
+    seed, engine = env
+    cid = await seed.campaign(daily_limit="100", start=_now() - timedelta(days=5))
+    late_at = _now() - timedelta(days=2)
+    accepted = late_at - timedelta(hours=1)
+    first, second = [await seed.accepted_offer(cid, accepted_at=accepted) for _ in range(2)]
+    today, today_2 = [await seed.accepted_offer(cid) for _ in range(2)]
+    assert (await _accrue(engine, today)).accrued  # 75 of today's 100
+
+    assert (await _accrue(engine, first, at=late_at)).accrued
+    over = await _accrue(engine, second, at=late_at)  # 75 + 75 > 100 on that day
+    assert over.skipped_reason == "daily_limit_reached"
+
+    # 20 ₽ still fit into today: the late 75 ₽ are not in it.
+    assert (await _accrue(engine, today_2, amount="400")).cashback_amount == Decimal("20.00")
+
+
 async def test_purchase_dated_tomorrow_sees_todays_spending(env):
-    """The accrual is booked today (accrued_at = now) whatever the producer's
-    clock says: today's exhausted limit holds for a purchase dated tomorrow."""
+    """A purchase dated tomorrow by the producer's clock counts on the day it
+    is booked: today's exhausted limit holds for it."""
     seed, engine = env
     cid = await seed.campaign(daily_limit="100")
     today, tomorrow = [await seed.accepted_offer(cid) for _ in range(2)]

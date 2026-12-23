@@ -605,8 +605,9 @@ async def patch_status(
 # ---------------------------------------------------------------------------
 # Budget — read-only (B23)
 # ---------------------------------------------------------------------------
-# Расход «за сегодня» — с полуночи UTC, ровно как spent_today в
-# eligible_campaigns (миграция 009).
+# Расход «за сегодня» — за покупки с полуночи по Москве, ровно как spent_today
+# в eligible_campaigns (миграция 016). Верхняя граница не нужна: позже now()
+# начислений нет.
 _BUDGET_SQL = text(
     """
     SELECT c.budget_total,
@@ -615,8 +616,8 @@ _BUDGET_SQL = text(
            (SELECT COALESCE(sum(a.cashback_amount), 0)
               FROM cashback_accruals a
              WHERE a.campaign_id = c.campaign_id
-               AND a.accrued_at >= date_trunc('day', now() AT TIME ZONE 'UTC')
-                                   AT TIME ZONE 'UTC') AS spent_today
+               AND LEAST(a.transaction_at, a.accrued_at) >= cashback_day_start(now())
+           ) AS spent_today
       FROM cashback_campaigns c
      WHERE c.campaign_id = :campaign_id
     """
@@ -630,7 +631,7 @@ async def campaign_budget(
     campaign_id: uuid.UUID,
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignBudget:
-    """Бюджет кампании и её расход за текущие UTC-сутки — только чтение.
+    """Бюджет кампании и её расход за текущие московские сутки — только чтение.
 
     Списывает бюджет только транзакция начисления (transaction_listener):
     прежний ``POST …/budget/check`` «резервировал» сумму навсегда (B23)."""

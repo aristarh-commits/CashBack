@@ -9,7 +9,7 @@
 * B38 — activate, прочитавший PAUSED, против планировщика, успевшего
   завершить кампанию: COMPLETED остаётся COMPLETED; отказ триггера — 409;
   правка черновика против activate: работающая кампания не меняется.
-* B23 — ``GET /campaigns/{id}/budget`` (только чтение, расход за UTC-сутки).
+* B23 — ``GET /campaigns/{id}/budget`` (только чтение, расход за московские сутки).
 * B26 — ``/campaigns/applicable`` = ``eligible_campaigns``.
 * B22 — задачи планировщика на схеме head: истёкшие завершаются (кроме
   архивных), дневной лимит статус не меняет; KPI не считают архивные.
@@ -474,14 +474,17 @@ async def test_regular_transitions_still_work(stack):
 
 
 # ── B23: бюджет только для чтения ─────────────────────────────────────────────
-async def test_budget_view_reports_today_spend_in_utc(stack):
+async def test_budget_view_reports_spend_for_todays_purchases(stack):
     cid = await _campaign(stack.engine, budget="1000", spent="300", daily_limit="200")
     plain = await _campaign(stack.engine, budget="500", spent="0")
     uid = await _user(stack.engine)
-    midnight = _now().replace(hour=0, minute=0, second=0, microsecond=0)
+    now = _now().astimezone(ZoneInfo("Europe/Moscow"))
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = midnight - timedelta(minutes=1)
     await _accrual(stack.engine, uid, cid, "70.00")
     await _accrual(stack.engine, uid, cid, "50.00", at=midnight)
-    await _accrual(stack.engine, uid, cid, "180.00", at=midnight - timedelta(minutes=1))
+    await _accrual(stack.engine, uid, cid, "100.00", at=yesterday)
+    await _accrual(stack.engine, uid, cid, "80.00", bought=yesterday)  # опоздала
 
     r = await stack.client.get(f"/campaigns/{cid}/budget")
     assert r.status_code == 200, r.text

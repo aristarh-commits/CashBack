@@ -413,7 +413,7 @@ export interface paths {
         };
         /**
          * Campaign Budget
-         * @description Бюджет кампании и её расход за текущие UTC-сутки — только чтение.
+         * @description Бюджет кампании и её расход за текущие московские сутки — только чтение.
          *
          *     Списывает бюджет только транзакция начисления (transaction_listener):
          *     прежний ``POST …/budget/check`` «резервировал» сумму навсегда (B23).
@@ -1024,7 +1024,7 @@ export interface components {
          * CampaignBudget
          * @description ``GET /campaigns/{id}/budget`` — только чтение (этап C, B23).
          *
-         *     ``spent_today`` — начисления кампании с полуночи UTC; ``remaining_today``
+         *     ``spent_today`` — начисления за покупки с полуночи по Москве; ``remaining_today``
          *     — сколько ещё можно начислить сегодня (null без ``daily_limit``).
          */
         CampaignBudget: {
@@ -1056,7 +1056,7 @@ export interface components {
             allowed_channels?: string[];
             /**
              * Auto Pause
-             * @description Kept for compatibility, no longer changes behaviour: once today's accruals reach daily_limit the campaign stops paying for the rest of the UTC day (status unchanged).
+             * @description Kept for compatibility, no longer changes behaviour: once the accruals for a day's purchases (Moscow time) reach daily_limit, the campaign pays for no more of them (status unchanged).
              * @default true
              */
             auto_pause: boolean;
