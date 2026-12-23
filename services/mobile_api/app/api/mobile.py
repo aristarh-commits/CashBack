@@ -1,11 +1,12 @@
 """Mobile BFF endpoints — chapter 3.2, table 22.
 
-The router exposes four endpoints under ``/v1/mobile``:
+The router exposes five endpoints under ``/v1/mobile``:
 
     * GET    /v1/mobile/recommendations/{user_id}
     * POST   /v1/mobile/recommendations/{rec_id}/respond
     * GET    /v1/mobile/cashback/history/{user_id}
     * GET    /v1/mobile/cashback/balance/{user_id}
+    * GET    /v1/mobile/notifications/{user_id}
 
 These call the upstream Recommendation API and Postgres directly; the
 response is *trimmed* of model-internals (``model_score``, ``top_factors``)
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -40,10 +42,11 @@ from app.schemas import (
     CashbackBalance,
     CashbackHistoryItem,
     CashbackHistoryResponse,
-    MobileNotification,
     MobileNotificationsResponse,
     MobileRecommendation,
     MobileRecommendationsResponse,
+    OfferNotification,
+    PayoutNotification,
     RespondAction,
     RespondRequest,
     RespondResponse,
@@ -862,6 +865,11 @@ async def cashback_balance(
 # остальные — 409/410). Без recommendation_id (событие старого
 # recommendation_api) ответить нельзя — такие не показываются. Список не
 # изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
+#
+# Выплата кэшбэка в очередь не попадает: сообщение о ней собирается из журнала
+# начислений при чтении. Поэтому оно не теряется со сбросом Redis, не приходит
+# дважды и всегда равно тому, что выплачено. Видны выплаты текущего и прошлого
+# месяца — по одной на месяц.
 IN_APP_QUEUE_FMT = "in_app_queue:{user_id}"
 IN_APP_QUEUE_READ = 50
 
@@ -879,6 +887,28 @@ _OPEN_OFFERS_SQL = text(
        AND r.expires_at > now()
     """
 )
+
+
+_PAYOUTS_SQL = text(
+    """
+    SELECT paid_at >= :this_month AS is_this_month,
+           sum(cashback_amount)   AS amount,
+           count(*)               AS purchases,
+           max(paid_at)           AS delivered_at
+      FROM cashback_accruals
+     WHERE user_id = :uid
+       AND status = 'PAID'
+       AND paid_at >= :prev_month
+     GROUP BY 1
+    """
+)
+_NEVER = datetime.min.replace(tzinfo=UTC)
+
+
+def _payout_months(now: datetime, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    """Начало текущего и прошлого месяца по календарю выплаты."""
+    this_month = now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return this_month, (this_month - timedelta(days=1)).replace(day=1)
 
 
 def _inbox_entries(raw: list[str]) -> list[tuple[uuid.UUID, dict]]:
@@ -926,22 +956,36 @@ async def notifications_inbox(
             detail="notifications are temporarily unavailable",
         )
     entries = _inbox_entries(list(raw or []))
-    if not entries:
-        return MobileNotificationsResponse(user_id=user_id, notifications=[])
+    this_month, prev_month = _payout_months(
+        datetime.now(UTC), ZoneInfo(settings.cashback_payout_timezone)
+    )
 
     async with state.db_engine.connect() as conn:
-        rows = (
+        payouts = (
             await conn.execute(
-                _OPEN_OFFERS_SQL,
-                {
-                    "uid": user_id,
-                    "ids": [str(rid) for rid, _ in entries],
-                },
+                _PAYOUTS_SQL,
+                {"uid": user_id, "this_month": this_month, "prev_month": prev_month},
             )
         ).fetchall()
+        rows = []
+        if entries:
+            rows = (
+                await conn.execute(
+                    _OPEN_OFFERS_SQL,
+                    {"uid": user_id, "ids": [str(rid) for rid, _ in entries]},
+                )
+            ).fetchall()
     open_offers = {row.recommendation_id: row for row in rows}
 
-    notifications: list[MobileNotification] = []
+    notifications: list[OfferNotification | PayoutNotification] = [
+        PayoutNotification(
+            payout_month=f"{this_month if row.is_this_month else prev_month:%Y-%m}",
+            amount=row.amount,
+            purchases=row.purchases,
+            delivered_at=row.delivered_at,
+        )
+        for row in payouts
+    ]
     for rid, entry in entries:
         row = open_offers.get(rid)
         if row is None:
@@ -949,7 +993,7 @@ async def notifications_inbox(
         mcc = str(entry.get("mcc_code") or "").strip()
         info = lookup(mcc)
         notifications.append(
-            MobileNotification(
+            OfferNotification(
                 recommendation_id=rid,
                 mcc_code=mcc or "0000",
                 category_name=info.name,
@@ -962,4 +1006,6 @@ async def notifications_inbox(
                 deeplink=settings.deeplink_template.format(recommendation_id=str(rid)),
             )
         )
+    # Новые первыми; офферы без времени доставки — в конце, в порядке очереди.
+    notifications.sort(key=lambda n: n.delivered_at or _NEVER, reverse=True)
     return MobileNotificationsResponse(user_id=user_id, notifications=notifications)

@@ -654,6 +654,8 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       OFFER_ACCEPTED_TOPIC: offer.accepted
       SNOOZE_DAYS: "3"
+      # The same zone as campaign-manager: one inbox message per payout month.
+      CASHBACK_PAYOUT_TIMEZONE: ${CASHBACK_PAYOUT_TIMEZONE:-Europe/Moscow}
       CDN_BASE_URL: https://cdn.cashback.example.com/icons
     volumes:
       - mobile-api-cache:/data

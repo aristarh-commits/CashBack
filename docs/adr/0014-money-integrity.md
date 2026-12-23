@@ -333,6 +333,12 @@ accrual whose purchase is older than the start of the current month in
   accrued is owed. `budget_spent` does not change: it is charged at accrual.
 * No money moves: a transfer to the client's account would replace this UPDATE
   with an instruction to the bank and a confirmed result.
+* The client learns about it from the in-app inbox: one `cashback_paid` message
+  per payout month with the total, for this month and the previous one.
+  mobile_api builds it from the ledger on read instead of queueing it: a queued
+  message could be lost with Redis or sent twice by a repeated run, and a late
+  purchase would need a second one. It takes the month from the same
+  `CASHBACK_PAYOUT_TIMEZONE`, so both services must be given the same value.
 
 Migrate first, then roll out transaction_listener and campaign_manager: without
 the columns the new listener does not accrue but retries, and the payout job

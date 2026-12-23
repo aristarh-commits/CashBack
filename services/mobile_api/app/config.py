@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -77,6 +78,9 @@ class Settings(BaseSettings):
     # late_purchase_after_s listener-а: более старые покупки он ищет в Postgres.
     accepted_offer_grace_s: int = Field(default=600, ge=0)
     snooze_days: int = 3
+    # Та же настройка, что у campaign_manager: по её календарю он выплачивает
+    # кэшбэк 1-го числа, а входящие собирают выплату месяца в одно сообщение.
+    cashback_payout_timezone: str = "Europe/Moscow"
     # B52: период sweep'а истёкших офферов (PENDING/SNOOZE → EXPIRED).
     offer_expiry_sweep_seconds: int = 300
     cdn_base_url: str = "https://cdn.cashback.example.com/icons"
@@ -96,6 +100,15 @@ class Settings(BaseSettings):
             raise ValueError("is a known default value (generate: openssl rand -hex 32)")
         if len(raw.encode("utf-8")) < MIN_SECRET_BYTES:
             raise ValueError(f"must be at least {MIN_SECRET_BYTES} bytes (utf-8)")
+        return value
+
+    @field_validator("cashback_payout_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("CASHBACK_PAYOUT_TIMEZONE is not an IANA time zone") from exc
         return value
 
     @model_validator(mode="after")
