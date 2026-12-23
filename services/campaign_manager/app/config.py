@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     # Business knobs. Кому положена кампания (в том числе остаток бюджета и
     # дневной лимит) решает eligible_campaigns в БД, а не настройки сервиса.
     scheduling_interval_minutes: int = 15
+    # Через сколько дней после начисления кэшбэк считается выплаченным.
+    cashback_hold_days: int = Field(default=14, ge=0)
 
     # A/B testing
     ab_significance_alpha: float = 0.05

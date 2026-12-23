@@ -35,9 +35,14 @@ JOBS = {
     "export-online-ctr",
     "export-unpaid-purchases",
     "check-budget-ledger",
+    "pay-due-cashback",
     "republish-ml-limits",
 }
-INTERVAL_SECONDS = {"republish-ml-limits": 60, "check-budget-ledger": 3600}  # остальные — общий
+INTERVAL_SECONDS = {  # остальные — общий
+    "republish-ml-limits": 60,
+    "check-budget-ledger": 3600,
+    "pay-due-cashback": 3600,
+}
 
 
 def _failures(job: str) -> float:
@@ -74,25 +79,29 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
 
         return _job
 
+    async def _pay(_db, *, hold_days):
+        ran.append(f"pay after {hold_days}")
+
     monkeypatch.setattr(scheduling, "complete_expired_campaigns", _boom)
     monkeypatch.setattr(scheduling, "export_budget_metrics", _record("budget"))
     monkeypatch.setattr(scheduling, "export_online_ctr", _record("ctr"))
     monkeypatch.setattr(scheduling, "export_unpaid_purchases", _record("unpaid"))
     monkeypatch.setattr(scheduling, "check_budget_ledger", _record("ledger"))
+    monkeypatch.setattr(scheduling, "pay_due_cashback", _pay)
     monkeypatch.setattr(scheduling, "republish_ml_limits_snapshot", _record("republish"))
     before = {name: _failures(name) for name in JOBS}
 
-    sched = CampaignScheduler(object(), redis_client=FakeRedis(), interval_minutes=15)
+    sched = CampaignScheduler(object(), redis_client=FakeRedis(), hold_days=3)
     sched.start()  # все задачи стартуют сразу
     try:
         for _ in range(50):
-            if len(ran) == 5:
+            if len(ran) == 6:
                 break
             await asyncio.sleep(0.02)
     finally:
         sched.shutdown()
 
-    assert sorted(ran) == ["budget", "ctr", "ledger", "republish", "unpaid"]
+    assert sorted(ran) == ["budget", "ctr", "ledger", "pay after 3", "republish", "unpaid"]
     assert _failures("complete-expired-campaigns") == before["complete-expired-campaigns"] + 1
     for name in JOBS - {"complete-expired-campaigns"}:
         assert _failures(name) == before[name]

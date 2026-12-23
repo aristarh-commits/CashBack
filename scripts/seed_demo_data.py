@@ -910,14 +910,18 @@ _ACCRUAL_CHECK_SQL = """
      WHERE e.campaign_id = %(campaign_id)s::uuid
 """
 
+# Как CASHBACK_HOLD_DAYS campaign_manager по умолчанию: созревшее начисление
+# выплачено, остальные он выплатит сам.
+HOLD = timedelta(days=14)
+
 # Не больше одного начисления на оффер (UNIQUE recommendation_id). Как у
 # движка, без цели конфликта: любой уникальный ключ означает «уже
 # оплачено», и бюджет тогда не трогается.
 _INSERT_ACCRUAL_SQL = """
     INSERT INTO cashback_accruals (
         accrual_id, user_id, campaign_id, recommendation_id, transaction_id,
-        mcc_code, transaction_amount, cashback_amount, status, accrued_at
-    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        mcc_code, transaction_amount, cashback_amount, status, accrued_at, paid_at
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT DO NOTHING
     RETURNING accrual_id
 """
@@ -1094,6 +1098,8 @@ def seed_accruals(
         ):
             refused += 1
             return
+        paid_at = purchase.at + HOLD
+        is_paid = paid_at <= datetime.now(UTC)
         cur.execute(
             _INSERT_ACCRUAL_SQL,
             (
@@ -1105,8 +1111,9 @@ def seed_accruals(
                 purchase.mcc,
                 purchase.amount,
                 cashback,
-                "PAID" if rng.random() < 0.7 else "PENDING",
+                "PAID" if is_paid else "PENDING",
                 purchase.at,
+                paid_at if is_paid else None,
             ),
         )
         if cur.fetchone() is None:

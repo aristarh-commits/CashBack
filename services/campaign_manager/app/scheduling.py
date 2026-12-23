@@ -7,6 +7,8 @@
   (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
+* ``pay-due-cashback`` — PENDING accruals older than ``CASHBACK_HOLD_DAYS``
+  become PAID, hourly. Only the status changes: no money is transferred here;
 * ``republish-ml-limits`` — the ML-limits snapshot for BRE rule R7, every
   ``ML_LIMITS_REPUBLISH_SECONDS`` (B39: a failed publish after
   ``PUT /ml-limits`` is retried here, whatever the other jobs do).
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import structlog
@@ -37,6 +40,9 @@ log = structlog.get_logger("scheduling")
 
 ML_LIMITS_REPUBLISH_SECONDS = 60
 LEDGER_CHECK_HOURS = 1
+PAYOUT_HOURS = 1
+# Начислений за одну транзакцию: первый прогон на старой базе — весь журнал.
+PAYOUT_BATCH = 5000
 
 # Сбои фоновых задач по имени задачи (B39: раньше сбой любой задачи молча
 # обрывал весь тик, в том числе переиздание снапшота ML-лимитов).
@@ -92,6 +98,32 @@ COMPLETE_EXPIRED_SQL = text(
        AND archived_at IS NULL
        AND end_date <= now()
     RETURNING campaign_id
+    """
+)
+
+
+# Холд считается от начисления, а не от покупки: запоздавшую или оплаченную
+# вручную покупку тоже держим полный срок. SKIP LOCKED: вторая реплика
+# сервиса берёт другие строки, а не ждёт эти же. Статус кампании, согласие и
+# бюджет не проверяются — они решали, начислять ли; начисленное уже должны.
+PAY_DUE_SQL = text(
+    """
+    WITH due AS MATERIALIZED (
+        SELECT accrual_id
+          FROM cashback_accruals
+         WHERE status = 'PENDING'
+           AND accrued_at <= now() - make_interval(days => :hold_days)
+         ORDER BY accrued_at
+         LIMIT :batch
+           FOR UPDATE SKIP LOCKED
+    ), paid AS (
+        UPDATE cashback_accruals a
+           SET status = 'PAID', paid_at = now()
+          FROM due
+         WHERE a.accrual_id = due.accrual_id
+        RETURNING a.cashback_amount
+    )
+    SELECT count(*) AS n, COALESCE(sum(cashback_amount), 0) AS amount FROM paid
     """
 )
 
@@ -213,6 +245,27 @@ async def complete_expired_campaigns(db_engine: Any) -> int:
     return len(rows)
 
 
+async def pay_due_cashback(
+    db_engine: Any, *, hold_days: int, batch: int = PAYOUT_BATCH
+) -> tuple[int, Decimal]:
+    """Созревшие начисления → PAID, пачками; (сколько, на какую сумму).
+
+    Сбой посреди журнала не отменяет уже выплаченные пачки, остальное возьмёт
+    следующий прогон.
+    """
+    total, amount = 0, Decimal("0")
+    while True:
+        async with db_engine.begin() as conn:
+            row = (await conn.execute(PAY_DUE_SQL, {"hold_days": hold_days, "batch": batch})).one()
+        total += row.n
+        amount += row.amount
+        if row.n < batch:
+            break
+    if total:
+        log.info("cashback_paid", accruals=total, amount=str(amount), hold_days=hold_days)
+    return total, amount
+
+
 async def run_job(name: str, job: Callable[[], Awaitable[Any]]) -> None:
     """Выполнить одну задачу; сбой — в лог и в счётчик, но не дальше."""
     try:
@@ -230,11 +283,13 @@ class CampaignScheduler:
         *,
         redis_client: Any = None,
         interval_minutes: int = 15,
+        hold_days: int = 14,
         republish_seconds: int = ML_LIMITS_REPUBLISH_SECONDS,
     ) -> None:
         self._db = db_engine
         self._redis = redis_client
         self._interval = interval_minutes
+        self._hold_days = hold_days
         self._republish = republish_seconds
         self._scheduler: AsyncIOScheduler | None = None
 
@@ -250,6 +305,11 @@ class CampaignScheduler:
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),
                 {"hours": LEDGER_CHECK_HOURS},
+            ),
+            (
+                "pay-due-cashback",
+                lambda: pay_due_cashback(self._db, hold_days=self._hold_days),
+                {"hours": PAYOUT_HOURS},
             ),
             (
                 "republish-ml-limits",

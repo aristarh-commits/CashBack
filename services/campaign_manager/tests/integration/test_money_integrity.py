@@ -640,6 +640,67 @@ async def test_ledger_check_and_unpaid_purchases_metrics(stack):
     assert REGISTRY.get_sample_value("unpaid_purchases_open") == before + 1
 
 
+async def _payouts(engine, uid) -> list[tuple]:
+    rows = await _sql(
+        engine,
+        """
+        SELECT cashback_amount, status::text, paid_at IS NOT NULL FROM cashback_accruals
+         WHERE user_id = :uid ORDER BY cashback_amount""",
+        uid=uid,
+    )
+    return [(str(amount), status, dated) for amount, status, dated in rows]
+
+
+async def test_cashback_is_paid_once_the_hold_is_over(stack):
+    """Созревшее — PAID со временем выплаты, пачками; остальное ждёт. Кампания
+    уже не работает, согласие отозвано — начисленное всё равно выплачивают."""
+    from app import scheduling
+
+    e = stack.engine
+    uid, cid = await _user(e, consents=("GRANTED", "REVOKED")), await _campaign(e, status="PAUSED")
+    hold = timedelta(days=14)
+    await _accrual(e, uid, cid, "1.00", at=_now() - hold - timedelta(days=30))
+    await _accrual(e, uid, cid, "2.00", at=_now() - hold - timedelta(days=1))
+    await _accrual(e, uid, cid, "3.00", at=_now() - hold - timedelta(minutes=1))
+    await _accrual(e, uid, cid, "4.00", at=_now() - hold + timedelta(minutes=10))
+    await _accrual(e, uid, cid, "5.00")
+
+    paid = await scheduling.pay_due_cashback(e, hold_days=14, batch=2)
+    assert paid == (3, Decimal("6.00"))
+    waiting = [("4.00", "PENDING", False), ("5.00", "PENDING", False)]
+    assert await _payouts(e, uid) == [
+        ("1.00", "PAID", True),
+        ("2.00", "PAID", True),
+        ("3.00", "PAID", True),
+        *waiting,
+    ]
+    # Повтор ничего не меняет: ни статусы, ни время выплаты.
+    times = "SELECT paid_at FROM cashback_accruals WHERE user_id = :uid ORDER BY cashback_amount"
+    before = await _sql(e, times, uid=uid)
+    assert await scheduling.pay_due_cashback(e, hold_days=14) == (0, Decimal("0"))
+    assert await _sql(e, times, uid=uid) == before
+    # Без холда выплачивается всё начисленное.
+    assert await scheduling.pay_due_cashback(e, hold_days=0) == (2, Decimal("9.00"))
+
+
+async def test_two_replicas_do_not_wait_for_or_repeat_each_other(stack):
+    from app import scheduling
+    from sqlalchemy import text
+
+    e = stack.engine
+    uid, cid = await _user(e), await _campaign(e)
+    for amount in ("1.00", "2.00", "4.00"):
+        await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=int(float(amount)) + 20))
+    async with e.connect() as conn:  # другая реплика взяла самое старое и не закончила
+        first = (await conn.execute(scheduling.PAY_DUE_SQL, {"hold_days": 14, "batch": 1})).one()
+        assert (first.n, first.amount) == (1, Decimal("4.00"))
+        second = await asyncio.wait_for(scheduling.pay_due_cashback(e, hold_days=14), timeout=5)
+        assert second == (2, Decimal("3.00"))
+        await conn.commit()
+        assert (await conn.execute(text("SELECT 1"))).scalar_one() == 1
+    assert {status for _, status, _ in await _payouts(e, uid)} == {"PAID"}
+
+
 async def test_kpis_do_not_count_archived_campaigns(stack):
     """Архивная кампания скрыта из списков и в работу не вернётся — KPI
     «кампании / бюджет» по умолчанию её тоже не считают."""

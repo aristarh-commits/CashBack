@@ -313,6 +313,22 @@ a purchase made in the offer's last minute can still miss its key. Before a
 downgrade stop the new listener and wait for an empty `event_outbox`: the table
 is dropped with whatever is in it.
 
+### Payout: PENDING → PAID after a hold (015)
+
+An accrual matures `CASHBACK_HOLD_DAYS` (14) days after `accrued_at`; the
+campaign_manager job `pay-due-cashback` then sets `status = 'PAID'` and
+`paid_at` in one UPDATE, hourly, in batches of 5000 with `FOR UPDATE SKIP
+LOCKED`, so replicas neither wait for nor repeat each other. Eligibility is not
+checked again: it decided whether to accrue, and what is accrued is owed. The
+hold counts from the accrual, not from the purchase, so a late or manually paid
+purchase is held just as long. `budget_spent` does not change: it is charged at
+accrual. No money moves: a transfer to the client's account would replace this
+UPDATE with an instruction to the bank and a confirmed result.
+
+Migrate first, then roll out campaign_manager: without `paid_at` only this job
+fails. Its first run pays everything that is already past the hold. Rows that
+were PAID before 015 keep `paid_at` NULL.
+
 ### ML-limits kill switch fails closed (B39)
 
 `PUT /ml-limits` commits to Postgres, then publishes the snapshot (built
@@ -320,8 +336,8 @@ from the table rows, honouring each bucket's `enabled`); a failed publish →
 503 `saved but not published to the serving path; it will be retried`, and
 the change stays in the database. The scheduler runs `republish-ml-limits`
 every 60 s as its own job; every job (`complete-expired-campaigns`,
-`export-budget-metrics`, `export-online-ctr`, `republish-ml-limits`) runs in
-its own try and counts failures in `scheduler_job_failures_total{job}`.
+`export-budget-metrics`, `export-online-ctr`, `pay-due-cashback`,
+`republish-ml-limits`, …) runs in its own try and counts failures in `scheduler_job_failures_total{job}`.
 
 ### Demo data obeys the same rules
 
@@ -332,7 +348,7 @@ returns now, and creates an accrual only for an ACCEPTED recommendation (its
 acceptance and expiry, and only if the accrual engine would pay it:
 `eligible_campaigns` at the purchase time, `calculate_cashback`, the daily
 limit and the budget without partial payouts; `budget_spent` grows by
-exactly the accrued sum.
+exactly the accrued sum. An accrual past the 14-day hold is written as PAID.
 
 ## Consequences
 

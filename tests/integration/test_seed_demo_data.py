@@ -396,6 +396,16 @@ _RECOMMENDATIONS_OFF_THE_LIVE_PATH = """
             SELECT 1 FROM eligible_campaigns(r.user_id, r.mcc_code, NULL, now()) e
              WHERE e.campaign_id = r.campaign_id)
 """
+# Выплачено (PAID, paid_at) ровно то, что созрело бы у планировщика
+# campaign_manager: через CASHBACK_HOLD_DAYS (14) дней после начисления. Час
+# запаса — начисления, созревшие уже после сидера.
+_PAYOUTS_OFF_SCHEDULE = """
+    SELECT count(*) FROM cashback_accruals
+     WHERE (status = 'PAID') <> (paid_at IS NOT NULL)
+        OR paid_at <> accrued_at + interval '14 days'
+        OR (status = 'PAID' AND accrued_at > now() - interval '14 days')
+        OR (status = 'PENDING' AND accrued_at < now() - interval '14 days 1 hour')
+"""
 _BUDGET_MISMATCH = """
     SELECT count(*) FROM cashback_campaigns c
      WHERE c.budget_spent <> (SELECT COALESCE(sum(a.cashback_amount), 0)
@@ -420,6 +430,7 @@ def _assert_ledger_like_the_live_path(env, *, limits_binding: bool = False) -> N
     )
     assert _pg_scalar(env, _ACCRUALS_OFF_THE_LIVE_PATH) == 0
     assert _pg_scalar(env, _BUDGET_MISMATCH) == 0
+    assert _pg_scalar(env, _PAYOUTS_OFF_SCHEDULE) == 0
     if not limits_binding:
         assert _pg_scalar(env, _ACCRUALS_NOT_ELIGIBLE) == 0
         assert _pg_scalar(env, _RECOMMENDATIONS_OFF_THE_LIVE_PATH) == 0
