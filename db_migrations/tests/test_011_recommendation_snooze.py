@@ -127,6 +127,6 @@ def test_cycle_restores_010_schema_and_keeps_statuses(fresh_dsn):
         "SELECT response_status::text FROM recommendations " "WHERE recommendation_id = %s",
         rec_id,
     ) == [("SNOOZE",)]
-    run_alembic(fresh_dsn, "upgrade", "head")
+    run_alembic(fresh_dsn, "upgrade", "011")
     assert _query(fresh_dsn, "SELECT version_num FROM alembic_version") == [("011",)]
     assert _snoozed_until(fresh_dsn, rec_id) == RESPONDED + timedelta(days=3)

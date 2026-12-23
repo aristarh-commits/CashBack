@@ -14,7 +14,9 @@ head. Proves, live:
   is committed, the failed offset is re-read with backoff and every
   purchase is paid exactly once after recovery;
 * 20 purchases consumed concurrently by 4 listeners never exceed the
-  campaign's daily limit.
+  campaign's daily limit;
+* purchases processed after their offer ended — its key expired, the campaign
+  already completed, or the key taken over by the next offer — are paid.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -29,6 +32,8 @@ import pytest
 from app.accrual.engine import AccrualEngine
 from app.config import Settings
 from app.listener import RETRIES, TransactionListener
+from app.main import supervise
+from app.outbox import OutboxRelay
 
 from tests.integration.kafka_io import (
     committed,
@@ -79,7 +84,6 @@ class Stack:
         self._closers: list[Any] = []
 
     async def start_listener(self, *, group: str | None = None, wrap=None) -> TransactionListener:
-        from aiokafka import AIOKafkaProducer
         from redis.asyncio import Redis
         from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -97,19 +101,23 @@ class Stack:
             decode_responses=True,
             socket_timeout=settings.redis_socket_timeout_s,
         )
-        producer = AIOKafkaProducer(bootstrap_servers=self.bootstrap, compression_type="zstd")
-        await producer.start()
+        relay = OutboxRelay(settings, db)
         engine = AccrualEngine(
             db,
-            producer,
             redis,
             accruals_topic=settings.accruals_topic,
             accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
+            on_event=relay.notify,
         )
         listener = TransactionListener(settings, wrap(engine) if wrap else engine, redis)
         self.listeners.append(listener)
-        self._tasks.append(asyncio.create_task(listener.run()))
-        self._closers += [producer.stop, redis.aclose, db.dispose]
+        self._tasks += [
+            asyncio.create_task(listener.run()),
+            asyncio.create_task(
+                supervise("outbox", relay.run, asyncio.Event(), initial_delay=0.2, max_delay=1.0)
+            ),
+        ]
+        self._closers += [redis.aclose, db.dispose]
         return listener
 
     async def publish(self, *events: dict, partition: int | None = None) -> None:
@@ -333,3 +341,52 @@ async def test_four_listeners_twenty_purchases_never_exceed_the_daily_limit(stac
     assert len(rows) == 3
     assert sum(r.cashback_amount for r in rows) == Decimal("225.00")
     assert await seed.budget_spent(cid) == Decimal("225.00")
+
+
+async def test_purchase_processed_after_the_offer_and_the_campaign_ended_is_paid(stack):
+    """A long outage: the purchase was made a minute before the end, and is
+    read when the key has expired and the scheduler has completed the campaign."""
+    seed = stack.seed
+    end = datetime.now(UTC) - timedelta(minutes=20)
+    cid = await seed.campaign(start=end - timedelta(days=20), end=end)
+    offer = await seed.accepted_offer(cid, expires_at=end)
+    await seed.redis.delete(offer.key)
+    await seed.complete(cid)
+    in_time = transaction_event(
+        user_id=offer.user_id, transaction_date=(end - timedelta(minutes=1)).isoformat()
+    )
+    too_late = transaction_event(
+        user_id=offer.user_id, transaction_date=(end + timedelta(minutes=1)).isoformat()
+    )
+    await stack.publish(too_late, in_time)
+
+    await stack.start_listener()
+
+    [row] = await _wait_accruals(seed, cid, 1)
+    assert row.transaction_id == in_time["transaction_id"]
+    assert row.recommendation_id == offer.recommendation_id
+    assert await _wait_committed(stack, 2) == 2
+    [published] = await read_all(stack.bootstrap, stack.settings.accruals_topic, expect=1)
+    assert json.loads(published.value)["accrual_id"] == row.accrual_id
+
+
+async def test_purchase_made_under_the_previous_offer_does_not_spend_the_next_one(stack):
+    seed = stack.seed
+    now = datetime.now(UTC)
+    first_cid, second_cid = await seed.campaign(), await seed.campaign()
+    first = await seed.accepted_offer(first_cid, expires_at=now - timedelta(seconds=20))
+    second = await seed.accepted_offer(
+        second_cid, user_id=first.user_id, accepted_at=now - timedelta(seconds=10)
+    )  # takes the key over
+    under_first = transaction_event(
+        user_id=first.user_id, transaction_date=(now - timedelta(seconds=30)).isoformat()
+    )
+    await stack.publish(under_first, transaction_event(user_id=first.user_id))
+
+    await stack.start_listener()
+
+    [row] = await _wait_accruals(seed, first_cid, 1)
+    assert row.transaction_id == under_first["transaction_id"]
+    [row] = await _wait_accruals(seed, second_cid, 1)
+    assert row.recommendation_id == second.recommendation_id
+    assert await _key_gone(seed, second.key)

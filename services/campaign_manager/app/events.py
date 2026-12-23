@@ -36,7 +36,7 @@ import os
 import signal
 import socket
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any, AsyncIterator
 
@@ -49,6 +49,9 @@ log = structlog.get_logger("events")
 FLUSH_INTERVAL = 2.0
 HEARTBEAT_INTERVAL = 15.0
 MAX_QUEUE = 100
+# Сколько последних начислений помнит мост: outbox transaction_listener
+# доставляет событие хотя бы один раз, повтор приходит вскоре после оригинала.
+SEEN_ACCRUALS = 10_000
 # Пауза перед повторным подключением consumer'а: 1, 2, 4 … 30 с.
 RECONNECT_MIN_DELAY = 1.0
 RECONNECT_MAX_DELAY = 30.0
@@ -204,6 +207,7 @@ class AccrualStreamBridge:
         self._pending: dict[str, float] = {}
         self._accrued_delta: dict[str, int] = {}
         self._accepted_delta: dict[str, int] = {}
+        self._seen: OrderedDict[str, None] = OrderedDict()
 
     async def start(self) -> None:
         self._flush_task = asyncio.create_task(self._flush_loop())
@@ -272,8 +276,21 @@ class AccrualStreamBridge:
         if accepted:
             self._accepted_delta[cid] = self._accepted_delta.get(cid, 0) + 1
             return
+        if self._is_repeat(event.get("accrual_id")):
+            return
         self._pending[cid] = self._pending.get(cid, 0.0) + amount
         self._accrued_delta[cid] = self._accrued_delta.get(cid, 0) + 1
+
+    def _is_repeat(self, accrual_id: Any) -> bool:
+        if not accrual_id:
+            return False
+        key = str(accrual_id)
+        if key in self._seen:
+            return True
+        self._seen[key] = None
+        if len(self._seen) > SEEN_ACCRUALS:
+            self._seen.popitem(last=False)
+        return False
 
     async def _flush_loop(self) -> None:
         """Раз в FLUSH_INTERVAL шлём накопленные дельты одним батчем."""

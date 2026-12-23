@@ -319,8 +319,11 @@ async def test_accept_pending_offer_sets_key_with_ttl_from_expires_at(env):
         "recommendation_id": str(rid),
         "accepted_at": env.db.now.isoformat(),
     }
-    # TTL — остаток жизни оффера, без искусственного минимума.
-    assert 7190 <= env.redis.ttls[key] <= 7200
+    # TTL — остаток жизни оффера и запас: покупку, сделанную в последние
+    # секунды срока, transaction_listener обрабатывает уже после него.
+    grace = env.settings.accepted_offer_grace_s
+    assert grace == 600
+    assert 7190 <= env.redis.ttls[key] - grace <= 7200
     assert row["response_status"] == "ACCEPTED"
     assert row["channel"] == "IN_APP"
     assert row["responded_at"] == env.db.now
@@ -329,7 +332,7 @@ async def test_accept_pending_offer_sets_key_with_ttl_from_expires_at(env):
     assert event["topic"] == env.settings.offer_accepted_topic
     assert event["key"] == row["user_id"].encode()
     assert event["value"]["recommendation_id"] == str(rid)
-    assert event["value"]["ttl_seconds"] == env.redis.ttls[key]
+    assert event["value"]["ttl_seconds"] == env.redis.ttls[key] - grace  # срок оффера
 
 
 async def test_decline_pending_offer_has_no_side_effects(env):

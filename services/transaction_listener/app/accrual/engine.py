@@ -20,15 +20,19 @@ One PG transaction per accrual:
     5. daily limit and budget — no partial payout.
     6. INSERT the accrual with its ``recommendation_id``; a conflict on
        transaction_id or on recommendation_id → ``duplicate``, the budget is
-       not touched; else ``budget_spent += cashback``.
+       not touched; else ``budget_spent += cashback``;
+    7. INSERT the ``cashback.accrued`` event (with recommendation_id /
+       transaction_at) into ``event_outbox``: the accrual and its event commit
+       together. :class:`app.outbox.OutboxRelay` publishes it.
 
 After the commit (best effort — the ledger is already right):
-    7. compare-and-delete the Redis hot-path key
+    8. compare-and-delete the Redis hot-path key
        ``accepted_offers:{user_id}:{mcc_code}``: only while it still holds
        THIS offer (mobile_api may already have written a newer one). Also
        after a duplicate of a consumed offer — a lost DEL is retried by the
        next purchase instead of lingering until the TTL;
-    8. publish ``cashback.accrued`` (with recommendation_id / transaction_at).
+    9. ``on_event()`` wakes the relay — without it the event waits for the
+       relay's next poll.
 
 Infrastructure errors (Postgres / Redis down, deadlock, timeout …) are
 raised to the caller: the listener does not commit the Kafka offset and
@@ -42,7 +46,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import structlog
 from prometheus_client import Counter
@@ -143,6 +147,33 @@ _UPDATE_BUDGET_SQL = text(
     """
 )
 
+_INSERT_EVENT_SQL = text(
+    """
+    INSERT INTO event_outbox (topic, event_key, payload)
+    VALUES (:topic, :event_key, CAST(:payload AS jsonb))
+    """
+)
+
+# The offer that covered a purchase, whether or not its Redis key is still
+# there: accepted no later than the purchase (whole seconds, as
+# _accepted_by) and not expired at it. The latest accept wins, like in Redis,
+# where it overwrites the key. A paid offer is returned too: accrue() ends it
+# in ``duplicate``, as it does for a key that outlived its offer.
+_FIND_OFFER_SQL = text(
+    """
+    SELECT recommendation_id::text AS recommendation_id,
+           campaign_id::text       AS campaign_id
+      FROM recommendations
+     WHERE user_id = :uid
+       AND mcc_code = CAST(:mcc AS bpchar)
+       AND response_status = 'ACCEPTED'
+       AND date_trunc('second', responded_at) <= :at
+       AND expires_at > :at
+     ORDER BY responded_at DESC, recommendation_id DESC
+     LIMIT 1
+    """
+)
+
 # KEYS[1] — offer key, ARGV[1] — recommendation_id. Deletes the key only
 # while it still holds this offer; a newer offer on the same user×MCC (or a
 # value that is not an offer) is left alone.
@@ -186,19 +217,32 @@ class AccrualEngine:
     def __init__(
         self,
         db_engine: Any,
-        kafka_producer: Any,
         redis_client: Any,
         *,
         accruals_topic: str = "cashback.accrued",
         accepted_offer_key_fmt: str = "accepted_offers:{user_id}:{mcc_code}",
+        on_event: Optional[Callable[[], None]] = None,
     ) -> None:
         self._db = db_engine
-        self._kafka = kafka_producer
         self._redis = redis_client
+        self._on_event = on_event
         self._accruals_topic = accruals_topic
         self._key_fmt = accepted_offer_key_fmt
 
     # ------------------------------------------------------------------
+    async def find_offer(
+        self, *, user_id: str, mcc: str, transaction_at: datetime
+    ) -> Optional[tuple[str, str]]:
+        """``(recommendation_id, campaign_id)`` of the accepted offer that
+        covered the purchase, or ``None``. ``accrue`` still decides."""
+        async with self._db.connect() as conn:
+            row = (
+                await conn.execute(
+                    _FIND_OFFER_SQL, {"uid": user_id, "mcc": mcc, "at": transaction_at}
+                )
+            ).first()
+        return None if row is None else (row.recommendation_id, row.campaign_id)
+
     async def accrue(
         self,
         *,
@@ -269,12 +313,11 @@ class AccrualEngine:
                 )
         # ─── PG transaction commits here ───
 
-        # The key first: it is cheap, and a slow Kafka (metadata wait) must
-        # not keep a consumed offer on the hot path.
+        if result.accrued and self._on_event is not None:
+            self._on_event()
         if consumed:
             await self._release_offer(user_id, mcc, recommendation_id)
         if result.accrued:
-            await self._publish(result.metadata["event"], user_id)
             ACCRUED.labels(outcome="success").inc()
             log.info(
                 "accrual_committed",
@@ -302,7 +345,7 @@ class AccrualEngine:
         amount: Decimal,
         transaction_at: datetime,
     ) -> tuple[AccrualResult, bool]:
-        """Steps 2–6 under the offer lock → (result, offer consumed?)."""
+        """Steps 2–7 under the offer lock → (result, offer consumed?)."""
         # ---- 2) lock the campaign row: budget + daily limit -----------
         await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": campaign_id})
 
@@ -396,9 +439,16 @@ class AccrualEngine:
             "transaction_at": transaction_at.isoformat(),
             "accrued_at": accrued_at.isoformat(),
         }
-        return AccrualResult(
-            accrual_id=accrual_id, cashback_amount=cashback, metadata={"event": event}
-        ), True
+        # ---- 7) its event, committed with it ---------------------------
+        await conn.execute(
+            _INSERT_EVENT_SQL,
+            {
+                "topic": self._accruals_topic,
+                "event_key": user_id,
+                "payload": json.dumps(event),
+            },
+        )
+        return AccrualResult(accrual_id=accrual_id, cashback_amount=cashback), True
 
     @staticmethod
     async def _paid(conn: Any, recommendation_id: str, transaction_id: str) -> list[Any]:
@@ -419,16 +469,6 @@ class AccrualEngine:
     def _skip(reason: str, **metadata: Any) -> AccrualResult:
         ACCRUED.labels(outcome=reason).inc()
         return AccrualResult(skipped_reason=reason, metadata=metadata)
-
-    async def _publish(self, event: dict[str, Any], user_id: str) -> None:
-        try:
-            await self._kafka.send(
-                self._accruals_topic,
-                key=user_id.encode("utf-8"),
-                value=json.dumps(event).encode("utf-8"),
-            )
-        except Exception as exc:  # noqa: BLE001
-            log.warning("kafka_publish_failed", error=str(exc))
 
     async def _release_offer(self, user_id: str, mcc: str, recommendation_id: str) -> None:
         key = self._key_fmt.format(user_id=user_id, mcc_code=mcc)

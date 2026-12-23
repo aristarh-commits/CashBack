@@ -71,6 +71,11 @@ class Settings(BaseSettings):
 
     # ---- Behaviour --------------------------------------------------
     accepted_offer_key_fmt: str = "accepted_offers:{user_id}:{mcc_code}"
+    # Ключ живёт дольше оффера: покупку, сделанную перед самым окончанием
+    # срока, transaction_listener обработает уже после него. Платить или нет, он решает по
+    # времени покупки, поэтому запас не продлевает оффер. Должен быть больше
+    # late_purchase_after_s listener-а: более старые покупки он ищет в Postgres.
+    accepted_offer_grace_s: int = Field(default=600, ge=0)
     snooze_days: int = 3
     # B52: период sweep'а истёкших офферов (PENDING/SNOOZE → EXPIRED).
     offer_expiry_sweep_seconds: int = 300

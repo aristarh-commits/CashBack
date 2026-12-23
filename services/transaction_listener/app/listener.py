@@ -9,6 +9,15 @@ The hot-path check is O(1) — we look up Redis ``accepted_offers:{user_id}:{mcc
 and short-circuit when no key is present. Postgres (``AccrualEngine``) is
 the authority: the offer is consumed in the accrual transaction.
 
+A purchase processed late (consumer lag, a long outage) is judged as of the
+moment it was made. Its offer's key may be gone, or replaced by the next
+offer, so the offer that covered the purchase is looked up in Postgres:
+
+* no key, and the purchase is at least ``late_purchase_after_s`` old. A
+  younger one keeps the O(1) path: mobile_api holds the key for a while after
+  the offer expires, so within that time "no key" means "no offer";
+* the key holds an offer accepted after the purchase.
+
 Delivery semantics — at-least-once; the engine is idempotent, so a replay
 ends in ``duplicate``:
 
@@ -66,6 +75,11 @@ PROCESSED = Counter(
 RETRIES = Counter(
     "transaction_listener_retries_total",
     "Batches re-read after a retryable failure (offset not committed)",
+)
+OFFER_LOOKUPS = Counter(
+    "transaction_listener_offer_lookups_total",
+    "Purchases whose offer was looked up in Postgres instead of Redis",
+    ["result"],
 )
 COMMIT_FAILURES = Counter(
     "transaction_listener_commit_failures_total",
@@ -330,7 +344,10 @@ class TransactionListener:
         )
         offer_payload = await self._redis.get(key)
         if not offer_payload:
-            return "no_offer"
+            age_s = (datetime.now(UTC) - tx.transaction_at).total_seconds()
+            if age_s < self._settings.late_purchase_after_s or not _is_uuid(tx.user_id):
+                return "no_offer"
+            return await self._accrue_by_past_offer(tx) or "no_offer"
 
         try:
             offer = json.loads(offer_payload)
@@ -350,16 +367,42 @@ class TransactionListener:
         if not _is_uuid(tx.user_id):
             raise PermanentMessageError(f"user_id is not a UUID: {tx.user_id!r}")
 
+        outcome = await self._accrue(tx, str(recommendation_id), str(offer["campaign_id"]))
+        if outcome == "accepted_after_purchase":
+            return await self._accrue_by_past_offer(tx) or outcome
+        return outcome
+
+    async def _accrue(self, tx: Transaction, recommendation_id: str, campaign_id: str) -> str:
         result = await self._accrual.accrue(
             user_id=tx.user_id,
-            campaign_id=str(offer["campaign_id"]),
-            recommendation_id=str(recommendation_id),
+            campaign_id=campaign_id,
+            recommendation_id=recommendation_id,
             transaction_id=tx.transaction_id,
             mcc=tx.mcc,
             amount=tx.amount,
             transaction_at=tx.transaction_at,
         )
         return "accrued" if result.accrued else result.skipped_reason
+
+    async def _accrue_by_past_offer(self, tx: Transaction) -> Optional[str]:
+        """Outcome under the offer that covered the purchase; ``None`` — there
+        was none."""
+        found = await self._accrual.find_offer(
+            user_id=tx.user_id, mcc=tx.mcc, transaction_at=tx.transaction_at
+        )
+        OFFER_LOOKUPS.labels(result="found" if found else "not_found").inc()
+        if found is None:
+            return None
+        recommendation_id, campaign_id = found
+        outcome = await self._accrue(tx, recommendation_id, campaign_id)
+        log.info(
+            "late_purchase",
+            transaction_id=tx.transaction_id,
+            recommendation_id=recommendation_id,
+            transaction_at=tx.transaction_at.isoformat(),
+            outcome=outcome,
+        )
+        return outcome
 
     async def _handle(self, msg: Any) -> str:
         """Outcome of ``msg``; a permanent failure is dead-lettered. Raises

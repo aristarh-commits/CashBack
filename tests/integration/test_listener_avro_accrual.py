@@ -83,7 +83,6 @@ async def _create_topic(bootstrap: str, topic: str) -> None:
 @pytest.fixture()
 async def listener(kafka_bootstrap, schema_registry_url, migrated_postgres_dsn, redis_url, stores):
     """The real listener + accrual engine on a fresh topic / consumer group / DLQ."""
-    from aiokafka import AIOKafkaProducer
     from app.accrual.engine import AccrualEngine
     from app.config import Settings
     from app.listener import TransactionListener
@@ -102,11 +101,8 @@ async def listener(kafka_bootstrap, schema_registry_url, migrated_postgres_dsn, 
     await _create_topic(kafka_bootstrap, settings.transactions_topic)
 
     engine, redis = stores
-    producer = AIOKafkaProducer(bootstrap_servers=kafka_bootstrap)
-    await producer.start()
     accrual = AccrualEngine(
         db_engine=engine,
-        kafka_producer=producer,
         redis_client=redis,
         accruals_topic=settings.accruals_topic,
         accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
@@ -120,7 +116,6 @@ async def listener(kafka_bootstrap, schema_registry_url, migrated_postgres_dsn, 
             await task
         except asyncio.CancelledError:
             pass
-        await producer.stop()
 
 
 # ---------------------------------------------------------------------------

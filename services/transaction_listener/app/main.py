@@ -1,14 +1,14 @@
-"""Entry point — launches the transaction listener AND the notification
-consumer as two long-running asyncio tasks.
+"""Entry point — launches the transaction listener, the outbox relay and the
+notification consumer as three long-running asyncio tasks.
 
 Lifecycle:
     * loads settings + structured logging
-    * connects to Postgres / Redis / Kafka producer
+    * creates the Postgres / Redis clients (Kafka clients belong to the loops)
     * starts a Prometheus metrics endpoint on ``METRICS_PORT``
-    * runs ``listener.run()`` and ``notification_consumer.run()`` concurrently,
-      each under :func:`supervise`: a loop that crashes (Kafka unreachable at
-      start, a broker error …) is restarted with a pause of 1 s doubling up
-      to 30 s, and never takes the other loop down with it (B45).
+    * runs ``listener.run()``, ``relay.run()`` and ``notification_consumer.run()``
+      concurrently, each under :func:`supervise`: a loop that crashes (Kafka
+      unreachable at start, a broker error …) is restarted with a pause of
+      1 s doubling up to 30 s, and never takes the others down with it (B45).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 import structlog
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+from aiokafka import AIOKafkaConsumer
 from prometheus_client import Counter, start_http_server
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -40,6 +40,7 @@ from app.notification.pipeline import (
     SmsAdapter,
     UserPreferences,
 )
+from app.outbox import OutboxRelay
 
 log = structlog.get_logger("main")
 
@@ -259,20 +260,13 @@ async def _build_components(settings: Settings):
         retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
     )
 
-    producer = AIOKafkaProducer(
-        bootstrap_servers=settings.kafka_bootstrap_servers,
-        compression_type="zstd",
-        linger_ms=20,
-        acks=1,
-    )
-    await producer.start()
-
+    relay = OutboxRelay(settings, db_engine)
     accrual_engine = AccrualEngine(
         db_engine=db_engine,
-        kafka_producer=producer,
         redis_client=redis,
         accruals_topic=settings.accruals_topic,
         accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
+        on_event=relay.notify,
     )
 
     http_client = httpx.AsyncClient()
@@ -310,12 +304,13 @@ async def _build_components(settings: Settings):
     async def shutdown():
         log.info("shutting_down")
         await listener.stop()
+        await relay.stop()
         await notif.stop()
-        for close in (producer.stop, http_client.aclose, redis.aclose, db_engine.dispose):
+        for close in (http_client.aclose, redis.aclose, db_engine.dispose):
             with contextlib.suppress(Exception):
                 await close()
 
-    return listener, notif, shutdown
+    return listener, relay, notif, shutdown
 
 
 async def amain() -> None:
@@ -329,7 +324,7 @@ async def amain() -> None:
     # Prometheus metrics endpoint on /metrics (port 9100).
     start_http_server(settings.metrics_port)
 
-    listener, notif, shutdown = await _build_components(settings)
+    listener, relay, notif, shutdown = await _build_components(settings)
 
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
@@ -344,30 +339,33 @@ async def amain() -> None:
         except NotImplementedError:
             pass
 
-    await _serve(settings, listener, notif, shutdown, stop_event)
+    await _serve(settings, listener, relay, notif, shutdown, stop_event)
 
 
 async def _serve(
     settings: Settings,
     listener: Any,
+    relay: Any,
     notif: Any,
     shutdown: Callable[[], Awaitable[None]],
     stop_event: asyncio.Event,
 ) -> None:
-    """Both loops under the supervisor until ``stop_event``; then shut down."""
+    """All loops under the supervisor until ``stop_event``; then shut down."""
     backoff = {
         "initial_delay": settings.retry_backoff_initial_s,
         "max_delay": settings.retry_backoff_max_s,
     }
-    listener_task = asyncio.create_task(
-        supervise("listener", listener.run, stop_event, **backoff), name="listener"
-    )
-    notif_task = asyncio.create_task(
-        supervise("notification", notif.run, stop_event, **backoff), name="notification"
-    )
+    loops = {
+        asyncio.create_task(supervise(name, run, stop_event, **backoff), name=name)
+        for name, run in (
+            ("listener", listener.run),
+            ("outbox", relay.run),
+            ("notification", notif.run),
+        )
+    }
 
     done, pending = await asyncio.wait(
-        {listener_task, notif_task, asyncio.create_task(stop_event.wait(), name="stop")},
+        {*loops, asyncio.create_task(stop_event.wait(), name="stop")},
         return_when=asyncio.FIRST_COMPLETED,
     )
     for t in pending:

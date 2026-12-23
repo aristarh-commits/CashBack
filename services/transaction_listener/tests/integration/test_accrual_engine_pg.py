@@ -15,7 +15,10 @@ fail exactly like the deployed listener:
 * daily limit and budget under the campaign row lock — 20 concurrent
   purchases never exceed the daily limit, a purchase dated tomorrow sees
   today's spending; the lock does not block offers written for the campaign;
-* the Redis key is compare-and-deleted: a newer offer on the same key survives.
+* the Redis key is compare-and-deleted: a newer offer on the same key survives;
+* a late purchase finds the offer that covered it, and a campaign that ran to
+  its ``end_date`` pays it even after the scheduler completed the campaign;
+* the ``cashback.accrued`` event commits with the accrual.
 """
 
 from __future__ import annotations
@@ -37,20 +40,9 @@ from tests.integration.seed import Seed
 pytestmark = pytest.mark.integration
 
 
-class RecordingProducer:
-    def __init__(self) -> None:
-        self.sent: list[dict] = []
-
-    async def send(self, topic: str, *, key=None, value=None) -> None:
-        self.sent.append(
-            {"topic": topic, "key": key.decode("utf-8"), "value": json.loads(value.decode("utf-8"))}
-        )
-
-
 @pytest.fixture()
 async def env(db, redis):
-    producer = RecordingProducer()
-    return Seed(db, redis), AccrualEngine(db, producer, redis), producer
+    return Seed(db, redis), AccrualEngine(db, redis)
 
 
 def _now() -> datetime:
@@ -83,7 +75,7 @@ async def _accrue(
 # single-use offer
 # ---------------------------------------------------------------------------
 async def test_accepted_offer_accrues_and_consumes_the_key(env):
-    seed, engine, producer = env
+    seed, engine = env
     cid = await seed.campaign(rate="5.00")
     offer = await seed.accepted_offer(cid)
     at = _now() - timedelta(minutes=5)
@@ -98,17 +90,26 @@ async def test_accepted_offer_accrues_and_consumes_the_key(env):
     assert row.cashback_amount == Decimal("75.00")
     assert await seed.budget_spent(cid) == Decimal("75.00")
     assert await seed.redis.get(offer.key) is None
-    [event] = producer.sent
-    assert event["topic"] == "cashback.accrued"
-    assert event["value"]["recommendation_id"] == offer.recommendation_id
-    assert event["value"]["transaction_at"] == at.isoformat()
-    assert event["value"]["cashback_amount"] == "75.00"
+    [event] = await seed.events(cid)
+    assert event.topic == "cashback.accrued" and event.event_key == offer.user_id
+    assert event.payload == {
+        "accrual_id": row.accrual_id,
+        "user_id": offer.user_id,
+        "campaign_id": cid,
+        "recommendation_id": offer.recommendation_id,
+        "transaction_id": "tx-one",
+        "mcc_code": "5411",
+        "transaction_amount": "1500.00",
+        "cashback_amount": "75.00",
+        "transaction_at": at.isoformat(),
+        "accrued_at": row.accrued_at.isoformat(),
+    }
 
 
 async def test_second_purchase_after_a_lost_del_is_a_duplicate(env):
     """The Redis DEL after the commit was lost: the key still says "accepted".
     The next purchase must not be paid, and it retries the delete."""
-    seed, engine, producer = env
+    seed, engine = env
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
     assert (await _accrue(engine, offer)).accrued
@@ -121,11 +122,11 @@ async def test_second_purchase_after_a_lost_del_is_a_duplicate(env):
     assert len(await seed.accruals(campaign_id=cid)) == 1
     assert await seed.budget_spent(cid) == Decimal("75.00")
     assert await seed.redis.get(offer.key) is None
-    assert len(producer.sent) == 1
+    assert len(await seed.events(cid)) == 1
 
 
 async def test_redelivered_transaction_is_a_duplicate(env):
-    seed, engine, producer = env
+    seed, engine = env
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
     at = _now()
@@ -136,11 +137,11 @@ async def test_redelivered_transaction_is_a_duplicate(env):
     assert again.skipped_reason == "duplicate"
     assert len(await seed.accruals(campaign_id=cid)) == 1
     assert await seed.budget_spent(cid) == Decimal("75.00")
-    assert len(producer.sent) == 1
+    assert len(await seed.events(cid)) == 1
 
 
 async def test_concurrent_purchases_on_one_offer_pay_once(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
 
@@ -155,7 +156,7 @@ async def test_concurrent_purchases_on_one_offer_pay_once(env):
 async def test_duplicate_keeps_a_newer_offer_on_the_same_key(env):
     """Compare-and-delete: after offer 1 was paid the user accepted offer 2
     for the same MCC; a replay of the old purchase must not delete it."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     first = await seed.accepted_offer(cid)
     at = _now()
@@ -173,7 +174,7 @@ async def test_duplicate_keeps_a_newer_offer_on_the_same_key(env):
 async def test_same_transaction_under_a_new_offer_does_not_consume_it(env):
     """(transaction_id, campaign_id) was paid by offer 1; the replay meets
     offer 2's key: a duplicate, but offer 2 stays unpaid and keeps its key."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     first = await seed.accepted_offer(cid)
     at = _now()
@@ -194,7 +195,7 @@ async def test_replay_under_another_campaigns_offer_is_a_duplicate(env):
     """Kafka redelivers a paid purchase after the user's key moved to an
     offer of ANOTHER campaign for the same MCC: (transaction_id, campaign_id)
     and recommendation_id are both new — the purchase itself is the key."""
-    seed, engine, producer = env
+    seed, engine = env
     first_cid, second_cid = await seed.campaign(), await seed.campaign()
     first = await seed.accepted_offer(first_cid)
     second = await seed.accepted_offer(second_cid, user_id=first.user_id)
@@ -211,7 +212,8 @@ async def test_replay_under_another_campaigns_offer_is_a_duplicate(env):
             )
         ).scalar_one() == 1
     assert await seed.budget_spent(second_cid) == Decimal("0")
-    assert len(producer.sent) == 1
+    assert len(await seed.events(first.campaign_id)) == 1
+    assert await seed.events(second_cid) == []
     # the newer offer is unpaid: it keeps its key and pays a real purchase
     assert json.loads(await seed.redis.get(second.key))["recommendation_id"] == (
         second.recommendation_id
@@ -222,7 +224,7 @@ async def test_replay_under_another_campaigns_offer_is_a_duplicate(env):
 async def test_concurrent_replays_under_different_offers_pay_once(env):
     """Two consumers of one partition during a rebalance, each with another
     offer for the same purchase: the UNIQUE on transaction_id decides."""
-    seed, engine, _ = env
+    seed, engine = env
     user_id = await seed.user()
     offers = [await seed.accepted_offer(await seed.campaign(), user_id=user_id) for _ in range(5)]
     at = _now()
@@ -237,7 +239,7 @@ async def test_concurrent_replays_under_different_offers_pay_once(env):
 
 async def test_release_is_a_compare_and_delete_on_real_redis(env):
     """The Lua script deletes the key only while it holds this offer."""
-    seed, engine, _ = env
+    seed, engine = env
     user, rid, newer = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     key = f"accepted_offers:{user}:5411"
 
@@ -262,7 +264,7 @@ async def test_release_is_a_compare_and_delete_on_real_redis(env):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("status", ["PENDING", "DECLINED", "SNOOZE", "EXPIRED"])
 async def test_offer_that_is_not_accepted_is_not_paid(env, status):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid, status=status)
 
@@ -277,7 +279,7 @@ async def test_offer_that_is_not_accepted_is_not_paid(env, status):
 async def test_purchase_before_the_accept_is_not_paid_and_keeps_the_key(env):
     """Bought with no accepted offer, processed after the accept (consumer
     lag, a listener or Postgres outage, a replay from 'earliest')."""
-    seed, engine, producer = env
+    seed, engine = env
     cid = await seed.campaign()
     accepted = _now() - timedelta(minutes=10)
     offer = await seed.accepted_offer(cid, accepted_at=accepted)
@@ -291,11 +293,11 @@ async def test_purchase_before_the_accept_is_not_paid_and_keeps_the_key(env):
     # later purchases are after it
     same_second = accepted.replace(microsecond=0)
     assert (await _accrue(engine, offer, at=same_second)).accrued
-    assert producer.sent[0]["value"]["transaction_at"] == same_second.isoformat()
+    assert (await seed.events(cid))[0].payload["transaction_at"] == same_second.isoformat()
 
 
 async def test_accepted_offer_without_an_acceptance_time_is_not_paid(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
     async with seed.db.begin() as conn:
@@ -308,7 +310,7 @@ async def test_accepted_offer_without_an_acceptance_time_is_not_paid(env):
 
 
 async def test_expiry_is_judged_at_the_transaction_time(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     expires = _now() - timedelta(minutes=10)
     late = await seed.accepted_offer(cid, expires_at=expires)
@@ -326,7 +328,7 @@ async def test_expiry_is_judged_at_the_transaction_time(env):
 
 
 async def test_offer_must_belong_to_the_purchase(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(mccs={"5411": None, "5812": None})
     other_cid = await seed.campaign()
     offer = await seed.accepted_offer(cid)
@@ -356,7 +358,7 @@ async def test_offer_must_belong_to_the_purchase(env):
 # eligibility at the transaction time (eligible_campaigns)
 # ---------------------------------------------------------------------------
 async def test_date_window_uses_the_transaction_time(env):
-    seed, engine, _ = env
+    seed, engine = env
     start, end = _now() - timedelta(days=2), _now() - timedelta(hours=1)
     cid = await seed.campaign(start=start, end=end)
     before, after, inside = [await seed.accepted_offer(cid) for _ in range(3)]
@@ -375,7 +377,7 @@ async def test_date_window_uses_the_transaction_time(env):
     "status,archived", [("PAUSED", False), ("COMPLETED", False), ("DRAFT", False), ("ACTIVE", True)]
 )
 async def test_campaign_that_is_not_running_does_not_pay(env, status, archived):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(status=status, archived=archived)
     offer = await seed.accepted_offer(cid)
 
@@ -384,7 +386,7 @@ async def test_campaign_that_is_not_running_does_not_pay(env, status, archived):
 
 
 async def test_revoked_or_missing_consent_is_not_paid(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign()
     revoked_user = await seed.user()
     await seed.consent(revoked_user, "REVOKED", created_at=_now() + timedelta(seconds=1))
@@ -401,7 +403,7 @@ async def test_revoked_or_missing_consent_is_not_paid(env):
 
 
 async def test_segment_targeting(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(segments=(5,))
     wrong = await seed.accepted_offer(cid, user_id=await seed.user(segment_id=3))
     right = await seed.accepted_offer(cid, user_id=await seed.user(segment_id=5))
@@ -411,7 +413,7 @@ async def test_segment_targeting(env):
 
 
 async def test_rfm_range_is_fail_closed(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(rfm_min=3, rfm_max=4)
     low = await seed.accepted_offer(cid, user_id=await seed.user(rfm_score=2))
     unknown = await seed.accepted_offer(cid, user_id=await seed.user(rfm_score=None))
@@ -424,7 +426,7 @@ async def test_rfm_range_is_fail_closed(env):
 
 async def test_per_category_minimum(env):
     """The category minimum (500) wins over the campaign minimum (100)."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(min_amount="100", mccs={"5411": "500", "5812": None})
     below = await seed.accepted_offer(cid, mcc="5411")
     above = await seed.accepted_offer(cid, mcc="5411")
@@ -444,7 +446,7 @@ async def test_per_category_minimum(env):
 async def test_mcc_outside_the_campaign_categories_is_not_paid(env):
     """An offer row for an MCC the campaign does not cover (categories
     changed after the offer was made) pays nothing."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(mccs={"5812": None})
     offer = await seed.accepted_offer(cid, mcc="5411")
 
@@ -455,7 +457,7 @@ async def test_mcc_outside_the_campaign_categories_is_not_paid(env):
 # daily limit and budget
 # ---------------------------------------------------------------------------
 async def test_daily_limit_pays_nothing_partial(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(daily_limit="100")
     first, second = [await seed.accepted_offer(cid) for _ in range(2)]
 
@@ -470,7 +472,7 @@ async def test_daily_limit_pays_nothing_partial(env):
 async def test_daily_limit_counts_only_the_transaction_day(env):
     """spent_today starts at UTC midnight of the transaction: yesterday's
     accruals do not use up today's limit."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(daily_limit="100", start=_now() - timedelta(days=5))
     yesterday, today = [await seed.accepted_offer(cid) for _ in range(2)]
     assert (await _accrue(engine, yesterday)).accrued
@@ -489,7 +491,7 @@ async def test_daily_limit_counts_only_the_transaction_day(env):
 async def test_purchase_dated_tomorrow_sees_todays_spending(env):
     """The accrual is booked today (accrued_at = now) whatever the producer's
     clock says: today's exhausted limit holds for a purchase dated tomorrow."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(daily_limit="100")
     today, tomorrow = [await seed.accepted_offer(cid) for _ in range(2)]
     assert (await _accrue(engine, today)).accrued
@@ -503,7 +505,7 @@ async def test_purchase_dated_tomorrow_sees_todays_spending(env):
 async def test_campaign_lock_does_not_block_offers_for_the_campaign(env, db):
     """The accrual's campaign lock serialises budget writers, not the FK
     check (FOR KEY SHARE) of rec_api / mobile_api persisting an offer."""
-    seed, _, _ = env
+    seed, _ = env
     cid = await seed.campaign()
     user_id = await seed.user()
     async with db.connect() as accrual_tx, db.connect() as other:
@@ -538,7 +540,7 @@ async def test_campaign_lock_does_not_block_offers_for_the_campaign(env, db):
 async def test_twenty_concurrent_purchases_never_exceed_the_daily_limit(env):
     """290 is not a multiple of 75: the 4th purchase (300) must be refused
     outright, not paid partially or in full."""
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(daily_limit="290", budget="100000")
     offers = [await seed.accepted_offer(cid) for _ in range(20)]
 
@@ -553,7 +555,7 @@ async def test_twenty_concurrent_purchases_never_exceed_the_daily_limit(env):
 
 
 async def test_budget_is_never_overspent(env):
-    seed, engine, _ = env
+    seed, engine = env
     cid = await seed.campaign(budget="100")
     offers = [await seed.accepted_offer(cid) for _ in range(5)]
 
@@ -562,3 +564,82 @@ async def test_budget_is_never_overspent(env):
     assert sum(r.accrued for r in results) == 1
     assert {r.skipped_reason for r in results if not r.accrued} == {"budget_exhausted"}
     assert await seed.budget_spent(cid) == Decimal("75.00")
+
+
+# ---------------------------------------------------------------------------
+# late purchases
+# ---------------------------------------------------------------------------
+async def _find(engine, offer, at: datetime, mcc: str = "5411"):
+    return await engine.find_offer(user_id=offer.user_id, mcc=mcc, transaction_at=at)
+
+
+async def test_find_offer_is_the_accepted_offer_in_force_at_the_purchase(env):
+    seed, engine = env
+    now = _now()
+    first_cid, second_cid = await seed.campaign(), await seed.campaign()
+    first = await seed.accepted_offer(
+        first_cid, accepted_at=now - timedelta(days=9), expires_at=now - timedelta(days=5)
+    )
+    second = await seed.accepted_offer(
+        second_cid,
+        user_id=first.user_id,
+        accepted_at=now - timedelta(days=3),
+        expires_at=now - timedelta(days=1),
+    )
+    first_ids = (first.recommendation_id, first_cid)
+    second_ids = (second.recommendation_id, second_cid)
+
+    assert await _find(engine, first, now - timedelta(days=10)) is None  # before any accept
+    assert await _find(engine, first, now - timedelta(days=6)) == first_ids
+    assert await _find(engine, first, now - timedelta(days=5)) is None  # expired that instant
+    assert await _find(engine, first, now - timedelta(days=4)) is None  # between the offers
+    assert await _find(engine, first, now - timedelta(days=2)) == second_ids
+    assert await _find(engine, first, now) is None
+    assert await _find(engine, first, now - timedelta(days=2), mcc="5812") is None
+
+
+@pytest.mark.parametrize("status", ["PENDING", "DECLINED", "SNOOZE", "EXPIRED"])
+async def test_find_offer_ignores_offers_that_were_not_accepted(env, status):
+    seed, engine = env
+    offer = await seed.accepted_offer(await seed.campaign(), status=status)
+    assert await _find(engine, offer, _now()) is None
+
+
+async def test_find_offer_counts_the_second_of_the_accept_as_after_it(env):
+    seed, engine = env
+    accepted = (_now() - timedelta(hours=1)).replace(microsecond=700_000)
+    offer = await seed.accepted_offer(await seed.campaign(), accepted_at=accepted)
+    same_second = accepted.replace(microsecond=0)
+    assert await _find(engine, offer, same_second) is not None
+    assert await _find(engine, offer, same_second - timedelta(seconds=1)) is None
+
+
+async def test_campaign_completed_on_schedule_pays_a_purchase_made_before_its_end(env):
+    seed, engine = env
+    end = _now() - timedelta(minutes=30)
+    cid = await seed.campaign(start=end - timedelta(days=20), end=end)
+    offer = await seed.accepted_offer(cid, expires_at=end)
+    too_late = await seed.accepted_offer(cid, expires_at=end)
+    await seed.complete(cid)
+
+    assert (await _accrue(engine, offer, at=end - timedelta(seconds=5))).accrued
+    assert (await _accrue(engine, too_late, at=end)).skipped_reason == "offer_expired"
+    assert await seed.budget_spent(cid) == Decimal("75.00")
+
+
+# ---------------------------------------------------------------------------
+# outbox
+# ---------------------------------------------------------------------------
+async def test_accrual_that_cannot_store_its_event_is_not_booked(env, monkeypatch):
+    """Both or neither: here the event breaks a NOT NULL of event_outbox."""
+    seed, engine = env
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    monkeypatch.setattr(engine, "_accruals_topic", None)
+
+    with pytest.raises(DBAPIError):
+        await _accrue(engine, offer)
+
+    assert await seed.accruals(campaign_id=cid) == []
+    assert await seed.budget_spent(cid) == Decimal("0")
+    assert await seed.redis.get(offer.key) is not None  # the retry still finds it

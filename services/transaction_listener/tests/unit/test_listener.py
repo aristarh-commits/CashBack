@@ -11,7 +11,7 @@ import json
 import struct
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -166,6 +166,12 @@ class FakeRedis:
 class FakeEngine:
     outcomes: list[Any] = field(default_factory=list)  # exceptions or results
     calls: list[dict] = field(default_factory=list)
+    past_offer: Optional[tuple[str, str]] = None  # what Postgres finds
+    lookups: list[dict] = field(default_factory=list)
+
+    async def find_offer(self, **kwargs: Any) -> Optional[tuple[str, str]]:
+        self.lookups.append(kwargs)
+        return self.past_offer
 
     async def accrue(self, **kwargs: Any) -> AccrualResult:
         self.calls.append(kwargs)
@@ -317,6 +323,79 @@ async def test_purchase_without_a_usable_offer_is_not_accrued(offers, outcome):
     assert await one_batch(lst, consumer)
     assert engine.calls == []
     assert consumer.commits == [{TP0: 1}]
+
+
+def _made(seconds_ago: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+
+
+async def test_late_purchase_without_a_key_is_paid_by_the_offer_that_covered_it():
+    """The key expired while the purchase waited in Kafka."""
+    engine = FakeEngine(past_offer=(REC, CAMPAIGN))
+    made = _made(3600)
+    m = msg(0, 0, event(transaction_id="tx-late", transaction_date=made))
+    lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
+
+    assert await lst._process(consumer.records[TP0][0]) == "accrued"
+
+    at = datetime.fromisoformat(made)
+    assert engine.lookups == [{"user_id": USER, "mcc": "5411", "transaction_at": at}]
+    [call] = engine.calls
+    assert (call["recommendation_id"], call["campaign_id"]) == (REC, CAMPAIGN)
+    assert (call["transaction_id"], call["transaction_at"]) == ("tx-late", at)
+
+
+@pytest.mark.parametrize("late", [True, False])
+async def test_postgres_is_asked_only_about_purchases_old_enough(late):
+    """Most purchases have no offer: they must cost one Redis read."""
+    engine = FakeEngine()
+    m = msg(0, 0, event(transaction_date=_made(61 if late else 50)))
+    lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
+
+    assert await lst._process(consumer.records[TP0][0]) == "no_offer"
+    assert len(engine.lookups) == (1 if late else 0)
+    assert engine.calls == []
+
+
+async def test_purchase_older_than_the_offer_in_the_key_is_paid_by_the_previous_one():
+    """O1 ended, the customer accepted O2 — and only then the purchase made
+    under O1 is processed. Its age does not matter."""
+    previous = (str(uuid.uuid4()), str(uuid.uuid4()))
+    engine = FakeEngine(
+        [AccrualResult(skipped_reason="accepted_after_purchase")], past_offer=previous
+    )
+    lst, consumer = make([msg(0, 0, event(transaction_date=_made(2)))], engine=engine)
+
+    assert await lst._process(consumer.records[TP0][0]) == "accrued"
+    assert [(c["recommendation_id"], c["campaign_id"]) for c in engine.calls] == [
+        (REC, CAMPAIGN),
+        previous,
+    ]
+
+
+async def test_purchase_before_the_first_accept_stays_unpaid():
+    engine = FakeEngine([AccrualResult(skipped_reason="accepted_after_purchase")])
+    lst, consumer = make([msg(0, 0)], engine=engine)
+
+    assert await lst._process(consumer.records[TP0][0]) == "accepted_after_purchase"
+    assert len(engine.lookups) == 1 and len(engine.calls) == 1
+
+
+async def test_late_purchase_of_a_user_id_that_is_not_a_uuid_has_no_offer():
+    engine = FakeEngine()
+    lst, consumer = make([msg(0, 0, event(user_id="u-1"))], engine=engine, redis=FakeRedis({}))
+    assert await lst._process(consumer.records[TP0][0]) == "no_offer"
+    assert engine.lookups == []
+
+
+async def test_failed_lookup_is_retried_not_committed():
+    class Down(FakeEngine):
+        async def find_offer(self, **kwargs: Any) -> None:
+            raise retryable_db_error("08006")
+
+    lst, consumer = make([msg(0, 0)], engine=Down(), redis=FakeRedis({}))
+    assert await one_batch(lst, consumer) is False
+    assert consumer.commits == [] and consumer.seeks == [(TP0, 0)]
 
 
 async def test_skip_reason_of_the_engine_is_the_outcome():
