@@ -387,9 +387,12 @@ exactly the accrued sum.
   until the ETL fills it (follow-up), so RFM-filtered campaigns pay nobody.
 * **The Redis key is still the trigger for a fresh purchase.** After a lost key
   (Redis flush) the listener does not look at the ACCEPTED offer for a purchase
-  younger than `LATE_PURCHASE_AFTER_S`: the customer is not paid, and there is
-  no reconciliation job yet (AUDIT §4 — nightly `SUM(accruals)` ↔
-  `budget_spent`, ACCEPTED offers without a key).
+  younger than `LATE_PURCHASE_AFTER_S`: the customer is not paid at once. The
+  nightly reconciliation finds such purchases (`unpaid_purchases`, migration
+  013) and alerts; paying them is a manual decision. It judges by the current
+  campaign status, consent, segment and RFM, so a finding may be false; it
+  stays silent when the budget or the daily limit is used up by then, and it
+  does not see rows the ETL quarantined.
 * **DLQ durability** depends on `DLQ_REPLICATION_FACTOR` (1 in the demo);
   there is no tool to replay the DLQ.
 * **Deploy order is a runbook, not enforced.** Migrating to 009 while a
@@ -417,6 +420,9 @@ exactly the accrued sum.
   delete vs archive, activate vs scheduler, DRAFT edit vs activate, budget
   endpoint, `/applicable`, archived campaigns in KPIs and the scheduler, ML
   limits with Redis down.
+* `services/etl/tests/integration/test_reconcile.py` — the reconciliation on real
+  ClickHouse and Postgres: only what the engine would pay, one finding per
+  offer, dismissal, the settle and lookback windows, budget and daily limit.
 * `tests/integration/test_listener_avro_accrual.py` — the e2e producer's Avro
   records: one accrual per offer after a lost `DEL`, the category minimum,
   JSON → DLQ; `tests/integration/test_seed_demo_data.py` — demo money by the
@@ -429,7 +435,8 @@ exactly the accrued sum.
 
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
-* `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`.
+* `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
+  `013_unpaid_purchases.py`; `services/etl/app/reconcile.py`.
 * `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.

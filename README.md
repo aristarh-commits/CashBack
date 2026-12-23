@@ -425,7 +425,7 @@ make down-obs
 
 | Компонент | URL | Что смотреть |
 |-----------|-----|--------------|
-| Prometheus | http://localhost:9090 | вкладка **Alerts** — 6 правил (lag, p95, бюджет, outbox, PSI, up) |
+| Prometheus | http://localhost:9090 | вкладка **Alerts** — 8 правил (lag, p95, бюджет, outbox, сверка, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
 | Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
@@ -437,6 +437,8 @@ make down-obs
 | `RecommendationLatencyHigh` | p95 > 100 мс за 5 мин | нарушен бюджет задержки горячего пути (гл. 3.1) |
 | `CampaignBudgetNearlyExhausted` | освоение > 95 % | R6 скоро начнёт отклонять рекомендации |
 | `OutboxStuck` | событие о начислении ждёт отправки > 5 мин | Kafka недоступна или цикл outbox стоит; начисления при этом идут |
+| `UnpaidPurchasesFound` | ночная сверка нашла покупки без положенного кэшбэка | разобрать `unpaid_purchases_open`, см. [«Ночная сверка»](#ночная-сверка) |
+| `BudgetLedgerMismatch` | `budget_spent` ≠ сумме начислений кампании | начисления или бюджет правили в обход движка |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |
 | `ServiceDown` | up == 0 за 2 мин | сервис перестал отвечать на scrape |
 
@@ -602,6 +604,40 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
   2-аргументную `calculate_cashback`, логирует ошибку и всё равно сдвигает
   offset. Начисления, сделанные до 009, миграция привязывает к офферам,
   которые они оплатили, — второй раз эти офферы не платят.
+
+### Ночная сверка
+
+Сама ничего не платит и не исправляет — находит и поднимает алерт.
+
+* **Покупки без кэшбэка.** Задача `find_unpaid_purchases` DAG
+  `cashback_daily_etl` (02:00 UTC) сопоставляет покупки за 30 дней из ClickHouse
+  с принятыми неоплаченными офферами. Находка — покупка, которую движок
+  оплатил бы сейчас; так видны потери после сброса Redis. Покупки моложе часа
+  не проверяются. Окна — `RECONCILE_LOOKBACK_DAYS` и `RECONCILE_SETTLE_MINUTES`.
+* **Бюджет и журнал.** Планировщик campaign_manager раз в час сравнивает
+  `budget_spent` каждой кампании с суммой её начислений.
+
+Разбор находок (алерт `UnpaidPurchasesFound`):
+
+```sql
+SELECT * FROM unpaid_purchases_open ORDER BY transaction_at;
+```
+
+1. Проверьте, что кэшбэк действительно положен. Статус кампании, согласие,
+   сегмент и RFM сверка знает только нынешние: если в момент покупки кампания
+   стояла на паузе, находка ложная.
+2. Положен — повторите событие покупки в `transactions.raw`: listener найдёт
+   оффер в Postgres и начислит по обычным правилам, один раз. Начисление
+   закроет находку само. Готовой команды для повтора пока нет.
+3. Не положен — закройте находку с причиной:
+
+```sql
+UPDATE unpaid_purchases SET dismissed_at = now(), dismiss_reason = 'кампания была на паузе'
+ WHERE transaction_id = '…';
+```
+
+Сверка не видит покупок, которых нет в ClickHouse (карантин ETL), и не
+сообщает о покупке, если бюджет или дневной лимит кампании уже выбран.
 
 ---
 

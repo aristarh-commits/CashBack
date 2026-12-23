@@ -168,5 +168,5 @@ def test_cycle_restores_011_and_leaves_completed_campaigns_as_they_were(fresh_ds
 
     run_alembic(fresh_dsn, "downgrade", "011")
     assert _snapshot(fresh_dsn) == before
-    run_alembic(fresh_dsn, "upgrade", "head")
+    run_alembic(fresh_dsn, "upgrade", "012")
     assert _snapshot(fresh_dsn) == at_012

@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     feature_ttl_seconds: int = 3600
     rfm_window_days: int = 90
 
+    # Nightly reconciliation (app/reconcile.py). Purchases younger than
+    # settle may still be on their way through transaction_listener.
+    reconcile_lookback_days: int = 30
+    reconcile_settle_minutes: int = 60
+
 
 def get_settings() -> Settings:
     return Settings()

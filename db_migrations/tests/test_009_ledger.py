@@ -260,6 +260,8 @@ def test_campaign_foreign_keys_delete_rules(pg):
         "recommendations.user_id": "c",
         "user_consents.user_id": "c",
         "user_segments.user_id": "c",
+        # 013: находка сверки живёт, пока жив оффер
+        "unpaid_purchases.recommendation_id": "c",
     }
 
 

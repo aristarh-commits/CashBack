@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 
 import pytest
 from app import scheduling
 from app.api.ml_limits import SNAPSHOT_KEY
 from app.models import MlLimit
 from app.scheduling import (
-    ML_LIMITS_REPUBLISH_SECONDS,
     SCHEDULER_JOB_FAILURES,
     CampaignScheduler,
     run_job,
@@ -33,8 +33,11 @@ JOBS = {
     "complete-expired-campaigns",
     "export-budget-metrics",
     "export-online-ctr",
+    "export-unpaid-purchases",
+    "check-budget-ledger",
     "republish-ml-limits",
 }
+INTERVAL_SECONDS = {"republish-ml-limits": 60, "check-budget-ledger": 3600}  # остальные — общий
 
 
 def _failures(job: str) -> float:
@@ -51,11 +54,9 @@ async def test_every_job_is_scheduled_on_its_own():
     assert set(jobs) == JOBS  # ClickHouse-паузы больше нет
     for name, job in jobs.items():
         assert isinstance(job.trigger, IntervalTrigger)
-        expected = ML_LIMITS_REPUBLISH_SECONDS if name == "republish-ml-limits" else 15 * 60
-        assert job.trigger.interval.total_seconds() == expected, name
+        assert job.trigger.interval.total_seconds() == INTERVAL_SECONDS.get(name, 15 * 60), name
         assert job.func is run_job and job.args[0] == name
         assert job.next_run_time is not None  # первый прогон — сразу
-    assert ML_LIMITS_REPUBLISH_SECONDS == 60
     # серии счётчика заведены с нуля — алерт на increase() видит первый сбой
     for name in JOBS:
         assert REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": name}) is not None
@@ -76,6 +77,8 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     monkeypatch.setattr(scheduling, "complete_expired_campaigns", _boom)
     monkeypatch.setattr(scheduling, "export_budget_metrics", _record("budget"))
     monkeypatch.setattr(scheduling, "export_online_ctr", _record("ctr"))
+    monkeypatch.setattr(scheduling, "export_unpaid_purchases", _record("unpaid"))
+    monkeypatch.setattr(scheduling, "check_budget_ledger", _record("ledger"))
     monkeypatch.setattr(scheduling, "republish_ml_limits_snapshot", _record("republish"))
     before = {name: _failures(name) for name in JOBS}
 
@@ -83,13 +86,13 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     sched.start()  # все задачи стартуют сразу
     try:
         for _ in range(50):
-            if len(ran) == 3:
+            if len(ran) == 5:
                 break
             await asyncio.sleep(0.02)
     finally:
         sched.shutdown()
 
-    assert sorted(ran) == ["budget", "ctr", "republish"]
+    assert sorted(ran) == ["budget", "ctr", "ledger", "republish", "unpaid"]
     assert _failures("complete-expired-campaigns") == before["complete-expired-campaigns"] + 1
     for name in JOBS - {"complete-expired-campaigns"}:
         assert _failures(name) == before[name]
@@ -219,3 +222,19 @@ async def test_export_online_ctr_skips_versions_without_responses():
 
 async def test_republish_without_redis_is_a_no_op():
     await scheduling.republish_ml_limits_snapshot(object(), None)
+
+
+async def test_budget_ledger_check_reports_only_current_mismatches():
+    from types import SimpleNamespace
+
+    def _drift(campaign_id: str, name: str):
+        return REGISTRY.get_sample_value(
+            "campaign_ledger_drift_rub", {"campaign_id": campaign_id, "name": name}
+        )
+
+    rows = [SimpleNamespace(campaign_id="c1", name="АЗС", drift=Decimal("-12.50"))]
+    assert await scheduling.check_budget_ledger(_Engine(rows)) == 1
+    assert _drift("c1", "АЗС") == -12.5
+    # расхождение устранено — серии нет, алерт гаснет
+    assert await scheduling.check_budget_ledger(_Engine([])) == 0
+    assert _drift("c1", "АЗС") is None

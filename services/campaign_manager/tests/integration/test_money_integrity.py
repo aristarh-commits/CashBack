@@ -583,6 +583,63 @@ async def test_scheduler_jobs_on_head_schema(stack):
     assert Decimal(budget["remaining_today"]) == 0
 
 
+async def test_ledger_check_and_unpaid_purchases_metrics(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _drifts() -> dict[str, float]:
+        return {
+            sample.labels["campaign_id"]: sample.value
+            for metric in REGISTRY.collect()
+            if metric.name == "campaign_ledger_drift_rub"
+            for sample in metric.samples
+        }
+
+    e = stack.engine
+    # Другие тесты модуля пишут начисления без budget_spent — свести их.
+    await _sql(
+        e,
+        """
+        UPDATE cashback_campaigns c SET budget_spent = COALESCE(
+            (SELECT sum(cashback_amount) FROM cashback_accruals a
+              WHERE a.campaign_id = c.campaign_id), 0)""",
+    )
+    uid, matched, drifted, unused = (
+        await _user(e),
+        await _campaign(e),
+        await _campaign(e),
+        await _campaign(e),
+    )
+    for cid in (matched, drifted):
+        await _accrual(e, uid, cid, "40.00")
+        await _accrual(e, uid, cid, "60.50")
+    set_spent = "UPDATE cashback_campaigns SET budget_spent = :spent WHERE campaign_id = :cid"
+    await _sql(e, set_spent, spent=Decimal("100.50"), cid=matched)
+    await _sql(e, set_spent, spent=Decimal("90.00"), cid=drifted)
+    await _sql(e, set_spent, spent=Decimal("7.00"), cid=unused)  # начислений нет вовсе
+
+    assert await scheduling.check_budget_ledger(e) == 2
+    assert _drifts() == {str(drifted): -10.5, str(unused): 7.0}
+
+    before = await scheduling.export_unpaid_purchases(e)
+    await _sql(
+        e,
+        """
+        WITH offer AS (
+            INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score,
+                                         response_status, expires_at)
+            VALUES (:uid, :cid, '5411', 0.9, 'ACCEPTED', now() + interval '1 day')
+            RETURNING recommendation_id)
+        INSERT INTO unpaid_purchases (transaction_id, recommendation_id, amount, cashback,
+                                      transaction_at)
+        SELECT 'tx-unpaid', recommendation_id, 1000, 50, now() FROM offer""",
+        uid=uid,
+        cid=matched,
+    )
+    assert await scheduling.export_unpaid_purchases(e) == before + 1
+    assert REGISTRY.get_sample_value("unpaid_purchases_open") == before + 1
+
+
 async def test_kpis_do_not_count_archived_campaigns(stack):
     """Архивная кампания скрыта из списков и в работу не вернётся — KPI
     «кампании / бюджет» по умолчанию её тоже не считают."""
