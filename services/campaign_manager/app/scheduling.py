@@ -3,13 +3,17 @@
 * ``complete-expired-campaigns`` — ACTIVE/PAUSED campaigns past ``end_date``
   become COMPLETED (compare-and-set in the UPDATE itself, B38);
 * ``export-budget-metrics`` / ``export-online-ctr`` — Prometheus gauges;
+* ``export-unpaid-purchases`` — open findings of the nightly reconciliation
+  (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
+* ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
+  accruals, hourly: it reads the whole ledger;
 * ``republish-ml-limits`` — the ML-limits snapshot for BRE rule R7, every
   ``ML_LIMITS_REPUBLISH_SECONDS`` (B39: a failed publish after
   ``PUT /ml-limits`` is retried here, whatever the other jobs do).
 
 Each job runs in its own try: one failing job neither stops the others nor
 the scheduler, and every failure increments
-``scheduler_job_failures_total{job}``. The first three run every
+``scheduler_job_failures_total{job}``. Unless stated otherwise they run every
 ``SCHEDULING_INTERVAL_MINUTES`` (default 15).
 
 There is no daily-limit pause any more (B22): ``daily_limit`` is enforced by
@@ -32,6 +36,7 @@ from sqlalchemy import text
 log = structlog.get_logger("scheduling")
 
 ML_LIMITS_REPUBLISH_SECONDS = 60
+LEDGER_CHECK_HOURS = 1
 
 # Сбои фоновых задач по имени задачи (B39: раньше сбой любой задачи молча
 # обрывал весь тик, в том числе переиздание снапшота ML-лимитов).
@@ -58,6 +63,18 @@ ML_ONLINE_CTR = Gauge(
     "ml_online_ctr",
     "accepted / responded recommendations over the last 7 days",
     ["model_version"],
+)
+
+# Ночная сверка: покупки, по которым кэшбэк положен, а начисления нет.
+UNPAID_PURCHASES = Gauge(
+    "unpaid_purchases_open",
+    "Purchases that should have earned cashback but have no accrual (nightly reconciliation)",
+)
+# Только разошедшиеся кампании: нет серий — журнал и бюджеты сходятся.
+LEDGER_DRIFT = Gauge(
+    "campaign_ledger_drift_rub",
+    "budget_spent minus the sum of the campaign's accruals, mismatched campaigns only",
+    ["campaign_id", "name"],
 )
 
 
@@ -140,6 +157,40 @@ async def export_online_ctr(db_engine: Any) -> int:
     return n
 
 
+async def export_unpaid_purchases(db_engine: Any) -> int:
+    async with db_engine.connect() as conn:
+        n = (await conn.execute(text("SELECT count(*) FROM unpaid_purchases_open"))).scalar_one()
+    UNPAID_PURCHASES.set(n)
+    return n
+
+
+# Один запрос — один снимок: начисление и budget_spent меняются одной
+# транзакцией, поэтому начисления «в полёте» расхождения не дают.
+LEDGER_DRIFT_SQL = text(
+    """
+    SELECT c.campaign_id::text AS campaign_id, c.name,
+           c.budget_spent - COALESCE(a.accrued, 0) AS drift
+      FROM cashback_campaigns c
+      LEFT JOIN (SELECT campaign_id, sum(cashback_amount) AS accrued
+                   FROM cashback_accruals
+                  GROUP BY campaign_id) a USING (campaign_id)
+     WHERE c.budget_spent <> COALESCE(a.accrued, 0)
+     ORDER BY c.campaign_id
+    """
+)
+
+
+async def check_budget_ledger(db_engine: Any) -> int:
+    """Сверить ``budget_spent`` с журналом начислений; число расхождений."""
+    async with db_engine.connect() as conn:
+        rows = (await conn.execute(LEDGER_DRIFT_SQL)).fetchall()
+    LEDGER_DRIFT.clear()
+    for row in rows:
+        LEDGER_DRIFT.labels(campaign_id=row.campaign_id, name=row.name).set(float(row.drift))
+        log.error("budget_ledger_mismatch", campaign_id=row.campaign_id, drift=str(row.drift))
+    return len(rows)
+
+
 async def republish_ml_limits_snapshot(db_engine: Any, redis_client: Any) -> None:
     """Переиздать снапшот ml_limits в Redis: самовосстановление после
     рестарта Redis и после ``PUT /ml-limits``, ответившего 503 (B39)."""
@@ -194,6 +245,12 @@ class CampaignScheduler:
             ("complete-expired-campaigns", lambda: complete_expired_campaigns(self._db), every),
             ("export-budget-metrics", lambda: export_budget_metrics(self._db), every),
             ("export-online-ctr", lambda: export_online_ctr(self._db), every),
+            ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),
+            (
+                "check-budget-ledger",
+                lambda: check_budget_ledger(self._db),
+                {"hours": LEDGER_CHECK_HOURS},
+            ),
             (
                 "republish-ml-limits",
                 lambda: republish_ml_limits_snapshot(self._db, self._redis),

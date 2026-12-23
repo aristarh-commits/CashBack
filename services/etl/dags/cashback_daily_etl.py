@@ -20,6 +20,11 @@ dropped silently:
 All of them sit next to the staged batch. ``check_quarantine`` runs after the
 commit and fails the run when messages or rows were dead-lettered /
 quarantined, so they show up as a red run with an alert, not a green one.
+
+``find_unpaid_purchases`` reconciles the loaded purchases with the accruals:
+what should have been paid and was not goes to ``unpaid_purchases`` (Postgres).
+Findings do not fail the run — campaign_manager exports their number and
+Prometheus alerts on it.
 """
 
 from __future__ import annotations
@@ -273,6 +278,28 @@ def cashback_daily_etl() -> None:
         log.info("rfm_scores_changed=%d", changed)
         return changed
 
+    # ---------- 5c) purchases that should have been paid --------------
+    @task(on_failure_callback=_alert_on_failure)
+    def find_unpaid_purchases(_loaded: dict) -> dict:
+        import clickhouse_connect
+        from app import reconcile
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        ch = clickhouse_connect.get_client(
+            host=cfg.clickhouse_host,
+            port=cfg.clickhouse_http_port,
+            username=cfg.clickhouse_user,
+            password=cfg.clickhouse_password,
+            database=cfg.clickhouse_db,
+        )
+        return reconcile.find_unpaid_purchases(
+            ch,
+            cfg.postgres_dsn,
+            lookback=timedelta(days=cfg.reconcile_lookback_days),
+            settle=timedelta(minutes=cfg.reconcile_settle_minutes),
+        )
+
     # ---------- 6) commit Kafka offsets -------------------------------
     @task(on_failure_callback=_alert_on_failure)
     def commit_kafka_offsets(manifest_path: str, _loaded: dict) -> dict:
@@ -319,6 +346,7 @@ def cashback_daily_etl() -> None:
     cleansed = validate_and_cleanse(manifest)
     loaded = load_to_clickhouse(cleansed)
     update_rfm_scores(compute_rfm_features(loaded))
+    find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
     check_quarantine(manifest, loaded, committed)
 

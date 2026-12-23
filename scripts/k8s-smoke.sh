@@ -312,12 +312,22 @@ check_etl() {
             RUN="$run" python3 -c 'import json,os,sys
 print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.environ["RUN"]), "?"))')
         case "$state" in
-            success) return 0 ;;
+            success) break ;;
             failed) die "запуск $run провалился" ;;
         esac
         sleep 5
     done
-    die "запуск $run не закончился: $state"
+    [ "$state" = success ] || die "запуск $run не закончился: $state"
+
+    # Ночная сверка — задача этого же DAG'а. Демо-данные начислены по правилам
+    # движка, находок быть не должно.
+    forward "$NS" "$FULL-postgres" 15432:5432
+    local unpaid
+    unpaid=$(python3 -c 'import os, psycopg2
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute("SELECT count(*) FROM unpaid_purchases_open")
+print(cur.fetchone()[0])')
+    [ "$unpaid" = 0 ] || die "ночная сверка нашла неоплаченные покупки: $unpaid"
 }
 
 run_tests() {

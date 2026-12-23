@@ -1,8 +1,8 @@
 # =====================================================================
 # Alert rules — фаза 17 «Надёжность fintech-контура».
 #
-# Шесть правил закрывают пять классов деградаций:
-#   поток данных (lag), горячий путь (latency), деньги (budget, outbox),
+# Восемь правил закрывают пять классов деградаций:
+#   поток данных (lag), горячий путь (latency), деньги (budget, outbox, сверка),
 #   ML-качество (PSI, публикуется ml_training в фазе 18), живость (up).
 # =====================================================================
 groups:
@@ -63,6 +63,31 @@ groups:
             {{ $value | humanizeDuration }}: Kafka недоступна или цикл outbox
             в transaction-listener не работает (outbox_pending_events,
             outbox_publish_failures_total). Дашборд обновится после отправки.
+
+      - alert: UnpaidPurchasesFound
+        expr: max(unpaid_purchases_open) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Покупки без положенного кэшбэка: {{ $value }}"
+          description: >-
+            Ночная сверка нашла покупки по принятым офферам, которые движок
+            начислений оплатил бы, но начисления нет. Список —
+            SELECT * FROM unpaid_purchases_open; порядок разбора — README,
+            раздел «Ночная сверка».
+
+      - alert: BudgetLedgerMismatch
+        expr: max by (campaign_id, name) (abs(campaign_ledger_drift_rub)) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Бюджет кампании «{{ $labels.name }}» не сходится с начислениями"
+          description: >-
+            budget_spent отличается от суммы начислений кампании на {{ $value }} ₽.
+            Движок меняет их одной транзакцией: расхождение значит, что
+            начисления или бюджет правили в обход него.
 
   - name: cashback-ml
     rules:

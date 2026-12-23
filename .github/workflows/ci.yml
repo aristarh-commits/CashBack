@@ -327,6 +327,10 @@ jobs:
           # psycopg2 для db_migrations/env.py, их нет в [dev].
           - service: mobile_api
             extra_deps: alembic==1.20.0 psycopg2-binary==2.9.13
+          # etl: ночная сверка (tests/integration/test_reconcile.py) — на
+          # схеме head: таблица находок и функции правил начисления.
+          - service: etl
+            extra_deps: alembic==1.20.0 psycopg2-binary==2.9.13
           # transaction_listener: набор сам мигрирует свою БД до head
           # (db_migrations/env.py — alembic + psycopg2, их нет в [dev]).
           - service: transaction_listener

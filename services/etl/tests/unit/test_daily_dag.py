@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from aiokafka import TopicPartition
-from app import feature_eng, kafka_consumer, rfm_score
+from app import feature_eng, kafka_consumer, reconcile, rfm_score
 from app import settings as settings_mod
 from app.kafka_consumer import ExtractManifest
 
@@ -57,6 +57,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **_kw: ch)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
+    monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
 
     async def no_sleep(_seconds):  # drain() idles between empty polls
         return None
@@ -159,6 +160,35 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"compute_rfm_features", "update_rfm_scores"}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
+
+
+def test_reconciliation_runs_after_the_load_even_when_nothing_was_loaded(nodes, env, monkeypatch):
+    calls = []
+
+    def _find(ch, dsn, *, lookback, settle):
+        calls.append((ch, dsn, lookback, settle))
+        return {"found": 2}
+
+    monkeypatch.setattr(reconcile, "find_unpaid_purchases", _find)
+    assert nodes["find_unpaid_purchases"].upstream() == {"load_to_clickhouse"}
+
+    results, failed = _run(nodes, LAG)  # Kafka is empty
+
+    assert failed == set()  # findings alert through the metric, not a red run
+    assert results["find_unpaid_purchases"] == {"found": 2}
+    assert calls == [(env.ch, env.cfg.postgres_dsn, timedelta(days=30), timedelta(hours=1))]
+
+
+def test_reconciliation_failure_does_not_block_the_commit(nodes, env, monkeypatch):
+    env.kafka.batches = [_batch(_records(2))]
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("postgres down")
+
+    monkeypatch.setattr(reconcile, "find_unpaid_purchases", boom)
+    _results, failed = _run(nodes, LAG)
+    assert failed == {"find_unpaid_purchases"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 
 
