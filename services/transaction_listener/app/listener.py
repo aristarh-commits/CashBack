@@ -72,6 +72,9 @@ PROCESSED = Counter(
     "Transactions consumed from Kafka",
     ["outcome"],
 )
+# The alert is an increase of this series: without the 0 the first dead letter
+# after a start would be its first sample, i.e. no increase.
+PROCESSED.labels(outcome="dead_lettered")
 RETRIES = Counter(
     "transaction_listener_retries_total",
     "Batches re-read after a retryable failure (offset not committed)",
@@ -100,6 +103,9 @@ _TRANSPORT_MODULES = frozenset({"requests", "urllib3", "httpx", "httpcore", "htt
 # intervention (57), undefined function during a deploy (42) — is retried.
 _PERMANENT_SQLSTATE_CLASSES = frozenset({"22", "23"})
 _KAFKA_TOPIC_ALREADY_EXISTS = 36
+# The DLQ holds the only copy of a purchase that is committed past: it waits
+# for ``app.dlq`` however long that takes, not for the broker's default 7 days.
+_DLQ_TOPIC_CONFIG = {"retention.ms": "-1"}
 
 REQUIRED_FIELDS = ("transaction_id", "user_id", "mcc_code", "amount", "transaction_date")
 
@@ -239,9 +245,12 @@ class TransactionListener:
         self._stop = asyncio.Event()
 
     # ------------------------------------------------------------------
-    async def start(self) -> None:
+    def connect_registry(self) -> None:
         self._registry = SchemaRegistryClient({"url": self._settings.schema_registry_url})
         self._deserializer = AvroDeserializer(self._registry)
+
+    async def start(self) -> None:
+        self.connect_registry()
         self._consumer = AIOKafkaConsumer(
             self._settings.transactions_topic,
             bootstrap_servers=self._settings.kafka_bootstrap_servers,
@@ -332,10 +341,12 @@ class TransactionListener:
             )
         return None  # the payload is fine: the deserializer failed for another reason
 
-    async def _process(self, msg: Any) -> str:
-        """Handle one message → outcome label; raises on failure."""
-        evt = await asyncio.to_thread(self._decode, msg.value)
-        tx = parse_transaction(evt)
+    async def decode(self, value: Any) -> dict:
+        return await asyncio.to_thread(self._decode, value)
+
+    async def process(self, value: Any) -> str:
+        """Handle one message value → outcome label; raises on failure."""
+        tx = parse_transaction(await self.decode(value))
 
         # ---- O(1) Redis check -----------------------------------------
         key = self._settings.accepted_offer_key_fmt.format(
@@ -408,7 +419,7 @@ class TransactionListener:
         """Outcome of ``msg``; a permanent failure is dead-lettered. Raises
         when the message must be retried (incl. a failed DLQ publish)."""
         try:
-            return await self._process(msg)
+            return await self.process(msg.value)
         except Exception as exc:
             if is_retryable(exc):
                 raise
@@ -441,6 +452,7 @@ class TransactionListener:
                         topic,
                         num_partitions=1,
                         replication_factor=self._settings.dlq_replication_factor,
+                        topic_configs=_DLQ_TOPIC_CONFIG,
                     )
                 ]
             )

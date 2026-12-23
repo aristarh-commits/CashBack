@@ -211,7 +211,16 @@ ledger mutable and lacks `transaction_at`.
   (created on demand, `DLQ_REPLICATION_FACTOR`; the listener's own `acks=all`
   producer) with headers `dlq.error`, `dlq.source.topic`,
   `dlq.source.partition`, `dlq.source.offset`, `dlq.consumer.group`, and
-  the offset is committed past the message.
+  the offset is committed past the message. The topic is created with
+  `retention.ms=-1`: it holds the only copy of the purchase, and the broker's
+  default would erase it after 7 days.
+* **Replay** — `python -m app.dlq list | replay | close` in
+  transaction_listener. A dead letter goes through the listener's own code
+  again, under the same rules and locks. A record cannot be removed from the
+  middle of a topic, so what has been dealt with is remembered in
+  `dead_letters_closed` (migration 014). Republishing to `transactions.raw`
+  was rejected: the operator would not see the outcome, and a message that is
+  bad in itself would come back to the DLQ as a new one.
 * **Everything else is retryable** (connection, timeout, deadlock,
   serialisation, an undefined function during a deploy, a failed DLQ
   publish, anything unanticipated): the failed partition is sought back to
@@ -394,9 +403,11 @@ exactly the accrued sum.
   `AccrualEngine`. It judges by the current
   campaign status, consent, segment and RFM, so a finding may be false; it
   stays silent when the budget or the daily limit is used up by then, and it
-  does not see rows the ETL quarantined.
-* **DLQ durability** depends on `DLQ_REPLICATION_FACTOR` (1 in the demo);
-  there is no tool to replay the DLQ.
+  does not see rows the ETL quarantined until
+  `python -m app.quarantine replay` (services/etl) loads them.
+* **DLQ durability** depends on `DLQ_REPLICATION_FACTOR` (1 in the demo). A
+  topic created before `retention.ms=-1` keeps the broker's default until it is
+  altered (README, "Отложенные покупки").
 * **Deploy order is a runbook, not enforced.** Migrating to 009 while a
   pre-stage-C listener still consumes loses those purchases (see "Upgrading
   a running system"); 009 holds its table locks until COMMIT and needs a
@@ -416,7 +427,7 @@ exactly the accrued sum.
   campaign, key taken over by the next offer), the outbox through a Kafka
   outage, two relays and a crash before the commit, a purchase stamped
   tomorrow against today's limit, the campaign lock vs offer INSERTs, replay of the whole topic,
-  Postgres outage mid-batch, DLQ, 20 concurrent purchases against a daily
+  Postgres outage mid-batch, DLQ and its replay, 20 concurrent purchases against a daily
   limit (CI: service-integration `transaction_listener`).
 * `services/campaign_manager/tests/integration/test_money_integrity.py` —
   delete vs archive, activate vs scheduler, DRAFT edit vs activate, budget
@@ -441,8 +452,9 @@ exactly the accrued sum.
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
-  `013_unpaid_purchases.py`; `services/etl/app/reconcile.py`,
-  `services/transaction_listener/app/unpaid.py`.
+  `013_unpaid_purchases.py`, `014_dead_letters_closed.py`;
+  `services/etl/app/reconcile.py`, `services/etl/app/quarantine.py`,
+  `services/transaction_listener/app/unpaid.py`, `app/dlq.py`.
 * `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.

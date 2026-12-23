@@ -425,7 +425,7 @@ make down-obs
 
 | Компонент | URL | Что смотреть |
 |-----------|-----|--------------|
-| Prometheus | http://localhost:9090 | вкладка **Alerts** — 8 правил (lag, p95, бюджет, outbox, сверка, PSI, up) |
+| Prometheus | http://localhost:9090 | вкладка **Alerts** — 9 правил (lag, p95, бюджет, outbox, сверка, DLQ, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
 | Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
@@ -438,6 +438,7 @@ make down-obs
 | `CampaignBudgetNearlyExhausted` | освоение > 95 % | R6 скоро начнёт отклонять рекомендации |
 | `OutboxStuck` | событие о начислении ждёт отправки > 5 мин | Kafka недоступна или цикл outbox стоит; начисления при этом идут |
 | `UnpaidPurchasesFound` | ночная сверка нашла покупки без положенного кэшбэка | разобрать `unpaid_purchases_open`, см. [«Ночная сверка»](#ночная-сверка) |
+| `PurchasesDeadLettered` | за час сервис начислений отложил сообщения в DLQ | разобрать `app.dlq list`, см. [«Отложенные покупки»](#отложенные-покупки) |
 | `BudgetLedgerMismatch` | `budget_spent` ≠ сумме начислений кампании | начисления или бюджет правили в обход движка |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |
 | `ServiceDown` | up == 0 за 2 мин | сервис перестал отвечать на scrape |
@@ -641,8 +642,51 @@ UPDATE unpaid_purchases SET dismissed_at = now(), dismiss_reason = 'кампан
  WHERE transaction_id = '…';
 ```
 
-Сверка не видит покупок, которых нет в ClickHouse (карантин ETL), и не
+Сверка не видит покупок, которых нет в ClickHouse (карантин ETL — ниже), и не
 сообщает о покупке, если бюджет или дневной лимит кампании уже выбран.
+
+### Отложенные покупки
+
+Сообщение, которое нельзя обработать, не останавливает поток: его откладывают
+вместе с причиной. Начисления и ETL читают `transactions.raw` независимо,
+поэтому одно и то же битое сообщение обычно отложено дважды — разбирать нужно
+оба места.
+
+**Начисления** — топик `transactions.accrual.dlq` (алерт `PurchasesDeadLettered`):
+
+```bash
+docker exec cashback-transaction-listener python -m app.dlq list
+```
+
+**ETL** — файлы `dead_letter_*`, `rejected_*` и `ch_rejected_*` в
+`/data/staging` (сообщения и строки, отложенные при загрузке, делают прогон DAG
+красным на задаче `check_quarantine`; `rejected_*` — нет):
+
+```bash
+docker exec cashback-airflow-scheduler python -m app.quarantine list
+```
+
+В Kubernetes — `kubectl exec deploy/<релиз>-transaction-listener -- …` и
+`kubectl exec deploy/<релиз>-etl-scheduler -c scheduler -- …`.
+
+1. Причина не в самом сообщении (пропала схема в Registry, MCC не было в
+   справочнике, ошибка в коде) — устраните её и повторите:
+   `python -m app.dlq replay <partition:offset> …` и
+   `python -m app.quarantine replay <файл> …`, либо `--all`. Начисляет обычный
+   движок по обычным правилам; дважды покупка не оплачивается и не загружается.
+2. Испорчены сами данные — источник должен прислать исправленную покупку, а
+   отложенное закройте с причиной: `… close <id или файл> --reason "…"`.
+
+Что не прошло снова, остаётся отложенным, код возврата — 1. Топик и файлы не
+чистятся: разобранное помнят таблица `dead_letters_closed` и файлы
+`resolved_*.jsonl`.
+
+Топик DLQ создаётся бессрочным. Если он появился раньше этой версии, срок —
+по умолчанию брокера (7 дней); снимите его один раз:
+
+```bash
+docker exec cashback-kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --alter --topic transactions.accrual.dlq --add-config retention.ms=-1
+```
 
 ---
 

@@ -319,7 +319,7 @@ async def test_purchase_without_a_usable_offer_is_not_accrued(offers, outcome):
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0)], engine=engine, redis=FakeRedis(offers))
 
-    assert await lst._process(consumer.records[TP0][0]) == outcome
+    assert await lst.process(consumer.records[TP0][0].value) == outcome
     assert await one_batch(lst, consumer)
     assert engine.calls == []
     assert consumer.commits == [{TP0: 1}]
@@ -336,7 +336,7 @@ async def test_late_purchase_without_a_key_is_paid_by_the_offer_that_covered_it(
     m = msg(0, 0, event(transaction_id="tx-late", transaction_date=made))
     lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
 
-    assert await lst._process(consumer.records[TP0][0]) == "accrued"
+    assert await lst.process(consumer.records[TP0][0].value) == "accrued"
 
     at = datetime.fromisoformat(made)
     assert engine.lookups == [{"user_id": USER, "mcc": "5411", "transaction_at": at}]
@@ -352,7 +352,7 @@ async def test_postgres_is_asked_only_about_purchases_old_enough(late):
     m = msg(0, 0, event(transaction_date=_made(61 if late else 50)))
     lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
 
-    assert await lst._process(consumer.records[TP0][0]) == "no_offer"
+    assert await lst.process(consumer.records[TP0][0].value) == "no_offer"
     assert len(engine.lookups) == (1 if late else 0)
     assert engine.calls == []
 
@@ -366,7 +366,7 @@ async def test_purchase_older_than_the_offer_in_the_key_is_paid_by_the_previous_
     )
     lst, consumer = make([msg(0, 0, event(transaction_date=_made(2)))], engine=engine)
 
-    assert await lst._process(consumer.records[TP0][0]) == "accrued"
+    assert await lst.process(consumer.records[TP0][0].value) == "accrued"
     assert [(c["recommendation_id"], c["campaign_id"]) for c in engine.calls] == [
         (REC, CAMPAIGN),
         previous,
@@ -377,14 +377,14 @@ async def test_purchase_before_the_first_accept_stays_unpaid():
     engine = FakeEngine([AccrualResult(skipped_reason="accepted_after_purchase")])
     lst, consumer = make([msg(0, 0)], engine=engine)
 
-    assert await lst._process(consumer.records[TP0][0]) == "accepted_after_purchase"
+    assert await lst.process(consumer.records[TP0][0].value) == "accepted_after_purchase"
     assert len(engine.lookups) == 1 and len(engine.calls) == 1
 
 
 async def test_late_purchase_of_a_user_id_that_is_not_a_uuid_has_no_offer():
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0, event(user_id="u-1"))], engine=engine, redis=FakeRedis({}))
-    assert await lst._process(consumer.records[TP0][0]) == "no_offer"
+    assert await lst.process(consumer.records[TP0][0].value) == "no_offer"
     assert engine.lookups == []
 
 
@@ -401,7 +401,7 @@ async def test_failed_lookup_is_retried_not_committed():
 async def test_skip_reason_of_the_engine_is_the_outcome():
     engine = FakeEngine([AccrualResult(skipped_reason="daily_limit_reached")])
     lst, consumer = make([msg(0, 0)], engine=engine)
-    assert await lst._process(consumer.records[TP0][0]) == "daily_limit_reached"
+    assert await lst.process(consumer.records[TP0][0].value) == "daily_limit_reached"
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +665,8 @@ async def test_dlq_topic_is_created_on_demand(monkeypatch, code, ready):
         1,
         3,
     )
+    # The only copy of the purchase must not expire (broker default: 7 days).
+    assert topic.topic_configs == {"retention.ms": "-1"}
     assert lst._dlq_topic_ready is ready and admin.closed
 
 

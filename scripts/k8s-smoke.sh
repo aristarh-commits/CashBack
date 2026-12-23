@@ -379,6 +379,44 @@ print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.enviro
     grep -q "Открытых находок: 0," <<<"$(unpaid list)" || die "оплаченная находка осталась открытой"
 }
 
+# Отложенные покупки: команды разбора в образах чарта, с его настройками и сетью.
+check_set_aside() {
+    local file=dt=2000-01-01/rejected_smoke.jsonl out
+    dlq() { k exec "deploy/$FULL-transaction-listener" -- python -m app.dlq "$@"; }
+    quarantine() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- python -m app.quarantine "$@"; }
+
+    log "DLQ начислений: сообщение отложено, показано и закрыто"
+    echo "not a purchase" | k exec -i "$(k get pod -o name | grep -- "$FULL-kafka")" -- \
+        /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
+        --topic transactions.raw
+    for _ in $(seq 1 20); do
+        out=$(dlq list)
+        grep -q "Отложенных сообщений: 1$" <<<"$out" && break
+        sleep 3
+    done
+    printf '%s\n' "$out"
+    grep -q "Отложенных сообщений: 1$" <<<"$out" || die "мусор из transactions.raw не попал в DLQ"
+    dlq replay --all && die "мусор обработан как покупка"
+    dlq close 0:0 --reason "проверка смоука" || die "сообщение не закрыто"
+    grep -q "Отложенных сообщений: 0$" <<<"$(dlq list)" || die "закрытое сообщение осталось"
+
+    log "карантин ETL: запись загружена повторно"
+    python3 - <<'PY' | k exec -i "deploy/$FULL-etl-scheduler" -c scheduler -- \
+        sh -c "mkdir -p /data/staging/${file%/*} && cat > /data/staging/$file"
+import datetime, json, uuid
+record = {
+    "transaction_id": f"smoke-{uuid.uuid4()}", "user_id": str(uuid.uuid4()),
+    "mcc_code": "5411", "amount": "100.00", "currency": "RUB", "channel": "POS",
+    "transaction_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+}
+print(json.dumps({"rule": "R3_mcc_iso18245", "reason": "smoke", "record": record}))
+PY
+    quarantine list
+    quarantine replay "$file" || die "запись из карантина не загружена"
+    grep -q "$file" <<<"$(quarantine list)" && die "загруженный файл остался в карантине"
+    return 0
+}
+
 run_tests() {
     [ -f "$STATE/secrets.yaml" ] || die "сначала: $0 up"
     trap stop_forwards EXIT
@@ -434,6 +472,7 @@ PY
     check_ingress
     check_network
     check_etl
+    check_set_aside
     log "готово: чарт работает"
 }
 

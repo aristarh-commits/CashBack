@@ -1,0 +1,289 @@
+"""Карантин ETL: показать отложенное, загрузить повторно, закрыть.
+
+    python -m app.quarantine list
+    python -m app.quarantine replay FILE [FILE ...]
+    python -m app.quarantine replay --all
+    python -m app.quarantine close FILE [FILE ...] --reason TEXT
+
+DAG ``cashback_daily_etl`` не останавливается из-за отдельных записей, а
+откладывает их в staging:
+
+* ``dead_letter_*.jsonl`` — сообщения Kafka, которые не удалось декодировать;
+* ``rejected_*.jsonl`` — записи, не прошедшие ``DataValidator``;
+* ``ch_rejected_*.jsonl`` — строки, которые не принял ClickHouse.
+
+``replay`` ведёт их тем же путём, что и DAG: декодирование, проверка,
+загрузка. Это помогает, когда причина устранена: схема снова зарегистрирована,
+MCC добавлен в справочник, ошибка в коде исправлена. Уже загруженную покупку
+загрузчик второй раз не вставит. Что не прошло снова, остаётся в файле с новой
+причиной; если испорчена сама запись, её закрывают командой ``close``, а
+источник присылает исправленную.
+
+Разобранные записи не удаляются, а переезжают в ``resolved_*.jsonl`` рядом.
+Признаки RFM и ночная сверка увидят загруженное в следующем запуске DAG'а.
+
+Код возврата: 0 — всё, о чём просили, сделано; 1 — что-то осталось.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import logging
+import sys
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Callable, Iterable, Optional, Sequence
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import structlog
+
+from app.ch_loader import ClickHouseLoader
+from app.jsonl import write_jsonl
+from app.kafka_consumer import StagingWriter, TransactionConsumer, UndecodableMessageError
+from app.settings import Settings, get_settings
+from app.validator import DataValidator, cleanse
+
+PREFIXES = ("dead_letter_", "rejected_", "ch_rejected_")
+DUPLICATE_RULE = "R5_deduplication"
+REASONS_SHOWN = 5
+
+Decode = Callable[[dict], dict]
+
+
+def files(staging_dir: Path) -> list[Path]:
+    """Файлы карантина, старые первыми."""
+    found = [p for p in staging_dir.glob("dt=*/*.jsonl") if p.name.startswith(PREFIXES)]
+    return sorted(found, key=lambda p: (p.parent.name, p.name))
+
+
+def read(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def reason(entry: dict) -> str:
+    if entry.get("rule") == DUPLICATE_RULE:
+        # Причина содержит transaction_id — у каждой записи своя.
+        return f"{DUPLICATE_RULE}: повторная доставка, replay её закроет"
+    text = f"{entry['rule']}: {entry['reason']}" if "rule" in entry else str(entry.get("error"))
+    return text.splitlines()[0][:200]
+
+
+def resolve(path: Path, resolved: Sequence[dict], keep: Sequence[dict]) -> None:
+    """Перенести ``resolved`` в ``resolved_*``, в ``path`` оставить ``keep``.
+
+    Сначала перенос: прерванная на середине команда не теряет записей, а при
+    повторе они окажутся уже загруженными.
+    """
+    if resolved:
+        archive = path.with_name(f"resolved_{path.name}")
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        done = read(archive) if archive.exists() else []
+        write_jsonl(archive, [*done, *({**entry, "resolved_at": now} for entry in resolved)])
+    if keep:
+        write_jsonl(path, list(keep))
+    else:
+        path.unlink()
+
+
+class Replayer:
+    def __init__(self, ch_client: Any, decode: Decode) -> None:
+        self._decode = decode
+        # Один на весь запуск: повтор покупки в другом файле — тоже повтор.
+        self._validator = DataValidator(ch_client=ch_client)
+        self._loader = ClickHouseLoader(ch_client)
+
+    def replay(self, path: Path) -> dict[str, int]:
+        """Загрузить файл повторно → сколько загружено, уже было и осталось."""
+        keep: list[dict] = []
+        resolved: list[dict] = []
+        entry_of: dict[int, dict] = {}  # id(record) → запись карантина
+        records: list[dict] = []
+        for entry in read(path):
+            if "record" in entry:
+                record = entry["record"]
+            else:
+                try:
+                    record = self._decode(entry)
+                except UndecodableMessageError as exc:
+                    keep.append({**entry, "error": f"{type(exc).__name__}: {exc}"})
+                    continue
+            entry_of[id(record)] = entry
+            records.append(record)
+
+        report = asyncio.run(self._validator.validate_batch(records))
+        for error in report.errors:
+            entry = entry_of[id(error.record)]
+            if error.rule == DUPLICATE_RULE:
+                resolved.append({**entry, "resolution": "duplicate"})
+            elif "record" in entry:
+                failed = {k: v for k, v in entry.items() if k not in ("code", "error")}
+                keep.append({**failed, "rule": error.rule, "reason": error.reason})
+            else:
+                keep.append({**entry, "error": f"{error.rule}: {error.reason}"})
+
+        loaded, refused = self._load([cleanse(record) for record in report.valid])
+        for record in report.valid:
+            entry = entry_of[id(record)]
+            refusal = refused.get(record["transaction_id"])
+            if refusal is None:
+                resolved.append({**entry, "resolution": "loaded"})
+            else:
+                failed = {k: v for k, v in entry.items() if k not in ("rule", "reason")}
+                keep.append({**failed, "code": refusal["code"], "error": refusal["error"]})
+
+        resolve(path, resolved, keep)
+        return {"loaded": loaded, "known": len(resolved) - loaded, "kept": len(keep)}
+
+    def _load(self, records: list[dict]) -> tuple[int, dict[str, dict]]:
+        """Строк вставлено и отказы ClickHouse по transaction_id."""
+        if not records:
+            return 0, {}
+        # from_pylist берёт столбцы первой строки, а записи одного файла могли
+        # быть декодированы разными версиями схемы.
+        columns = dict.fromkeys(key for record in records for key in record)
+        table = pa.Table.from_pylist([{c: r.get(c) for c in columns} for r in records])
+        quarantined = len(self._loader.quarantine_files)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "replay.clean.parquet"
+            pq.write_table(table, path)
+            loaded = self._loader.load_parquet(path)
+            refused = {
+                row["record"]["transaction_id"]: row
+                for file in self._loader.quarantine_files[quarantined:]
+                for row in read(Path(file))
+            }
+        return loaded, refused
+
+
+# --------------------------------------------------------------------------
+def show(staging_dir: Path) -> int:
+    total = 0
+    for path in files(staging_dir):
+        entries = read(path)
+        total += len(entries)
+        print(f"{path.relative_to(staging_dir)}  записей: {len(entries)}")
+        reasons = Counter(reason(entry) for entry in entries)
+        for text, count in reasons.most_common(REASONS_SHOWN):
+            print(f"    {count} × {text}")
+        if len(reasons) > REASONS_SHOWN:
+            print(f"    … и ещё причин: {len(reasons) - REASONS_SHOWN}")
+    print(f"Записей в карантине: {total}")
+    return 0
+
+
+def choose(staging_dir: Path, wanted: Iterable[str]) -> tuple[list[Path], int]:
+    """Выбранные файлы и сколько имён среди карантина не нашлось."""
+    by_name = {str(path.relative_to(staging_dir)): path for path in files(staging_dir)}
+    chosen, unknown = [], 0
+    for name in dict.fromkeys(wanted):
+        if name in by_name:
+            chosen.append(by_name[name])
+        else:
+            unknown += 1
+            print(f"{name}: нет в карантине (разобран или не было)")
+    return chosen, unknown
+
+
+def replay(staging_dir: Path, wanted: Optional[Sequence[str]], replayer: Replayer) -> int:
+    """``wanted=None`` — все файлы."""
+    chosen, unknown = (files(staging_dir), 0) if wanted is None else choose(staging_dir, wanted)
+    total: Counter[str] = Counter()
+    failed = False
+    for path in chosen:
+        name = path.relative_to(staging_dir)
+        try:
+            result = replayer.replay(path)
+        except Exception as exc:  # noqa: BLE001 — Registry или ClickHouse недоступны
+            failed = True
+            print(f"{name}: не обработан, файл не изменён — {type(exc).__name__}: {exc}")
+            print("Остальные не трогаю. Повторите, когда сбой будет устранён.")
+            break
+        total.update(result)
+        print(
+            f"{name}: загружено {result['loaded']}, уже были загружены {result['known']}, "
+            f"осталось в карантине {result['kept']}"
+        )
+    print(
+        f"Загружено: {total['loaded']}, уже были загружены: {total['known']}, "
+        f"не прошли снова: {total['kept']}"
+    )
+    return 1 if failed or unknown or total["kept"] else 0
+
+
+def close(staging_dir: Path, wanted: Sequence[str], why: str) -> int:
+    chosen, unknown = choose(staging_dir, wanted)
+    for path in chosen:
+        entries = read(path)
+        resolve(path, [{**e, "resolution": f"dismissed: {why}"} for e in entries], [])
+        print(f"{path.relative_to(staging_dir)}: закрыто записей {len(entries)}")
+    return 1 if unknown else 0
+
+
+def build_replayer(cfg: Settings) -> Replayer:
+    import clickhouse_connect
+
+    ch = clickhouse_connect.get_client(
+        host=cfg.clickhouse_host,
+        port=cfg.clickhouse_http_port,
+        username=cfg.clickhouse_user,
+        password=cfg.clickhouse_password,
+        database=cfg.clickhouse_db,
+    )
+    consumer = TransactionConsumer(
+        bootstrap_servers=cfg.kafka_bootstrap_servers,  # не подключается: только декодер
+        schema_registry_url=cfg.schema_registry_url,
+        topic=cfg.kafka_topic_transactions,
+        staging=StagingWriter(cfg.staging_dir),
+    )
+
+    def decode(entry: dict) -> dict:
+        value = entry["value"]
+        return consumer.decode(None if value is None else base64.b64decode(value))
+
+    return Replayer(ch, decode)
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m app.quarantine",
+        description="Записи, отложенные ETL: показать, загрузить повторно, закрыть.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="файлы карантина и причины")
+    again = commands.add_parser("replay", help="загрузить повторно")
+    again.add_argument("files", nargs="*", metavar="FILE", help="имя, как его печатает list")
+    again.add_argument("--all", action="store_true", help="все файлы")
+    put_away = commands.add_parser("close", help="закрыть без загрузки")
+    put_away.add_argument("files", nargs="+", metavar="FILE")
+    put_away.add_argument("--reason", required=True, help="почему загружать не нужно")
+    args = parser.parse_args(argv)
+    if args.command == "replay" and bool(args.files) == args.all:
+        again.error("укажите FILE или --all")
+    if args.command == "close" and not args.reason.strip():
+        put_away.error("причина не может быть пустой")
+    return args
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    # stdout — ответ команды, журнал — в stderr.
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(sys.stderr))
+    cfg = get_settings()
+    staging_dir = Path(cfg.staging_dir)
+    if args.command == "list":
+        return show(staging_dir)
+    if args.command == "close":
+        return close(staging_dir, args.files, args.reason)
+    return replay(staging_dir, None if args.all else args.files, build_replayer(cfg))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

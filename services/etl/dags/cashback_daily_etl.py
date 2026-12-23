@@ -336,7 +336,8 @@ def cashback_daily_etl() -> None:
         }
         if summary["dead_letters"] or summary["quarantined_rows"]:
             raise AirflowFailException(
-                "data set aside, offsets committed past it; inspect / replay: " f"{summary}"
+                "data set aside, offsets committed past it; inspect / replay with "
+                f"`python -m app.quarantine`: {summary}"
             )
         return summary
 
