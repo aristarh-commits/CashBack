@@ -237,7 +237,8 @@ class NotificationConsumer:
 
 
 # ---------------------------------------------------------------------------
-async def _build_components(settings: Settings):
+def build_clients(settings: Settings) -> tuple[Any, Any]:
+    """``(Postgres engine, Redis client)``."""
     db_engine = create_async_engine(
         settings.postgres_dsn,
         pool_pre_ping=True,
@@ -259,7 +260,11 @@ async def _build_components(settings: Settings):
         # Соединения пула мертвы после рестарта Redis — один повтор без паузы.
         retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
     )
+    return db_engine, redis
 
+
+async def _build_components(settings: Settings):
+    db_engine, redis = build_clients(settings)
     relay = OutboxRelay(settings, db_engine)
     accrual_engine = AccrualEngine(
         db_engine=db_engine,

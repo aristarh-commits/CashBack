@@ -389,7 +389,9 @@ exactly the accrued sum.
   (Redis flush) the listener does not look at the ACCEPTED offer for a purchase
   younger than `LATE_PURCHASE_AFTER_S`: the customer is not paid at once. The
   nightly reconciliation finds such purchases (`unpaid_purchases`, migration
-  013) and alerts; paying them is a manual decision. It judges by the current
+  013) and alerts; paying them is a manual decision, carried out by
+  `python -m app.unpaid pay` in transaction_listener through the same
+  `AccrualEngine`. It judges by the current
   campaign status, consent, segment and RFM, so a finding may be false; it
   stays silent when the budget or the daily limit is used up by then, and it
   does not see rows the ETL quarantined.
@@ -423,6 +425,9 @@ exactly the accrued sum.
 * `services/etl/tests/integration/test_reconcile.py` — the reconciliation on real
   ClickHouse and Postgres: only what the engine would pay, one finding per
   offer, dismissal, the settle and lookback windows, budget and daily limit.
+* `services/transaction_listener/tests/integration/test_unpaid.py` — paying the
+  findings: only the chosen ones, once, refusals by the engine's rules.
+  `scripts/k8s-smoke.sh` loses an accrual, lets Airflow find it and pays it.
 * `tests/integration/test_listener_avro_accrual.py` — the e2e producer's Avro
   records: one accrual per offer after a lost `DEL`, the category minimum,
   JSON → DLQ; `tests/integration/test_seed_demo_data.py` — demo money by the
@@ -436,7 +441,8 @@ exactly the accrued sum.
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
-  `013_unpaid_purchases.py`; `services/etl/app/reconcile.py`.
+  `013_unpaid_purchases.py`; `services/etl/app/reconcile.py`,
+  `services/transaction_listener/app/unpaid.py`.
 * `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.

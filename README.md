@@ -607,7 +607,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
 
 ### Ночная сверка
 
-Сама ничего не платит и не исправляет — находит и поднимает алерт.
+Сама ничего не платит и не исправляет — находит и поднимает алерт. Платить ли,
+решает человек.
 
 * **Покупки без кэшбэка.** Задача `find_unpaid_purchases` DAG
   `cashback_daily_etl` (02:00 UTC) сопоставляет покупки за 30 дней из ClickHouse
@@ -619,16 +620,20 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
 
 Разбор находок (алерт `UnpaidPurchasesFound`):
 
-```sql
-SELECT * FROM unpaid_purchases_open ORDER BY transaction_at;
+```bash
+docker exec cashback-transaction-listener python -m app.unpaid list
 ```
+
+В Kubernetes — `kubectl exec deploy/<релиз>-transaction-listener -- python -m app.unpaid list`.
 
 1. Проверьте, что кэшбэк действительно положен. Статус кампании, согласие,
    сегмент и RFM сверка знает только нынешние: если в момент покупки кампания
    стояла на паузе, находка ложная.
-2. Положен — повторите событие покупки в `transactions.raw`: listener найдёт
-   оффер в Postgres и начислит по обычным правилам, один раз. Начисление
-   закроет находку само. Готовой команды для повтора пока нет.
+2. Положен — начислите: `python -m app.unpaid pay <transaction_id> …` там же
+   (`pay --all` — по всем открытым). Начисляет тот же движок и по тем же
+   правилам, один раз; отказ печатается с причиной, код возврата — 1.
+   Начисление датируется сегодняшним днём и входит в сегодняшний дневной
+   лимит. Оплаченная находка закрывается сама.
 3. Не положен — закройте находку с причиной:
 
 ```sql
