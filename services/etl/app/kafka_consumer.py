@@ -76,6 +76,8 @@ class ExtractManifest:
     ``offsets`` maps partition -> next offset to consume (last processed
     offset + 1), i.e. exactly what gets committed for ``group_id`` once the
     staged files are loaded. Dead-lettered messages count as processed.
+    ``committed_at`` is set after that commit: the staged files are not needed
+    any more (app/staging_cleanup.py).
     """
 
     topic: str
@@ -85,6 +87,7 @@ class ExtractManifest:
     records: int = 0
     dead_letter_files: list[str] = field(default_factory=list)
     dead_letter_count: int = 0
+    committed_at: Optional[str] = None
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -96,6 +99,12 @@ class ExtractManifest:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         data["offsets"] = {int(p): int(o) for p, o in data["offsets"].items()}
         return cls(**data)
+
+    def write(self, path: Path) -> None:
+        """Atomically: a reader never sees a partial file."""
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(self.to_json(), encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def _b64(raw: Optional[bytes]) -> Optional[str]:
@@ -141,11 +150,8 @@ class StagingWriter:
         return path
 
     def write_manifest(self, manifest: ExtractManifest) -> Path:
-        """Write the manifest atomically (a reader never sees a partial file)."""
         path = self._out_path("manifest", ".json")
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(manifest.to_json(), encoding="utf-8")
-        os.replace(tmp, path)
+        manifest.write(path)
         log.info(
             "staged_manifest", path=str(path), files=len(manifest.files), offsets=manifest.offsets
         )

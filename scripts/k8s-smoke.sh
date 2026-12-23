@@ -381,7 +381,7 @@ print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.enviro
 
 # Отложенные покупки: команды разбора в образах чарта, с его настройками и сетью.
 check_set_aside() {
-    local file=dt=2000-01-01/rejected_smoke.jsonl out
+    local file=dt=2000-01-01/rejected_smoke.jsonl out before
     dlq() { k exec "deploy/$FULL-transaction-listener" -- python -m app.dlq "$@"; }
     quarantine() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- python -m app.quarantine "$@"; }
 
@@ -400,7 +400,18 @@ check_set_aside() {
     dlq close 0:0 --reason "проверка смоука" || die "сообщение не закрыто"
     grep -q "Отложенных сообщений: 0$" <<<"$(dlq list)" || die "закрытое сообщение осталось"
 
-    log "карантин ETL: запись загружена повторно"
+    log "карантин ETL: запись видна алерту и загружена повторно"
+    # Число пишет ETL, отдаёт campaign_manager (алерт EtlRecordsSetAside).
+    quarantine_open() {
+        k exec "deploy/$FULL-etl-scheduler" -c scheduler -- python -c '
+import psycopg2
+from app.rfm_score import libpq_dsn
+from app.settings import get_settings
+cur = psycopg2.connect(libpq_dsn(get_settings().postgres_dsn)).cursor()
+cur.execute("SELECT entries FROM etl_quarantine_open WHERE kind = %s", ("rejected",))
+print(cur.fetchone()[0])'
+    }
+    before=$(quarantine_open) || die "запуск DAG'а не записал, сколько записей в карантине"
     python3 - <<'PY' | k exec -i "deploy/$FULL-etl-scheduler" -c scheduler -- \
         sh -c "mkdir -p /data/staging/${file%/*} && cat > /data/staging/$file"
 import datetime, json, uuid
@@ -412,8 +423,12 @@ record = {
 print(json.dumps({"rule": "R3_mcc_iso18245", "reason": "smoke", "record": record}))
 PY
     quarantine list
+    # Команда обновляет число и тогда, когда разобрать ничего не удалось.
+    quarantine replay dt=2000-01-01/нет.jsonl && die "несуществующий файл разобран"
+    [ "$(quarantine_open)" = $((before + 1)) ] || die "запись в карантине не видна алерту"
     quarantine replay "$file" || die "запись из карантина не загружена"
     grep -q "$file" <<<"$(quarantine list)" && die "загруженный файл остался в карантине"
+    [ "$(quarantine_open)" = "$before" ] || die "алерт не узнал, что карантин разобран"
     return 0
 }
 

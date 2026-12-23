@@ -91,6 +91,19 @@ groups:
             transaction-listener; порядок разбора — README, раздел
             «Отложенные покупки».
 
+      - alert: EtlRecordsSetAside
+        expr: max by (kind) (etl_quarantine_open) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ETL отложил записи о покупках ({{ $labels.kind }}): {{ $value }}"
+          description: >-
+            Их нет в аналитике, признаках модели и ночной сверке. Список и
+            причины — python -m app.quarantine list в контейнере Airflow; порядок
+            разбора — README, раздел «Отложенные покупки». Гаснет в течение
+            15 минут после разбора.
+
       - alert: CashbackPayoutFailing
         # Задача идёт раз в час: один сбой закроет следующий прогон, два подряд — нет.
         expr: sum(increase(scheduler_job_failures_total{job="pay-due-cashback"}[3h])) > 1.5

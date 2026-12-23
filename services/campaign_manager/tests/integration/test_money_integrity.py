@@ -645,6 +645,26 @@ async def test_ledger_check_and_unpaid_purchases_metrics(stack):
     assert REGISTRY.get_sample_value("unpaid_purchases_open") == before + 1
 
 
+async def test_etl_quarantine_metric_follows_the_table(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _open(kind: str) -> float | None:
+        return REGISTRY.get_sample_value("etl_quarantine_open", {"kind": kind})
+
+    e = stack.engine
+    await _sql(
+        e,
+        "INSERT INTO etl_quarantine_open (kind, entries) VALUES ('rejected', 3), ('dead_letter', 0)",
+    )
+    assert await scheduling.export_etl_quarantine(e) == 3
+    assert (_open("rejected"), _open("dead_letter")) == (3, 0)
+
+    await _sql(e, "UPDATE etl_quarantine_open SET entries = 0")
+    assert await scheduling.export_etl_quarantine(e) == 0
+    assert _open("rejected") == 0  # алерт гаснет
+
+
 async def _payouts(engine, uid) -> list[tuple]:
     rows = await _sql(
         engine,

@@ -446,7 +446,8 @@ PAID.
   campaign status, consent, segment and RFM, so a finding may be false; it
   stays silent when the budget or the daily limit is used up by then, and it
   does not see rows the ETL quarantined until
-  `python -m app.quarantine replay` (services/etl) loads them.
+  `python -m app.quarantine replay` (services/etl) loads them. Those raise
+  their own alert (`EtlRecordsSetAside`, migration 017).
 * **DLQ durability** depends on `DLQ_REPLICATION_FACTOR` (1 in the demo). A
   topic created before `retention.ms=-1` keeps the broker's default until it is
   altered (README, "Отложенные покупки").

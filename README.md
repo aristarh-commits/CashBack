@@ -425,7 +425,7 @@ make down-obs
 
 | Компонент | URL | Что смотреть |
 |-----------|-----|--------------|
-| Prometheus | http://localhost:9090 | вкладка **Alerts** — 10 правил (lag, p95, бюджет, outbox, сверка, DLQ, выплата, PSI, up) |
+| Prometheus | http://localhost:9090 | вкладка **Alerts** — 11 правил (lag, p95, бюджет, outbox, сверка, DLQ, карантин ETL, выплата, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
 | Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
@@ -439,6 +439,7 @@ make down-obs
 | `OutboxStuck` | событие о начислении ждёт отправки > 5 мин | Kafka недоступна или цикл outbox стоит; начисления при этом идут |
 | `UnpaidPurchasesFound` | ночная сверка нашла покупки без положенного кэшбэка | разобрать `unpaid_purchases_open`, см. [«Ночная сверка»](#ночная-сверка) |
 | `PurchasesDeadLettered` | за час сервис начислений отложил сообщения в DLQ | разобрать `app.dlq list`, см. [«Отложенные покупки»](#отложенные-покупки) |
+| `EtlRecordsSetAside` | в карантине ETL есть записи, кроме повторных доставок | разобрать `app.quarantine list`, см. [«Отложенные покупки»](#отложенные-покупки) |
 | `BudgetLedgerMismatch` | `budget_spent` ≠ сумме начислений кампании | начисления или бюджет правили в обход движка |
 | `CashbackPayoutFailing` | выплата упала больше одного раза за 3 часа | созревшие начисления остаются в ожидании, см. [«Выплата»](#выплата) |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |
@@ -685,9 +686,10 @@ UPDATE unpaid_purchases SET dismissed_at = now(), dismiss_reason = 'кампан
 docker exec cashback-transaction-listener python -m app.dlq list
 ```
 
-**ETL** — файлы `dead_letter_*`, `rejected_*` и `ch_rejected_*` в
-`/data/staging` (сообщения и строки, отложенные при загрузке, делают прогон DAG
-красным на задаче `check_quarantine`; `rejected_*` — нет):
+**ETL** — файлы `dead_letter_*` (не расшифровалось), `rejected_*` (не прошло
+проверку) и `ch_rejected_*` (не принял ClickHouse) в `/data/staging` (алерт
+`EtlRecordsSetAside`; первый и третий вид ещё и делают прогон DAG красным на
+задаче `check_quarantine`):
 
 ```bash
 docker exec cashback-airflow-scheduler python -m app.quarantine list
@@ -710,9 +712,28 @@ docker exec cashback-airflow-scheduler python -m app.quarantine list
 попыток — `UNEXPECTED_ERROR_ATTEMPTS`. Сбой Postgres, Redis, Kafka или Schema
 Registry покупки не откладывает: сервис повторяет, пока сбой не кончится.
 
-Что не прошло снова, остаётся отложенным, код возврата — 1. Топик и файлы не
-чистятся: разобранное помнят таблица `dead_letters_closed` и файлы
-`resolved_*.jsonl`.
+Повторную доставку (`R5_deduplication`) ETL тоже пишет в `rejected_*`, но
+разбирать её не нужно: покупка уже загружена, алерт её не считает.
+
+Что не прошло снова, остаётся отложенным, код возврата — 1. Разобранное помнят
+таблица `dead_letters_closed` и файлы `resolved_*.jsonl`. Алерт ETL гаснет в
+течение 15 минут после разбора.
+
+**Старые файлы ETL** удаляет задача `clean_staging` при каждом запуске DAG, через
+30 дней (`STAGING_RETENTION_DAYS`): загруженные пачки, `resolved_*` и
+`rejected_*` из одних повторов. Неразобранное остаётся навсегда, пачки запусков,
+которые не дошли до конца, — тоже: если ETL стоял дольше срока хранения
+`transactions.raw`, это единственная копия покупок. Их число — в логе задачи
+(`staging_unfinished_batches_kept`).
+
+Пачки, загруженные до этой версии, неотличимы от незаконченных, и сами не
+удалятся. Их можно убрать один раз вручную, если последний запуск DAG прошёл до
+конца, а ETL ни разу не стоял дольше срока хранения `transactions.raw` (в demo —
+7 дней):
+
+```bash
+docker exec cashback-airflow-scheduler find /data/staging \( -name 'batch_*.parquet' -o -name 'manifest_*.json' \) -mtime +30 -delete
+```
 
 Топик DLQ создаётся бессрочным. Если он появился раньше этой версии, срок —
 по умолчанию брокера (7 дней); снимите его один раз:

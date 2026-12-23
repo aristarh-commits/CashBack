@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from aiokafka import TopicPartition
-from app import feature_eng, kafka_consumer, reconcile, rfm_score
+from app import feature_eng, kafka_consumer, quarantine, reconcile, rfm_score, staging_cleanup
 from app import settings as settings_mod
 from app.kafka_consumer import ExtractManifest
 
@@ -58,6 +58,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
+    monkeypatch.setattr(quarantine, "report", lambda staging, dsn: quarantine.count_open(staging))
 
     async def no_sleep(_seconds):  # drain() idles between empty polls
         return None
@@ -108,6 +109,10 @@ def test_commit_task_depends_on_load_and_extract_manifest(nodes):
         "load_to_clickhouse",
         "commit_kafka_offsets",
     }
+    # The numbers for the alert do not depend on that check failing the run.
+    assert nodes["report_quarantine"].upstream() == {"commit_kafka_offsets"}
+    # A full volume fails everything else: the cleanup must not wait for it.
+    assert nodes["clean_staging"].args == ()
 
 
 def test_successful_run_commits_exactly_the_staged_offsets(nodes, env):
@@ -119,6 +124,7 @@ def test_successful_run_commits_exactly_the_staged_offsets(nodes, env):
     assert failed == set()
     manifest = ExtractManifest.read(results["extract_transactions"])
     assert manifest.offsets == {0: 3, 1: 2}
+    assert datetime.fromisoformat(manifest.committed_at) <= datetime.now(UTC)
     assert env.kafka.commits == [{TopicPartition(TOPIC, 0): 3, TopicPartition(TOPIC, 1): 2}]
     assert results["commit_kafka_offsets"] == {"0": 3, "1": 2}
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
@@ -141,6 +147,8 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
 
     assert {"load_to_clickhouse", "commit_kafka_offsets"} <= failed
     assert env.kafka.commits == []  # the old extract committed right after staging
+    [manifest] = env.staging.rglob("manifest_*.json")
+    assert ExtractManifest.read(manifest).committed_at is None  # its batches must stay
     assert env.kafka.group_committed == {}
 
     # Next run: nothing was committed, so Kafka redelivers the same messages.
@@ -206,6 +214,7 @@ def test_dead_letters_are_committed_and_fail_the_run_visibly(nodes, env):
     assert set(failed) == {"check_quarantine"}
     assert isinstance(failed["check_quarantine"], AirflowFailException)
     assert manifest.dead_letter_files[0] in str(failed["check_quarantine"])
+    assert results["report_quarantine"] == {"dead_letter": 2, "rejected": 0, "ch_rejected": 0}
 
 
 def test_registry_outage_fails_extract_commits_nothing_and_next_run_loads_all(nodes, env):
@@ -244,7 +253,8 @@ def test_records_the_validator_rejects_go_to_a_file_and_do_not_block(nodes, env)
 
     results, failed = _run(nodes, LAG)
 
-    assert failed == set()  # business-rule rejects are expected, not a red run
+    assert failed == set()  # not a red run, the alert tells about them
+    assert results["report_quarantine"] == {"dead_letter": 0, "rejected": 4, "ch_rejected": 0}
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in good)
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 4, TopicPartition(TOPIC, 1): 4}
     [rejected] = env.staging.rglob("rejected_*.jsonl")
@@ -302,6 +312,18 @@ def test_rows_clickhouse_rejects_are_quarantined_and_offsets_commit(nodes, env):
     # Set aside, so the run is red and points at the file.
     assert set(failed) == {"check_quarantine"}
     assert loaded["quarantine_files"][0] in str(failed["check_quarantine"])
+
+
+def test_cleanup_runs_even_when_the_rest_fails(nodes, env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(staging_cleanup, "clean", lambda d, *, keep: calls.append((d, keep)) or {})
+    env.registry.error = ConnectionRefusedError(111, "Connection refused")
+    env.kafka.batches = [_batch(_records(1))]
+
+    _results, failed = _run(nodes, LAG)
+
+    assert "extract_transactions" in failed and "clean_staging" not in failed
+    assert calls == [(env.staging, timedelta(days=30))]
 
 
 def test_lag_check_measures_the_etl_group(nodes, env, monkeypatch):
