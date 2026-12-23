@@ -300,8 +300,56 @@ except urllib.error.HTTPError as exc:
         die "campaign-manager не видит адрес клиента $client: проверьте forwardedAllowIps"
 }
 
+# Потерянное начисление: по принятому офферу его больше нет, а покупка в
+# ClickHouse есть. Печатает transaction_id.
+lose_accrual() {
+    python3 - <<'PY'
+import os
+import urllib.request
+
+import psycopg2
+
+pg = psycopg2.connect(os.environ["DEMO_PG_DSN"])
+with pg, pg.cursor() as cur:
+    cur.execute("""
+        WITH lost AS (
+            DELETE FROM cashback_accruals WHERE accrual_id = (
+                SELECT a.accrual_id FROM cashback_accruals a
+                 WHERE a.transaction_id LIKE 'tx-acc-%'
+                   AND a.accrued_at BETWEEN now() - interval '29 days' AND now() - interval '2 hours'
+                   AND 1 = (SELECT count(*) FROM recommendations r
+                             WHERE (r.user_id, r.mcc_code) = (a.user_id, a.mcc_code)
+                               AND r.response_status = 'ACCEPTED')
+                 ORDER BY a.accrued_at DESC LIMIT 1)
+            RETURNING *)
+        UPDATE cashback_campaigns c SET budget_spent = c.budget_spent - lost.cashback_amount
+          FROM lost WHERE c.campaign_id = lost.campaign_id
+        RETURNING lost.transaction_id, lost.user_id::text, lost.transaction_amount,
+                  lost.mcc_code, floor(extract(epoch FROM lost.accrued_at))::bigint""")
+    tx, user, amount, mcc, at = cur.fetchone()
+    request = urllib.request.Request(
+        os.environ["DEMO_CH_URL"] + "/?database=cashback",
+        data=(
+            "INSERT INTO transactions_raw (transaction_id, user_id, transaction_date, amount, "
+            f"currency, mcc_code, channel) VALUES ('{tx}', '{user}', {at}, {amount}, 'RUB', "
+            f"'{mcc}', 'POS')"
+        ).encode(),
+        headers={
+            "X-ClickHouse-User": os.environ["DEMO_CH_USER"],
+            "X-ClickHouse-Key": os.environ["DEMO_CH_PASS"],
+        },
+    )
+    urllib.request.urlopen(request, timeout=30).read()
+print(tx)
+PY
+}
+
 check_etl() {
-    local run state
+    local run state lost findings
+    forward "$NS" "$FULL-postgres" 15432:5432
+    forward "$NS" "$FULL-clickhouse" 18123:8123
+    lost=$(lose_accrual)
+    [ -n "$lost" ] || die "не нашлось начисления, которое можно потерять"
     run="smoke-$(date +%s)"
     airflow() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- airflow "$@" 2>/dev/null; }
     log "Airflow: cashback_daily_etl ($run)"
@@ -319,15 +367,16 @@ print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.enviro
     done
     [ "$state" = success ] || die "запуск $run не закончился: $state"
 
-    # Ночная сверка — задача этого же DAG'а. Демо-данные начислены по правилам
-    # движка, находок быть не должно.
-    forward "$NS" "$FULL-postgres" 15432:5432
-    local unpaid
-    unpaid=$(python3 -c 'import os, psycopg2
-cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
-cur.execute("SELECT count(*) FROM unpaid_purchases_open")
-print(cur.fetchone()[0])')
-    [ "$unpaid" = 0 ] || die "ночная сверка нашла неоплаченные покупки: $unpaid"
+    # Ночная сверка — задача этого же DAG'а. Остальные демо-данные начислены по
+    # правилам движка: находка — только потерянное начисление, его и платим.
+    log "ночная сверка: находка $lost и её оплата"
+    unpaid() { k exec "deploy/$FULL-transaction-listener" -- python -m app.unpaid "$@"; }
+    findings=$(unpaid list)
+    printf '%s\n' "$findings"
+    grep -q "^$lost " <<<"$findings" || die "сверка не нашла потерянное начисление $lost"
+    grep -q "Открытых находок: 1," <<<"$findings" || die "сверка нашла лишнее"
+    unpaid pay "$lost" || die "находка $lost не оплачена"
+    grep -q "Открытых находок: 0," <<<"$(unpaid list)" || die "оплаченная находка осталась открытой"
 }
 
 run_tests() {
