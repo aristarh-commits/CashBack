@@ -24,6 +24,7 @@ import os
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -662,3 +663,80 @@ async def test_old_offers_of_categories_offered_to_nobody_are_hidden(stack, mcc)
     assert inbox.json()["notifications"] == []
     assert (await _row(stack, snoozed)).status == "SNOOZE"
     assert (await _respond(stack, uid, pushed, "ACCEPTED")).status_code == 200
+
+
+# ── Когда и сколько кэшбэка придёт ────────────────────────────────────────────
+MINUTE = timedelta(minutes=1)
+
+
+def _month_start(day: datetime) -> datetime:
+    return day.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _accrual(stack, uid, cid, amount, *, bought, accrued, status="PENDING", paid_at=None):
+    tx = f"tx-{uuid.uuid4()}"
+    await _sql(
+        stack,
+        """
+        INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, mcc_code,
+            transaction_amount, cashback_amount, status, transaction_at, accrued_at, paid_at)
+        VALUES (:u, :c, :t, '5812', 1000, CAST(:a AS numeric),
+            CAST(:s AS accrual_status), :bought, :accrued, :paid)
+        """,
+        {
+            "u": uid,
+            "c": uuid.UUID(cid),
+            "t": tx,
+            "a": amount,
+            "s": status,
+            "bought": bought,
+            "accrued": accrued,
+            "paid": paid_at,
+        },
+    )
+    return tx
+
+
+async def test_customer_sees_when_and_how_much_will_come(stack):
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    today = now.date().isoformat()
+    this_month = _month_start(now)
+    next_month = _month_start(this_month + timedelta(days=32))
+    after_next = _month_start(next_month + timedelta(days=32))
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812")
+
+    async def add(amount, bought, accrued=now, **kw):
+        return await _accrual(stack, uid, cid, amount, bought=bought, accrued=accrued, **kw)
+
+    first = await add("10.00", this_month)  # ровно в полночь 1-го по Москве
+    await add("5.50", now)
+    # Месяц покупки, а не начисления: куплено минутой раньше полуночи.
+    late = await add("7.00", this_month - MINUTE)
+    # до миграции 015, и покупка ещё месяцем раньше: придёт вместе с опоздавшей
+    old = await add("2.00", None, accrued=_month_start(this_month - MINUTE) - MINUTE)
+    ahead = await add("1.00", next_month + MINUTE)  # у отправителя спешат часы
+    paid = await add("30.00", this_month - MINUTE, status="PAID", paid_at=this_month + MINUTE)
+    await _accrual(stack, other, cid, "500.00", bought=now, accrued=now)
+
+    async with _client(stack, uid) as ac:
+        balance = (await ac.get(f"/v1/mobile/cashback/balance/{uid}")).json()
+        history = (await ac.get(f"/v1/mobile/cashback/history/{uid}")).json()
+    async with _client(stack, fresh := await _user(stack)) as ac:
+        empty = (await ac.get(f"/v1/mobile/cashback/balance/{fresh}")).json()
+
+    assert balance["upcoming_payouts"] == [
+        {"payout_date": today, "amount": "9.00"},
+        {"payout_date": next_month.date().isoformat(), "amount": "15.50"},
+        {"payout_date": after_next.date().isoformat(), "amount": "1.00"},
+    ]
+    assert (balance["pending_amount"], balance["paid_amount"]) == ("25.50", "30.00")
+    dates = {i["transaction_id"]: i["payout_date"] for i in history["items"]}
+    assert dates[first] == next_month.date().isoformat()
+    assert dates[late] == today
+    assert dates[ahead] == after_next.date().isoformat()
+    assert dates[paid] == this_month.date().isoformat()
+    assert old not in dates or dates[old] == today  # старше 30 дней — вне истории
+
+    assert empty["upcoming_payouts"] == []
+    assert float(empty["pending_amount"]) == float(empty["paid_amount"]) == 0

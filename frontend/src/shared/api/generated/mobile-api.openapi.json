@@ -20,6 +20,14 @@
             "title": "Pending Amount",
             "type": "string"
           },
+          "upcoming_payouts": {
+            "description": "Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой.",
+            "items": {
+              "$ref": "#/components/schemas/UpcomingPayout"
+            },
+            "title": "Upcoming Payouts",
+            "type": "array"
+          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -29,6 +37,7 @@
         "required": [
           "user_id",
           "pending_amount",
+          "upcoming_payouts",
           "available_amount",
           "paid_amount"
         ],
@@ -109,6 +118,19 @@
             "title": "Mcc Code",
             "type": "string"
           },
+          "payout_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.",
+            "title": "Payout Date"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -130,7 +152,8 @@
           "transaction_amount",
           "cashback_amount",
           "status",
-          "accrued_at"
+          "accrued_at",
+          "payout_date"
         ],
         "title": "CashbackHistoryItem",
         "type": "object"
@@ -546,6 +569,25 @@
           "action"
         ],
         "title": "RespondResponse",
+        "type": "object"
+      },
+      "UpcomingPayout": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "payout_date": {
+            "format": "date",
+            "title": "Payout Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payout_date",
+          "amount"
+        ],
+        "title": "UpcomingPayout",
         "type": "object"
       },
       "ValidationError": {

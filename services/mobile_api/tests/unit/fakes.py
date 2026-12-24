@@ -24,9 +24,6 @@ class _Result:
         self._sql = sql
         self._engine = engine
 
-    def one(self) -> Any:  # баланс
-        return SimpleNamespace(pending_amount=Decimal("12.50"), paid_amount=Decimal("7.00"))
-
     def first(self) -> Any:
         return None
 
