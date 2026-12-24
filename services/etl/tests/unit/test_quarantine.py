@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import structlog
-from app import quarantine
+from app import operations, quarantine
 from app.jsonl import write_jsonl
 from app.kafka_consumer import UndecodableMessageError
 from app.quarantine import Replayer
@@ -192,6 +192,42 @@ def test_close_keeps_the_records_with_the_reason(tmp_path, capsys):
     assert _resolutions(path) == ["loaded", *["dismissed: источник пришлёт заново"] * 2]
     quarantine.show(tmp_path)
     assert "Записей в карантине: 0" in capsys.readouterr().out
+
+
+def test_a_mistaken_close_is_undone_and_an_interrupted_one_repeats_safely(tmp_path):
+    entries = [_rejected(_record()), _rejected(_record())]
+    path = _file(tmp_path, "rejected_a.jsonl", *entries)
+    archive = _file(tmp_path, "resolved_rejected_a.jsonl", {"resolution": "loaded"})
+    name = f"{DAY}/{path.name}"
+
+    assert operations._close(path, "не тот файл") == ("DONE", "закрыто записей: 2")
+    assert operations._gone(tmp_path, name) == ("DONE", "файл уже разобран")
+    closed = archive.read_text(encoding="utf-8")
+    assert operations._reopen(tmp_path, name) == ("DONE", "возвращено записей: 2")
+    assert quarantine.read(path) == entries  # без пометок архива
+    assert _resolutions(path) == ["loaded"]
+
+    # Запуск прервался: записи уже вернулись, а архив ещё прежний.
+    archive.write_text(closed, encoding="utf-8")
+    assert operations._reopen(tmp_path, name) == ("DONE", "возвращено записей: 2")
+    assert quarantine.read(path) == entries and _resolutions(path) == ["loaded"]
+    assert operations._reopen(tmp_path, name) == ("DONE", "файл уже в карантине")
+
+
+def test_nothing_to_undo_is_a_failure_with_the_reason(tmp_path):
+    archive = _file(tmp_path, "resolved_rejected_a.jsonl", {"resolution": "duplicate"})
+    name = f"{DAY}/rejected_a.jsonl"
+    status, why = operations._reopen(tmp_path, name)
+    assert status == "FAILED" and "закрытых без загрузки" in why and archive.exists()
+    # Записи только закрытые: после возврата архива не остаётся.
+    only = _file(tmp_path, "resolved_rejected_b.jsonl", {"resolution": "dismissed: x", "rule": "R"})
+    assert quarantine.reopen(only) == 1 and not only.exists()
+    # Архив старше срока хранения удаляет очистка staging.
+    assert operations._reopen(tmp_path, f"{DAY}/rejected_c.jsonl") == (
+        "FAILED",
+        "файл уже удалён, вернуть нечего",
+    )
+    assert operations._gone(tmp_path, f"{DAY}/rejected_c.jsonl")[0] == "FAILED"
 
 
 def test_list_groups_reasons_oldest_file_first(tmp_path, capsys):

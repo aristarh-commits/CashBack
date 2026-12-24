@@ -56,6 +56,8 @@ from app.validator import DataValidator, cleanse
 KINDS = ("dead_letter", "rejected", "ch_rejected")
 PREFIXES = tuple(f"{kind}_" for kind in KINDS)
 DUPLICATE_RULE = "R5_deduplication"
+ARCHIVE = "resolved_"
+DISMISSED = "dismissed: "
 REASONS_SHOWN = 5
 
 REPORT_SQL = """
@@ -133,6 +135,14 @@ def report(staging_dir: Path, postgres_dsn: str) -> dict[str, int]:
     return counts
 
 
+def archives(staging_dir: Path) -> dict[str, Path]:
+    """Имя файла карантина → ``resolved_*`` с тем, что из него уже разобрали."""
+    return {
+        str(path.with_name(path.name.removeprefix(ARCHIVE)).relative_to(staging_dir)): path
+        for path in staging_dir.glob(f"dt=*/{ARCHIVE}*.jsonl")
+    }
+
+
 def reason(entry: dict) -> str:
     if is_duplicate(entry):
         # Причина содержит transaction_id — у каждой записи своя.
@@ -149,7 +159,7 @@ def resolve(path: Path, resolved: Sequence[dict], keep: Sequence[dict]) -> None:
     повторе они окажутся уже загруженными.
     """
     if resolved:
-        archive = path.with_name(f"resolved_{path.name}")
+        archive = path.with_name(f"{ARCHIVE}{path.name}")
         now = datetime.now(UTC).isoformat(timespec="seconds")
         done = read(archive) if archive.exists() else []
         write_jsonl(archive, [*done, *({**entry, "resolved_at": now} for entry in resolved)])
@@ -157,6 +167,38 @@ def resolve(path: Path, resolved: Sequence[dict], keep: Sequence[dict]) -> None:
         write_jsonl(path, list(keep))
     else:
         path.unlink()
+
+
+def dismiss(path: Path, why: str) -> int:
+    """Закрыть все записи файла без загрузки → сколько."""
+    entries = read(path)
+    resolve(path, [{**entry, "resolution": f"{DISMISSED}{why}"} for entry in entries], [])
+    return len(entries)
+
+
+def reopen(archive: Path) -> int:
+    """Вернуть в карантин записи, закрытые без загрузки → сколько.
+
+    Как и в ``resolve``, сначала перенос: прерванный запуск повторится и не
+    запишет второй раз то, что уже вернулось.
+    """
+    done = read(archive)
+    closed = [e for e in done if str(e.get("resolution", "")).startswith(DISMISSED)]
+    if not closed:
+        return 0
+    path = archive.with_name(archive.name.removeprefix(ARCHIVE))
+    waiting = read(path) if path.exists() else []
+    returned = [
+        {key: value for key, value in entry.items() if key not in ("resolution", "resolved_at")}
+        for entry in closed
+    ]
+    write_jsonl(path, [*waiting, *(entry for entry in returned if entry not in waiting)])
+    kept = [entry for entry in done if entry not in closed]
+    if kept:
+        write_jsonl(archive, kept)
+    else:
+        archive.unlink()
+    return len(closed)
 
 
 class Replayer:
@@ -287,9 +329,7 @@ def replay(staging_dir: Path, wanted: Optional[Sequence[str]], replayer: Replaye
 def close(staging_dir: Path, wanted: Sequence[str], why: str) -> int:
     chosen, unknown = choose(staging_dir, wanted)
     for path in chosen:
-        entries = read(path)
-        resolve(path, [{**e, "resolution": f"dismissed: {why}"} for e in entries], [])
-        print(f"{path.relative_to(staging_dir)}: закрыто записей {len(entries)}")
+        print(f"{path.relative_to(staging_dir)}: закрыто записей {dismiss(path, why)}")
     return 1 if unknown else 0
 
 

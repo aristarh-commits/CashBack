@@ -550,6 +550,13 @@ PAID.
   `FAILED` and leaves the finding open.
 * **Role, not permission.** The permission matrix can be edited by an admin and
   could hand payments to a marketer by accident; `require_role("ADMIN")` cannot.
+* **A closing can be undone, a payment cannot.** `reopen` (migration 024) puts the
+  item back into the list; it pays nothing by itself. It is offered only for the
+  last closing in the journal and only while the offer is unused
+  (`operation_requests_reopenable`): one offer has at most one open finding.
+  Both the closing and its undoing stay in the journal.
+* **A stuck request alerts.** Requests outlive a stopped executor, so nobody would
+  notice one: `OperationRequestStuck` fires when the oldest waits over 30 minutes.
 * **The DLQ topic is copied to `dead_letters`.** The topic stays the source of
   truth (the value is processed from the copy, `dead_letters_closed` still marks
   what is done); reading Kafka on every page view would take seconds.

@@ -2,8 +2,9 @@
 
 ``GET /operations``           — ночные задачи, покупки без кэшбэка, отложенные
                                 покупки начислений и ETL, журнал действий.
-``POST /operations/requests`` — начислить / обработать снова (``retry``) или
-                                закрыть с причиной (``close``).
+``POST /operations/requests`` — начислить / обработать снова (``retry``),
+                                закрыть с причиной (``close``) или отменить
+                                такое закрытие (``reopen``).
 
 Только роль ADMIN: действие начисляет деньги или закрывает вопрос о них, и
 через матрицу прав оно не делегируется.
@@ -11,18 +12,19 @@
 Само действие исполняет тот, у кого есть для этого код и данные:
 transaction_listener — находки и сообщения DLQ, DAG ``cashback_operations`` —
 файлы карантина ETL. Очередь — таблица ``operation_requests`` (миграция 023),
-она же журнал: строки остаются. Закрыть находку или сообщение можно прямо
-здесь, это одна запись в Postgres.
+она же журнал: строки остаются. Закрыть находку или сообщение и отменить это
+можно прямо здесь, это одна запись в Postgres.
 """
 
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session_dep
@@ -51,6 +53,7 @@ REQUESTS_SHOWN = 50
 # Пороги алертов в infrastructure/prometheus/alerts.yml; совпадение держит тест.
 ETL_STAGE_OVERDUE = timedelta(hours=26)
 ML_TRAINING_OVERDUE = timedelta(days=8)
+REQUEST_STUCK = timedelta(minutes=30)
 
 _JOBS_SQL = text(
     """
@@ -107,9 +110,20 @@ _REQUEST_COLUMNS = (
     "request_id, object, action, target, reason, requested_by_email, requested_at, "
     "status, result, finished_at"
 )
+# Пока отмена ждёт исполнителя, второй раз её не попросить.
 _REQUESTS_SQL = text(
-    f"SELECT {_REQUEST_COLUMNS} FROM operation_requests "
-    "ORDER BY (status = 'PENDING') DESC, requested_at DESC, request_id LIMIT :limit"
+    f"""
+    SELECT r.*, r.status = 'PENDING' AND now() - r.requested_at > :stuck AS stuck,
+           EXISTS (SELECT 1 FROM operation_requests_reopenable o
+                    WHERE o.request_id = r.request_id)
+           AND NOT EXISTS (SELECT 1 FROM operation_requests p
+                            WHERE p.status = 'PENDING'
+                              AND p.object = r.object AND p.target = r.target) AS can_reopen
+      FROM (SELECT {_REQUEST_COLUMNS} FROM operation_requests
+             ORDER BY (status = 'PENDING') DESC, requested_at DESC, request_id
+             LIMIT :limit) r
+     ORDER BY (r.status = 'PENDING') DESC, r.requested_at DESC, r.request_id
+    """
 )
 
 # Сначала строка в очереди, потом проверка, что цель ещё открыта: уникальный
@@ -132,6 +146,10 @@ _STILL_OPEN_SQL = {
     "dead_letter": text("SELECT letter_id FROM dead_letters_open WHERE letter_id = ANY(:targets)"),
     "quarantine": text("SELECT file FROM etl_quarantine_files WHERE file = ANY(:targets)"),
 }
+_REOPENABLE_SQL = text(
+    "SELECT target FROM operation_requests_reopenable "
+    "WHERE object = :object AND target = ANY(:targets)"
+)
 _WITHDRAW_SQL = text("DELETE FROM operation_requests WHERE request_id = ANY(:ids)")
 # Закрыть можно сразу: кроме Postgres, здесь ничего не нужно.
 _CLOSE_SQL = {
@@ -147,8 +165,19 @@ _CLOSE_SQL = {
         "ON CONFLICT DO NOTHING"
     ),
 }
-_CLOSED_SQL = text(
-    "UPDATE operation_requests SET status = 'DONE', result = 'закрыто', finished_at = now() "
+_REOPEN_SQL = {
+    "unpaid": text(
+        "UPDATE unpaid_purchases SET dismissed_at = NULL, dismiss_reason = NULL "
+        "WHERE transaction_id = ANY(:targets)"
+    ),
+    "dead_letter": text(
+        "DELETE FROM dead_letters_closed WHERE outcome = 'dismissed' "
+        "   AND partition_id || ':' || message_offset || '@' "
+        "           || CAST(EXTRACT(EPOCH FROM message_at) * 1000 AS bigint) = ANY(:targets)"
+    ),
+}
+_FINISHED_SQL = text(
+    "UPDATE operation_requests SET status = 'DONE', result = :result, finished_at = now() "
     "WHERE request_id = ANY(:ids)"
 )
 _CREATED_SQL = text(
@@ -173,7 +202,7 @@ async def overview(
     letters = await _rows(session, _LETTERS_SQL, limit=ITEMS_SHOWN)
     files = await _rows(session, _FILES_SQL, limit=ITEMS_SHOWN)
     jobs = await _rows(session, _JOBS_SQL, etl=ETL_STAGE_OVERDUE, ml=ML_TRAINING_OVERDUE)
-    requests = await _rows(session, _REQUESTS_SQL, limit=REQUESTS_SHOWN)
+    requests = await _rows(session, _REQUESTS_SQL, limit=REQUESTS_SHOWN, stuck=REQUEST_STUCK)
     return OperationsOverview(
         jobs=[NightlyJob(**row) for row in jobs],
         unpaid=UnpaidFindings(**unpaid_total, items=[UnpaidFinding(**row) for row in unpaid]),
@@ -207,16 +236,24 @@ async def request_operations(
             email=user.email,
         )
     }
-    still_open = await session.execute(_STILL_OPEN_SQL[body.object], {"targets": sorted(created)})
-    accepted: list[str] = sorted(still_open.scalars())
+    if body.action == "reopen":
+        fits = await session.execute(
+            _REOPENABLE_SQL, {"object": body.object, "targets": sorted(created)}
+        )
+    else:
+        fits = await session.execute(_STILL_OPEN_SQL[body.object], {"targets": sorted(created)})
+    accepted: list[str] = sorted(fits.scalars())
     if not accepted:
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="already resolved, or another action is pending",
         )
+    not_fit: Literal["not_open", "not_closed"] = (
+        "not_closed" if body.action == "reopen" else "not_open"
+    )
     skipped = [
-        SkippedOperation(target=target, why="not_open" if target in created else "busy")
+        SkippedOperation(target=target, why=not_fit if target in created else "busy")
         for target in wanted
         if target not in accepted
     ]
@@ -226,7 +263,18 @@ async def request_operations(
     ids = [created[target] for target in accepted]
     if body.action == "close" and body.object in _CLOSE_SQL:
         await session.execute(_CLOSE_SQL[body.object], {"targets": accepted, "reason": body.reason})
-        await session.execute(_CLOSED_SQL, {"ids": ids})
+        await session.execute(_FINISHED_SQL, {"ids": ids, "result": "закрыто"})
+    if body.action == "reopen" and body.object in _REOPEN_SQL:
+        try:
+            await session.execute(_REOPEN_SQL[body.object], {"targets": accepted})
+        except IntegrityError as exc:
+            # Две находки по одному офферу: открытой может быть только одна.
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="another purchase of the same offer is already open",
+            ) from exc
+        await session.execute(_FINISHED_SQL, {"ids": ids, "result": "возвращено в список"})
     requests = await _rows(session, _CREATED_SQL, ids=ids)
     await session.commit()
     log.info(

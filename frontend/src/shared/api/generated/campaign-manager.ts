@@ -1422,7 +1422,7 @@ export interface components {
              */
             message_at: string;
             /** Pending */
-            pending?: ("retry" | "close") | null;
+            pending?: ("retry" | "close" | "reopen") | null;
             /** Source */
             source: string;
         };
@@ -1617,7 +1617,12 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "retry" | "close";
+            action: "retry" | "close" | "reopen";
+            /**
+             * Can Reopen
+             * @default false
+             */
+            can_reopen: boolean;
             /** Finished At */
             finished_at?: string | null;
             /**
@@ -1646,6 +1651,11 @@ export interface components {
              * @enum {string}
              */
             status: "PENDING" | "DONE" | "FAILED";
+            /**
+             * Stuck
+             * @default false
+             */
+            stuck: boolean;
             /** Target */
             target: string;
         };
@@ -1655,7 +1665,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "retry" | "close";
+            action: "retry" | "close" | "reopen";
             /**
              * Object
              * @enum {string}
@@ -1704,7 +1714,7 @@ export interface components {
             /** Kind */
             kind: string;
             /** Pending */
-            pending?: ("retry" | "close") | null;
+            pending?: ("retry" | "close" | "reopen") | null;
             /** Reasons */
             reasons: components["schemas"]["QuarantineReason"][];
         };
@@ -1785,7 +1795,7 @@ export interface components {
              * Why
              * @enum {string}
              */
-            why: "not_open" | "busy";
+            why: "not_open" | "not_closed" | "busy";
         };
         /** SseTokenResponse */
         SseTokenResponse: {
@@ -1865,7 +1875,7 @@ export interface components {
             /** Mcc Code */
             mcc_code: string;
             /** Pending */
-            pending?: ("retry" | "close") | null;
+            pending?: ("retry" | "close" | "reopen") | null;
             /**
              * Transaction At
              * Format: date-time
