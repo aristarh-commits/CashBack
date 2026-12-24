@@ -17,10 +17,11 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 
-from tests.integration.test_money_integrity import _sql
+from tests.integration.test_money_integrity import _accrual, _campaign, _sql, _user
 
 pytestmark = pytest.mark.integration
 
@@ -414,3 +415,62 @@ async def test_number_of_offers_is_kept_with_the_variant(stack):
         "a": None,
         "b": {"top_k": 3},
     }
+
+
+async def _shown(stack, exp: dict, variant: str, cid, *cashback: str | None) -> None:
+    """Участник варианта: показ на каждое предложение, по некоторым — покупка."""
+    e = stack.engine
+    uid, aid = await _user(e), uuid.uuid4()
+    await _sql(
+        e,
+        "INSERT INTO ab_assignments (assignment_id, user_id, experiment_id, variant_id) "
+        "VALUES (:aid, :uid, CAST(:eid AS uuid), CAST(:vid AS uuid))",
+        aid=aid,
+        uid=uid,
+        eid=exp["experiment_id"],
+        vid=_variant(exp, variant),
+    )
+    for amount in cashback:
+        await _accrual(e, uid, cid, amount or "1.00")
+        if amount is None:  # принял, но не купил
+            await _sql(
+                e,
+                "DELETE FROM cashback_accruals WHERE user_id = :uid AND cashback_amount = 1",
+                uid=uid,
+            )
+    await _sql(
+        e,
+        "INSERT INTO ab_events (assignment_id, event_type, event_at, recommendation_id) "
+        "SELECT :aid, CAST(kind AS ab_event_type), now(), recommendation_id "
+        "  FROM recommendations, unnest(ARRAY['IMPRESSION', 'CONVERSION']) AS kind "
+        " WHERE user_id = :uid",
+        aid=aid,
+        uid=uid,
+    )
+
+
+async def test_the_cost_of_a_variant_is_the_cashback_of_the_offers_it_showed(stack):
+    exp = await _create(stack, "control", "treatment")
+    other = await _create(stack, "control", "treatment")
+    cid = await _campaign(stack.engine)
+    await _shown(stack, exp, "control", cid, "50.00", "20.50", None)
+    await _shown(stack, exp, "control", cid, None)
+    await _shown(stack, exp, "treatment", cid, "7.00", "0.00")  # вторую вернули целиком
+    await _shown(stack, other, "treatment", cid, "900.00")
+    await _accrual(stack.engine, await _user(stack.engine), cid, "80.00")  # не участник
+
+    body = (await _results(stack, exp)).json()
+    cost = [
+        (body[side]["n"], Decimal(body[side]["cashback"]), body[side]["purchases"])
+        for side in ("control", "treatment")
+    ]
+    assert cost == [(2, Decimal("70.50"), 2), (1, Decimal("7.00"), 1)]
+
+
+async def test_the_cost_is_unknown_when_impressions_have_no_offer(stack):
+    """События до миграции 022: ноль здесь был бы неправдой."""
+    exp = await _create(stack, "control", "treatment")
+    await _participants(stack, exp, "control", 5, 2)
+    body = (await _results(stack, exp)).json()
+    assert body["control"]["n"] == 5 and body["control"]["cashback"] is None
+    assert body["treatment"]["n"] == 0 and Decimal(body["treatment"]["cashback"]) == 0

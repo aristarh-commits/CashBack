@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
@@ -61,7 +62,7 @@ class _Scripted:
     async def get(self, _model, _pk):
         return self.exp
 
-    async def execute(self, stmt):
+    async def execute(self, stmt, _params=None):
         if "pg_advisory_xact_lock" in str(stmt):
             return None
         return FakeResult(self.answers.pop(0))
@@ -125,17 +126,33 @@ async def test_results_compare_customers_of_the_two_variants():
     def counted(*rows):
         return [SimpleNamespace(variant_id=v.variant_id, n=n, accepted=a) for v, n, a in rows]
 
+    def spent(*rows):
+        return [
+            SimpleNamespace(variant_id=v.variant_id, offers=o, purchases=p, cashback=Decimal(c))
+            for v, o, p, c in rows
+        ]
+
     session = _Scripted(
-        _exp(), [control, treatment], counted((control, 1000, 100), (treatment, 1000, 200))
+        _exp(),
+        [control, treatment],
+        counted((control, 1000, 100), (treatment, 1000, 200)),
+        spent((control, 0, 0, "0"), (treatment, 3000, 150, "900.50")),
     )
     got = await experiment_results(session.exp.experiment_id, None, session)
     assert (got.control.rate, got.treatment.rate, got.diff) == (0.1, 0.2, 0.1)
     assert (got.significance, got.winner) == ("significant", "treatment")
+    assert (got.treatment.cashback, got.treatment.purchases) == (Decimal("900.50"), 150)
+    assert got.control.cashback is None  # показы без предложений: расход неизвестен
 
     # Во втором варианте ещё никому ничего не показали.
-    session.answers = [[control, treatment], counted((control, 5, 1))]
+    session.answers = [
+        [control, treatment],
+        counted((control, 5, 1)),
+        spent((control, 5, 1, "3.00")),
+    ]
     got = await experiment_results(session.exp.experiment_id, None, session)
     assert (got.treatment.n, got.treatment.rate, got.p_value, got.winner) == (0, 0.0, None, None)
+    assert (got.treatment.cashback, got.control.cashback) == (0, Decimal("3.00"))
 
 
 async def test_finished_experiments_are_stopped():

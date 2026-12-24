@@ -349,6 +349,18 @@
       },
       "ABVariantStats": {
         "properties": {
+          "cashback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "0",
+            "title": "Cashback"
+          },
           "n": {
             "default": 0,
             "title": "N",
@@ -357,6 +369,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "purchases": {
+            "default": 0,
+            "title": "Purchases",
+            "type": "integer"
           },
           "rate": {
             "default": 0.0,

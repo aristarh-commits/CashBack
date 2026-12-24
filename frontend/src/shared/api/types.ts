@@ -253,6 +253,9 @@ export interface ABVariantStats {
   n: number;
   successes: number;
   rate: number;
+  /** Кэшбэк по предложениям, которые показал вариант; null — показы с ними не связаны. */
+  cashback: string | null;
+  purchases: number;
 }
 
 export interface ABResults {

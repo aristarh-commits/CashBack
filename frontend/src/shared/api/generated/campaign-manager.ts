@@ -957,12 +957,22 @@ export interface components {
         /** ABVariantStats */
         ABVariantStats: {
             /**
+             * Cashback
+             * @default 0
+             */
+            cashback: string | null;
+            /**
              * N
              * @default 0
              */
             n: number;
             /** Name */
             name: string;
+            /**
+             * Purchases
+             * @default 0
+             */
+            purchases: number;
             /**
              * Rate
              * @default 0

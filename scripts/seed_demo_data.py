@@ -1256,10 +1256,14 @@ def seed_admin_users(cur, password: str) -> DemoLogins:
 # ---------------------------------------------------------------------------
 # 7b. Демо A/B-эксперименты (фаза 16 — страница «Эксперименты»)
 # ---------------------------------------------------------------------------
-def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
+def seed_ab_experiments(cur, users, offers, rng: random.Random) -> tuple[int, int, int]:
     """Два эксперимента: ACTIVE с ~2000 назначений и заметным uplift
     (p-value < 0.05 на странице) и DRAFT без данных. ACTIVE настоящий: выдача
     добавляет к демо-участникам своих.
+
+    Показ связан с предложением клиента из ``offers``, принятие — с принятым: по
+    ним страница считает, сколько кэшбэка стоил вариант. Без ``offers`` (клиенты
+    засеяны раньше) связи нет, и расход неизвестен.
 
     Возвращает (создано экспериментов, назначений, событий); уже
     существующие эксперименты (по имени) не трогаются."""
@@ -1308,6 +1312,13 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
     n_assignments = n_events = 0
     if exp_id is not None:
         sample = rng.sample(users, min(2000, len(users)))
+        accepted, other = {}, {}
+        for offer in offers:
+            pool = accepted if offer["status"] == "ACCEPTED" else other
+            pool.setdefault(offer["user_id"], offer["rec_id"])
+        # Принять мог только тот, у кого есть принятое предложение: им — выше
+        # вероятность, чтобы доли вариантов остались заданными.
+        share = sum(user_id in accepted for user_id, _seg in sample) / len(sample)
         assignments, events = [], []
         for i, (user_id, _seg) in enumerate(sample):
             vid, conv = var_ids[i % 2]
@@ -1316,14 +1327,20 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
             # генерируем id назначения сами.
             aid = str(uuid.uuid4())
             assignments.append((aid, user_id, exp_id, vid, assigned))
-            events.append((str(uuid.uuid4()), aid, "IMPRESSION", assigned))
-            if rng.random() < conv:
+            if offers:
+                converted = user_id in accepted and rng.random() < conv / share
+            else:
+                converted = rng.random() < conv
+            rec_id = (accepted if converted else other).get(user_id)
+            events.append((str(uuid.uuid4()), aid, "IMPRESSION", assigned, rec_id))
+            if converted:
                 events.append(
                     (
                         str(uuid.uuid4()),
                         aid,
                         "CONVERSION",
                         assigned + timedelta(hours=rng.randint(1, 72)),
+                        rec_id,
                     )
                 )
         cur.executemany(
@@ -1334,7 +1351,7 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         )
         cur.executemany(
             "INSERT INTO ab_events (event_id, assignment_id, event_type, "
-            "event_at) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+            "event_at, recommendation_id) VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
             events,
         )
         n_assignments = len(assignments)
@@ -1568,7 +1585,7 @@ def main() -> int:
     )
 
     def do_ab():
-        created, assignments, events = seed_ab_experiments(cur, users, rng)
+        created, assignments, events = seed_ab_experiments(cur, users, recs or [], rng)
         pg.commit()
         return events, (
             f"+{created} экспериментов, +{assignments} назначений, " f"+{events} ab_events"
