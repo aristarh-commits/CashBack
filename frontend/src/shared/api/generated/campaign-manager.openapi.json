@@ -1513,6 +1513,92 @@
         "title": "DailyTrendResponse",
         "type": "object"
       },
+      "DeadLetter": {
+        "properties": {
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "letter_id": {
+            "title": "Letter Id",
+            "type": "string"
+          },
+          "message_at": {
+            "format": "date-time",
+            "title": "Message At",
+            "type": "string"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "close"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "letter_id",
+          "message_at",
+          "source",
+          "error"
+        ],
+        "title": "DeadLetter",
+        "type": "object"
+      },
+      "DeadLetters": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeadLetter"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "items"
+        ],
+        "title": "DeadLetters",
+        "type": "object"
+      },
       "FunnelResponse": {
         "properties": {
           "campaign_id": {
@@ -1925,6 +2011,342 @@
         "title": "MlLimitsUpdate",
         "type": "object"
       },
+      "NightlyJob": {
+        "description": "``overdue`` — тот же порог, что у алертов EtlStageOverdue и\nModelTrainingOverdue.",
+        "properties": {
+          "job": {
+            "title": "Job",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "overdue": {
+            "title": "Overdue",
+            "type": "boolean"
+          },
+          "rejected": {
+            "default": false,
+            "title": "Rejected",
+            "type": "boolean"
+          },
+          "succeeded_at": {
+            "format": "date-time",
+            "title": "Succeeded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "succeeded_at",
+          "overdue"
+        ],
+        "title": "NightlyJob",
+        "type": "object"
+      },
+      "OperationRequest": {
+        "properties": {
+          "action": {
+            "enum": [
+              "retry",
+              "close"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "object": {
+            "enum": [
+              "unpaid",
+              "dead_letter",
+              "quarantine"
+            ],
+            "title": "Object",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "title": "Requested At",
+            "type": "string"
+          },
+          "requested_by_email": {
+            "title": "Requested By Email",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "DONE",
+              "FAILED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "object",
+          "action",
+          "target",
+          "requested_by_email",
+          "requested_at",
+          "status"
+        ],
+        "title": "OperationRequest",
+        "type": "object"
+      },
+      "OperationRequestCreate": {
+        "properties": {
+          "action": {
+            "enum": [
+              "retry",
+              "close"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "object": {
+            "enum": [
+              "unpaid",
+              "dead_letter",
+              "quarantine"
+            ],
+            "title": "Object",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "targets": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "object",
+          "action",
+          "targets"
+        ],
+        "title": "OperationRequestCreate",
+        "type": "object"
+      },
+      "OperationRequestsCreated": {
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/OperationRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedOperation"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests",
+          "skipped"
+        ],
+        "title": "OperationRequestsCreated",
+        "type": "object"
+      },
+      "OperationsOverview": {
+        "description": "``total`` — сколько всего; ``items`` — первые, самые старые.",
+        "properties": {
+          "dead_letters": {
+            "$ref": "#/components/schemas/DeadLetters"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/NightlyJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "quarantine": {
+            "$ref": "#/components/schemas/Quarantine"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/OperationRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "unpaid": {
+            "$ref": "#/components/schemas/UnpaidFindings"
+          }
+        },
+        "required": [
+          "jobs",
+          "unpaid",
+          "dead_letters",
+          "quarantine",
+          "requests"
+        ],
+        "title": "OperationsOverview",
+        "type": "object"
+      },
+      "Quarantine": {
+        "properties": {
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuarantineFile"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "entries",
+          "items"
+        ],
+        "title": "Quarantine",
+        "type": "object"
+      },
+      "QuarantineFile": {
+        "properties": {
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "close"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/QuarantineReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file",
+          "kind",
+          "entries",
+          "reasons"
+        ],
+        "title": "QuarantineFile",
+        "type": "object"
+      },
+      "QuarantineReason": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "count"
+        ],
+        "title": "QuarantineReason",
+        "type": "object"
+      },
       "RateTier": {
         "description": "Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,\nmax_amount]``; ``max_amount`` null — без верхней границы. Нечисловая\nставка ломала бы ``calculate_cashback`` на каждой покупке по кампании.",
         "properties": {
@@ -2075,6 +2497,28 @@
         "title": "SegmentRef",
         "type": "object"
       },
+      "SkippedOperation": {
+        "properties": {
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "why": {
+            "enum": [
+              "not_open",
+              "busy"
+            ],
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "why"
+        ],
+        "title": "SkippedOperation",
+        "type": "object"
+      },
       "SseTokenResponse": {
         "properties": {
           "expires_in": {
@@ -2177,6 +2621,109 @@
           "metric"
         ],
         "title": "TopCampaignItem",
+        "type": "object"
+      },
+      "UnpaidFinding": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "campaign_id": {
+            "format": "uuid",
+            "title": "Campaign Id",
+            "type": "string"
+          },
+          "campaign_name": {
+            "title": "Campaign Name",
+            "type": "string"
+          },
+          "campaign_status": {
+            "title": "Campaign Status",
+            "type": "string"
+          },
+          "cashback": {
+            "title": "Cashback",
+            "type": "string"
+          },
+          "found_at": {
+            "format": "date-time",
+            "title": "Found At",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "close"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "transaction_at": {
+            "format": "date-time",
+            "title": "Transaction At",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "user_id",
+          "campaign_id",
+          "campaign_name",
+          "campaign_status",
+          "mcc_code",
+          "amount",
+          "cashback",
+          "transaction_at",
+          "found_at"
+        ],
+        "title": "UnpaidFinding",
+        "type": "object"
+      },
+      "UnpaidFindings": {
+        "properties": {
+          "cashback": {
+            "title": "Cashback",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnpaidFinding"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "cashback",
+          "items"
+        ],
+        "title": "UnpaidFindings",
         "type": "object"
       },
       "ValidationError": {
@@ -4481,6 +5028,79 @@
         "summary": "Ml Explain",
         "tags": [
           "ml"
+        ]
+      }
+    },
+    "/operations": {
+      "get": {
+        "operationId": "overview_operations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationsOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Overview",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/operations/requests": {
+      "post": {
+        "description": "Часть целей могли разобрать, пока страница была открыта: такие вернутся в\n``skipped``. Если не осталось ни одной — 409.",
+        "operationId": "request_operations_operations_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationRequestsCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Request Operations",
+        "tags": [
+          "operations"
         ]
       }
     },

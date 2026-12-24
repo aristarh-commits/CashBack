@@ -66,7 +66,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
-    monkeypatch.setattr(quarantine, "report", lambda staging, dsn: quarantine.count_open(staging))
+    monkeypatch.setattr(
+        quarantine,
+        "report",
+        lambda staging, dsn: quarantine.count_by_kind(quarantine.open_files(staging)),
+    )
     succeeded: list[str] = []
     monkeypatch.setattr(stages, "succeeded", lambda stage, dsn: succeeded.append(stage))
 

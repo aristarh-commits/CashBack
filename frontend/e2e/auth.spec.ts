@@ -411,6 +411,8 @@ test('делегированное право users не даёт трогать
     await expectApp(page);
     // ML-лимиты читаются по праву analytics, которого у маркетолога нет.
     await expect(page.locator('aside').getByText('ML-лимиты')).toHaveCount(0);
+    // «Операции» начисляют деньги: они только у роли ADMIN, правом не выдаются.
+    await expect(page.locator('aside').getByText('Операции')).toHaveCount(0);
     await page.locator('aside >> text=Пользователи').first().click();
     // Ростер — из /auth/users (bootstrap@bank.ru есть только в стабе).
     await expect(page.getByText('bootstrap@bank.ru')).toBeVisible();

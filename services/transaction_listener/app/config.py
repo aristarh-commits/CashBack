@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     outbox_poll_interval_s: float = 5.0
     outbox_send_timeout_s: float = 10.0
 
+    # ---- Page "Операции" of the admin panel ------------------------------
+    # How often to look for a new request, and for the DLQ topic until the
+    # first dead letter creates it.
+    operations_poll_interval_s: float = Field(default=3.0, gt=0)
+    consumer_group_dlq: str = "cashback-accrual-dlq-copy"
+
     # ---- Postgres ---------------------------------------------------
     postgres_dsn: str = "postgresql+asyncpg://cashback:cashback@postgres:5432/cashback"
     # A hung connection must fail (and be retried), not stall the partition.

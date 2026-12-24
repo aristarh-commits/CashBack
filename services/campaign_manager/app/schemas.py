@@ -647,3 +647,130 @@ class MlLimitsResponse(BaseModel):
 class MlLimitsUpdate(BaseModel):
     global_enabled: bool | None = None
     limits: list[MlLimitItem] | None = Field(default=None, min_length=1)
+
+
+# ---------------------------------------------------------------------------
+# Операции
+# ---------------------------------------------------------------------------
+OperationObject = Literal["unpaid", "dead_letter", "quarantine"]
+OperationAction = Literal["retry", "close"]
+
+
+class NightlyJob(BaseModel):
+    """``overdue`` — тот же порог, что у алертов EtlStageOverdue и
+    ModelTrainingOverdue."""
+
+    job: str  # этап ETL или "ml_training"
+    succeeded_at: datetime
+    overdue: bool
+    # Только у обучения: новую модель забраковала проверка качества и почему.
+    rejected: bool = False
+    outcome: str | None = None
+
+
+class UnpaidFinding(BaseModel):
+    transaction_id: str
+    user_id: uuid.UUID
+    campaign_id: uuid.UUID
+    campaign_name: str
+    campaign_status: str
+    mcc_code: str
+    amount: Decimal
+    cashback: Decimal
+    transaction_at: datetime
+    found_at: datetime
+    pending: OperationAction | None = None
+
+
+class UnpaidFindings(BaseModel):
+    total: int
+    cashback: Decimal
+    items: list[UnpaidFinding]
+
+
+class DeadLetter(BaseModel):
+    letter_id: str
+    message_at: datetime
+    source: str
+    error: str
+    # Поля покупки или возврата; null — содержимое не прочитать.
+    event: dict[str, str | None] | None = None
+    pending: OperationAction | None = None
+
+
+class DeadLetters(BaseModel):
+    total: int
+    items: list[DeadLetter]
+
+
+class QuarantineReason(BaseModel):
+    text: str
+    count: int
+
+
+class QuarantineFile(BaseModel):
+    file: str
+    kind: str
+    entries: int
+    reasons: list[QuarantineReason]
+    pending: OperationAction | None = None
+
+
+class Quarantine(BaseModel):
+    total: int
+    entries: int
+    items: list[QuarantineFile]
+
+
+class OperationRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    request_id: uuid.UUID
+    object: OperationObject
+    action: OperationAction
+    target: str
+    reason: str | None = None
+    requested_by_email: str
+    requested_at: datetime
+    status: Literal["PENDING", "DONE", "FAILED"]
+    result: str | None = None
+    finished_at: datetime | None = None
+
+
+class OperationsOverview(BaseModel):
+    """``total`` — сколько всего; ``items`` — первые, самые старые."""
+
+    jobs: list[NightlyJob]
+    unpaid: UnpaidFindings
+    dead_letters: DeadLetters
+    quarantine: Quarantine
+    requests: list[OperationRequest]
+
+
+class OperationRequestCreate(BaseModel):
+    object: OperationObject
+    action: OperationAction
+    targets: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(
+        min_length=1, max_length=100
+    )
+    reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _closed_with_reason(self):
+        self.reason = (self.reason or "").strip() or None
+        if (self.action == "close") != (self.reason is not None):
+            raise ValueError("reason is required to close and only to close")
+        if any("\x00" in value for value in (*self.targets, self.reason or "")):
+            raise ValueError("NUL characters are not allowed")
+        return self
+
+
+class SkippedOperation(BaseModel):
+    target: str
+    # not_open — уже разобрано; busy — по ней ждёт другое действие.
+    why: Literal["not_open", "busy"]
+
+
+class OperationRequestsCreated(BaseModel):
+    requests: list[OperationRequest]
+    skipped: list[SkippedOperation]

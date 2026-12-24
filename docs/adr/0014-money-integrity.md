@@ -531,14 +531,34 @@ PAID.
   below-minimum purchase not paid, second purchase on the same offer not
   paid, a purchase returned in two parts.
 
+### Operations page (2026-12)
+
+* **Requests go through a table.** campaign_manager owns the admin panel, but the
+  accrual engine is in transaction_listener and the quarantine files are on the
+  ETL volume. The panel inserts into `operation_requests`; each executor takes
+  its own rows with `FOR UPDATE SKIP LOCKED`. Not HTTP: the listener has no API
+  and no authentication, and a request must survive the executor being down.
+  Not Kafka: the panel shows the state of a request, so a table is needed anyway.
+* **The table is the audit log.** Who, what, why, the outcome; rows are kept, the
+  e-mail is copied so that the entry outlives the account.
+* **The rules stay with the executor.** The panel never decides that a purchase
+  is paid: the engine does, as for the commands. A refusal closes the request as
+  `FAILED` and leaves the finding open.
+* **Role, not permission.** The permission matrix can be edited by an admin and
+  could hand payments to a marketer by accident; `require_role("ADMIN")` cannot.
+* **The DLQ topic is copied to `dead_letters`.** The topic stays the source of
+  truth (the value is processed from the copy, `dead_letters_closed` still marks
+  what is done); reading Kafka on every page view would take seconds.
+
 ## References
 
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
-  `013_unpaid_purchases.py`, `014_dead_letters_closed.py`;
+  `013_unpaid_purchases.py`, `014_dead_letters_closed.py`, `023_operations.py`;
   `services/etl/app/reconcile.py`, `services/etl/app/quarantine.py`,
-  `services/transaction_listener/app/unpaid.py`, `app/dlq.py`.
+  `services/transaction_listener/app/unpaid.py`, `app/dlq.py`, `app/operations.py`;
+  `services/campaign_manager/app/api/operations.py`, `services/etl/app/operations.py`.
 * `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.

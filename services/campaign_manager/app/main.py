@@ -24,6 +24,7 @@ from app.api import (
     health,
     ml_explain,
     ml_limits,
+    operations,
     reference,
     roles,
 )
@@ -198,6 +199,7 @@ def create_app() -> FastAPI:
     app.include_router(analytics.router)
     app.include_router(ab_testing.router)
     app.include_router(ml_limits.router)
+    app.include_router(operations.router)
     app.include_router(reference.router)
     app.include_router(ml_explain.router)
     app.include_router(roles.router)

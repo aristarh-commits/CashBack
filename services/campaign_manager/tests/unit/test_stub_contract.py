@@ -27,6 +27,8 @@ from app.schemas import (
     MccCategoryRef,
     MlCustomer,
     MlLimitsResponse,
+    OperationRequest,
+    OperationsOverview,
     SegmentMatrixCell,
     SegmentRef,
     TokenPairResponse,
@@ -99,6 +101,15 @@ def test_admin_users_match_admin_user_response(stub):
 
 def test_ml_limits_match_ml_limits_response(stub):
     MlLimitsResponse.model_validate(stub.ML_LIMITS)
+
+
+def test_operations_match_operations_overview(stub):
+    overview = OperationsOverview.model_validate(stub.operations_overview())
+    assert overview.unpaid.items and overview.dead_letters.items and overview.quarantine.items
+    for done in (True, False):
+        OperationRequest.model_validate(
+            stub.operation_request("unpaid", "close", "tx", "причина", "admin@bank.ru", done)
+        )
 
 
 def test_reference_segments_match_segment_ref(stub):

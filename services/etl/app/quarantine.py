@@ -23,6 +23,8 @@ MCC добавлен в справочник, ошибка в коде испр�
 staging (``app.staging_cleanup``) через ``STAGING_RETENTION_DAYS``.
 Признаки RFM и ночная сверка увидят загруженное в следующем запуске DAG'а.
 
+То же делает страница «Операции» админки: см. ``app.operations``.
+
 Код возврата: 0 — всё, о чём просили, сделано; 1 — что-то осталось.
 """
 
@@ -60,6 +62,7 @@ REPORT_SQL = """
 INSERT INTO etl_quarantine_open (kind, entries) VALUES %s
 ON CONFLICT (kind) DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()
 """
+FILES_SQL = "INSERT INTO etl_quarantine_files (file, kind, entries, reasons) VALUES %s"
 
 Decode = Callable[[dict], dict]
 
@@ -80,25 +83,51 @@ def is_duplicate(entry: dict) -> bool:
     return entry.get("rule") == DUPLICATE_RULE
 
 
-def count_open(staging_dir: Path) -> dict[str, int]:
-    """Сколько записей ждут разбора, по видам файлов; повторы не в счёт."""
-    counts = dict.fromkeys(KINDS, 0)
+def open_files(staging_dir: Path) -> list[dict[str, Any]]:
+    """Файлы, которые ждут разбора, и их причины; повторы не в счёт."""
+    found = []
     for path in files(staging_dir):
-        kind = next(k for k in KINDS if path.name.startswith(f"{k}_"))
-        counts[kind] += sum(not is_duplicate(entry) for entry in read(path))
+        entries = [entry for entry in read(path) if not is_duplicate(entry)]
+        if entries:
+            found.append(
+                {
+                    "file": str(path.relative_to(staging_dir)),
+                    "kind": next(k for k in KINDS if path.name.startswith(f"{k}_")),
+                    "entries": len(entries),
+                    "reasons": [
+                        {"text": text, "count": count}
+                        for text, count in Counter(map(reason, entries)).most_common(REASONS_SHOWN)
+                    ],
+                }
+            )
+    return found
+
+
+def count_by_kind(found: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Сколько записей ждут разбора, по видам файлов."""
+    counts = dict.fromkeys(KINDS, 0)
+    for file in found:
+        counts[file["kind"]] += file["entries"]
     return counts
 
 
 def report(staging_dir: Path, postgres_dsn: str) -> dict[str, int]:
-    """Записать ``count_open`` в Postgres: оттуда его берёт алерт (миграция 017)."""
+    """Записать в Postgres, что ждёт разбора: числа — для алерта (миграция 017),
+    список файлов — для страницы «Операции» (023)."""
     import psycopg2
-    from psycopg2.extras import execute_values
+    from psycopg2.extras import Json, execute_values
 
-    counts = count_open(staging_dir)
+    found = open_files(staging_dir)
+    counts = count_by_kind(found)
+    rows = [(f["file"], f["kind"], f["entries"], Json(f["reasons"])) for f in found]
     conn = psycopg2.connect(libpq_dsn(postgres_dsn), connect_timeout=10)
     try:
         with conn, conn.cursor() as cur:
+            # Блокирует строки видов: одновременный отчёт дождётся этого.
             execute_values(cur, REPORT_SQL, list(counts.items()))
+            cur.execute("DELETE FROM etl_quarantine_files")
+            if rows:
+                execute_values(cur, FILES_SQL, rows)
     finally:
         conn.close()
     return counts
@@ -109,7 +138,8 @@ def reason(entry: dict) -> str:
         # Причина содержит transaction_id — у каждой записи своя.
         return f"{DUPLICATE_RULE}: повторная доставка, replay её закроет"
     text = f"{entry['rule']}: {entry['reason']}" if "rule" in entry else str(entry.get("error"))
-    return text.splitlines()[0][:200]
+    # NUL бывает в битых сообщениях, а Postgres его не хранит.
+    return text.replace("\x00", "\ufffd").splitlines()[0][:200]
 
 
 def resolve(path: Path, resolved: Sequence[dict], keep: Sequence[dict]) -> None:

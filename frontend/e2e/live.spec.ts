@@ -865,6 +865,75 @@ test('правка черновика сохраняет каналы, шкал�
   await expect(page.getByText('Кампания обновлена')).toBeVisible();
 });
 
+// ── Операции ────────────────────────────────────────────────────────────────
+test('операции: не загрузились → ошибка, а не «таких покупок нет»', async () => {
+  const repair = await openWithFailure('Операции', '/operations');
+  try {
+    await expect(page.getByText('Операции не загрузились')).toBeVisible();
+    await expect(page.getByText('Таких покупок нет')).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByTestId('job-reconcile').getByText('Просрочено')).toBeVisible();
+  await expect(page.getByTestId('job-load').getByText('В норме')).toBeVisible();
+  await expect(page.getByTestId('job-ml_training').getByText('Модель забракована')).toBeVisible();
+  await expect(page.getByTestId('ops-unpaid').getByText('Всего к начислению: 450,00 ₽')).toBeVisible();
+});
+
+test('операции: начислить все → итог по каждой покупке, отказ остаётся с причиной', async () => {
+  const unpaid = page.getByTestId('ops-unpaid');
+  await unpaid.getByRole('button', { name: 'Начислить все (3)' }).click();
+  await expect(page.getByText('Покупок: 3, кэшбэк на 450,00 ₽')).toBeVisible();
+  const post = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/operations/requests'));
+  await page.getByRole('button', { name: 'Начислить', exact: true }).last().click();
+  expect((await post).postDataJSON()).toEqual({
+    object: 'unpaid', action: 'retry', targets: ['tx-lost-1', 'tx-lost-2', 'tx-paused'], reason: null,
+  });
+  await expect(unpaid.getByText('начисляется…')).toHaveCount(3);
+  // Итог страница узнаёт сама.
+  await expect(unpaid.getByText('tx-lost-1')).toHaveCount(0, { timeout: 10_000 });
+  await expect(unpaid.getByText('Не вышло: кампания сейчас не подходит клиенту')).toBeVisible();
+  const journal = page.getByTestId('ops-journal');
+  await expect(journal.getByText('кэшбэк начислен')).toHaveCount(2);
+  await expect(journal.getByText('Не вышло')).toBeVisible();
+});
+
+test('операции: закрыть можно только с причиной', async () => {
+  const unpaid = page.getByTestId('ops-unpaid');
+  await unpaid.getByRole('button', { name: 'Закрыть' }).click();
+  const close = page.getByRole('button', { name: 'Закрыть без обработки' });
+  await expect(close).toBeDisabled();
+  await page.getByPlaceholder('Например: кампания стояла на паузе').fill(' пауза ');
+  await close.click();
+  await expect(unpaid.getByText('Таких покупок нет')).toBeVisible();
+  await expect(page.getByTestId('ops-journal').getByText('Причина: пауза')).toBeVisible();
+});
+
+test('операции: сообщение уже закрыл другой администратор', async () => {
+  const letters = page.getByTestId('ops-letters');
+  await expect(letters.getByText('Не удалось прочитать')).toBeVisible();
+  const login = await stubApi('/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(STUB_USERS.admin),
+  });
+  const { access_token: token } = await login.json() as { access_token: string };
+  const other = await stubApi('/operations/requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      object: 'dead_letter', action: 'close', targets: ['0:43@1766224800456'], reason: 'мусор',
+    }),
+  });
+  expect(other.status).toBe(201);
+  await letters.locator('tr', { hasText: 'Не удалось прочитать' })
+    .getByRole('button', { name: 'Обработать снова' }).click();
+  await expect(page.getByText('Уже разобрано или в работе')).toBeVisible();
+  await expect(letters.getByText('Не удалось прочитать')).toHaveCount(0);
+  await expect(letters.getByText('transaction_id: tx-dead')).toBeVisible();
+  await expect(page.getByTestId('ops-journal').getByText('сообщение 0:43')).toBeVisible();
+});
+
 test('logout возвращает на страницу логина; в live нет демо-переключателя (фаза 27)', async () => {
   await page.locator('header').getByText('Аристарх').click();
   // В live профиль-меню (Выйти), а не демо-переключатель ролей.

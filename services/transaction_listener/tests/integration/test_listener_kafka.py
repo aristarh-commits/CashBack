@@ -32,13 +32,16 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from aiokafka.admin import AIOKafkaAdminClient
 from app import dlq
 from app import listener as listener_module
 from app.accrual.engine import AccrualEngine
 from app.config import Settings
 from app.listener import RETRIES, PermanentMessageError, TransactionListener
 from app.main import supervise
+from app.operations import OperationsWorker
 from app.outbox import OutboxRelay
+from sqlalchemy import text
 
 from tests.integration.kafka_io import (
     committed,
@@ -80,6 +83,8 @@ class Stack:
             accruals_topic=f"cashback.accrued.it-{suffix}",
             consumer_group_accrual=f"cashback-accrual-it-{suffix}",
             dlq_topic=f"transactions.accrual.dlq.it-{suffix}",
+            consumer_group_dlq=f"cashback-accrual-dlq-it-{suffix}",
+            operations_poll_interval_s=0.2,
             postgres_dsn=pg_dsn,
             redis_url=redis_url,
             retry_backoff_initial_s=0.2,
@@ -314,6 +319,98 @@ async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeyp
     assert len(await seed.accruals(campaign_id=cid)) == 1
 
 
+async def test_the_admin_panel_sees_the_dead_letters_and_replays_them(
+    stack, db, redis, monkeypatch
+):
+    """The copy in Postgres is enough: what the page shows and what it replays."""
+    seed, topic = stack.seed, stack.settings.dlq_topic
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    engine = AccrualEngine(db, redis, accruals_topic=stack.settings.accruals_topic)
+    processor = TransactionListener(stack.settings, engine, redis)
+    processor.connect_registry()
+    copiers = [dlq.DeadLetterCopier(stack.settings, db, processor)]
+    loops = [asyncio.create_task(copiers[0].run())]
+    good = transaction_event(user_id=offer.user_id)
+
+    async def letters() -> list[Any]:
+        async with db.connect() as conn:
+            return (
+                await conn.execute(
+                    text(
+                        "SELECT letter_id, source_topic, source, error, event, value "
+                        "FROM dead_letters_open WHERE topic = :topic ORDER BY message_offset"
+                    ),
+                    {"topic": topic},
+                )
+            ).all()
+
+    async def two_letters() -> list[Any]:
+        rows = await letters()
+        return rows if len(rows) == 2 else []
+
+    try:
+        await asyncio.sleep(1.0)  # several polls: the topic must not appear from them
+        admin = AIOKafkaAdminClient(bootstrap_servers=stack.bootstrap)
+        await admin.start()
+        try:
+            assert topic not in await admin.list_topics()
+        finally:
+            await admin.close()
+
+        def buggy(evt):
+            raise PermanentMessageError("ошибка в коде")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(listener_module, "parse_transaction", buggy)
+            await stack.publish(good)
+            await publish_raw(stack.bootstrap, stack.settings.transactions_topic, b"junk")
+            await stack.start_listener()
+            purchase, junk = await _eventually(two_letters)
+
+        assert purchase.event == {name: good[name] for name in listener_module.REQUIRED_FIELDS}
+        assert (junk.event, junk.value) == (None, b"junk")
+        assert purchase.source_topic == stack.settings.transactions_topic
+        assert purchase.source == f"{purchase.source_topic}[0]@0"
+        assert "ошибка в коде" in purchase.error and "wire format" in junk.error
+
+        # A lost group reads the topic again: nothing is copied twice.
+        lost = stack.settings.model_copy(update={"consumer_group_dlq": f"{topic}-new"})
+        copiers.append(dlq.DeadLetterCopier(lost, db, processor))
+        loops.append(asyncio.create_task(copiers[1].run()))
+
+        async def reread():
+            return await committed(stack.bootstrap, f"{topic}-new", topic) == {0: 2}
+
+        assert await _eventually(reread)
+        assert await letters() == [purchase, junk]
+    finally:
+        for copier in copiers:
+            await copier.stop()
+        await asyncio.wait_for(asyncio.gather(*loops), timeout=15)
+
+    async with db.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO operation_requests (object, action, target, requested_by_email) "
+                "VALUES ('dead_letter', 'retry', :target, 'admin@example.com')"
+            ),
+            {"target": purchase.letter_id},
+        )
+    worker = OperationsWorker(stack.settings, db, engine, processor)
+    assert await worker.execute_next()
+    [row] = await seed.accruals(campaign_id=cid)
+    assert row.transaction_id == good["transaction_id"]
+    assert await letters() == [junk]
+    assert [dlq._id(r) for r in await _open_letters(stack, db, processor)] == ["0:1"]
+
+
+async def _open_letters(stack: Stack, db: Any, processor: TransactionListener) -> list[Any]:
+    """As ``app.dlq list`` sees them: the topic minus ``dead_letters_closed``."""
+    records = await dlq.read_topic(stack.settings)
+    return await dlq.DeadLetters(stack.settings, db, processor).open(records)
+
+
 async def test_refund_takes_the_cashback_back(stack, capsys):
     """The topic of refunds does not exist before the listener starts; a refund
     with an unreadable amount waits in the DLQ like a purchase does."""
@@ -389,7 +486,6 @@ async def test_purchase_that_always_fails_does_not_hold_up_the_others(stack, cap
 
 
 async def test_dead_letters_do_not_expire(stack):
-    from aiokafka.admin import AIOKafkaAdminClient
     from aiokafka.admin.config_resource import ConfigResource, ConfigResourceType
 
     await publish_raw(stack.bootstrap, stack.settings.transactions_topic, b"junk")

@@ -1,4 +1,4 @@
-"""Run ``cashback_daily_etl``'s task code without Airflow.
+"""Run the task code of a DAG (``cashback_daily_etl`` by default) without Airflow.
 
 ``airflow.decorators`` is replaced by a recorder: every ``@task`` call
 returns a :class:`Node` that remembers its arguments — the same upstream
@@ -14,7 +14,7 @@ import types
 from pathlib import Path
 from typing import Any
 
-DAG_FILE = Path(__file__).resolve().parents[1] / "dags" / "cashback_daily_etl.py"
+DAGS = Path(__file__).resolve().parents[1] / "dags"
 
 
 class AirflowFailException(Exception):
@@ -29,11 +29,11 @@ class Node:
         return {a.name for a in self.args if isinstance(a, Node)}
 
 
-def load_dag(monkeypatch) -> dict[str, Node]:
+def load_dag(monkeypatch, dag_id: str = "cashback_daily_etl") -> dict[str, Node]:
     """Import the DAG file under a recording ``airflow.decorators`` stub."""
     nodes: dict[str, Node] = {}
 
-    def task(*_a, **_kw):
+    def task(*bare, **_kw):
         def deco(fn):
             def call(*args):
                 nodes[fn.__name__] = Node(fn.__name__, fn, args)
@@ -41,7 +41,7 @@ def load_dag(monkeypatch) -> dict[str, Node]:
 
             return call
 
-        return deco
+        return deco(*bare) if bare else deco  # @task or @task(...)
 
     def dag(**_kw):
         return lambda fn: fn
@@ -55,7 +55,7 @@ def load_dag(monkeypatch) -> dict[str, Node]:
     monkeypatch.setitem(sys.modules, "airflow", airflow)
     monkeypatch.setitem(sys.modules, "airflow.decorators", decorators)
     monkeypatch.setitem(sys.modules, "airflow.exceptions", exceptions)
-    spec = importlib.util.spec_from_file_location("cashback_daily_etl_under_test", DAG_FILE)
+    spec = importlib.util.spec_from_file_location(f"{dag_id}_under_test", DAGS / f"{dag_id}.py")
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
     return nodes
 

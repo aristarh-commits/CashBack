@@ -1,12 +1,13 @@
-"""Entry point — launches the transaction listener, the outbox relay and the
-notification consumer as three long-running asyncio tasks.
+"""Entry point — launches the service's loops as long-running asyncio tasks: the
+transaction listener, the outbox relay, the notification consumer, the DLQ
+copier and the worker of the admin panel's page "Операции".
 
 Lifecycle:
     * loads settings + structured logging
     * creates the Postgres / Redis clients (Kafka clients belong to the loops)
     * starts a Prometheus metrics endpoint on ``METRICS_PORT``
-    * runs ``listener.run()``, ``relay.run()`` and ``notification_consumer.run()``
-      concurrently, each under :func:`supervise`: a loop that crashes (Kafka
+    * runs their ``run()`` concurrently, each under :func:`supervise`: a loop
+      that crashes (Kafka
       unreachable at start, a broker error …) is restarted with a pause of
       1 s doubling up to 30 s, and never takes the others down with it (B45).
 """
@@ -25,10 +26,11 @@ import httpx
 import structlog
 from aiokafka import AIOKafkaConsumer
 from prometheus_client import Counter, start_http_server
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.accrual.engine import AccrualEngine
+from app.clients import build_clients
 from app.config import Settings, get_settings
+from app.dlq import DeadLetterCopier
 from app.listener import TransactionListener
 from app.notification.ost import DeliveryScheduler
 from app.notification.pipeline import (
@@ -40,6 +42,7 @@ from app.notification.pipeline import (
     SmsAdapter,
     UserPreferences,
 )
+from app.operations import OperationsWorker
 from app.outbox import OutboxRelay
 
 log = structlog.get_logger("main")
@@ -237,32 +240,6 @@ class NotificationConsumer:
 
 
 # ---------------------------------------------------------------------------
-def build_clients(settings: Settings) -> tuple[Any, Any]:
-    """``(Postgres engine, Redis client)``."""
-    db_engine = create_async_engine(
-        settings.postgres_dsn,
-        pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=20,
-        connect_args={"command_timeout": settings.postgres_command_timeout_s},
-    )
-
-    from redis.asyncio import Redis
-    from redis.asyncio.retry import Retry
-    from redis.backoff import NoBackoff
-    from redis.exceptions import ConnectionError as RedisConnectionError
-
-    redis = Redis.from_url(
-        settings.redis_url,
-        decode_responses=True,
-        socket_timeout=settings.redis_socket_timeout_s,
-        socket_connect_timeout=settings.redis_socket_timeout_s,
-        # Соединения пула мертвы после рестарта Redis — один повтор без паузы.
-        retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
-    )
-    return db_engine, redis
-
-
 async def _build_components(settings: Settings):
     db_engine, redis = build_clients(settings)
     relay = OutboxRelay(settings, db_engine)
@@ -304,18 +281,26 @@ async def _build_components(settings: Settings):
     # The listener owns its DLQ producer (acks=all): once a dead letter is
     # committed past, the DLQ holds the only copy of that transaction.
     listener = TransactionListener(settings, accrual_engine, redis)
-    notif = NotificationConsumer(settings, selector, scheduler)
+    # A listener that never runs: only its code for one message.
+    processor = TransactionListener(settings, accrual_engine, redis)
+    processor.connect_registry()
+    loops: dict[str, Any] = {
+        "listener": listener,
+        "outbox": relay,
+        "notification": NotificationConsumer(settings, selector, scheduler),
+        "dead_letters": DeadLetterCopier(settings, db_engine, processor),
+        "operations": OperationsWorker(settings, db_engine, accrual_engine, processor),
+    }
 
     async def shutdown():
         log.info("shutting_down")
-        await listener.stop()
-        await relay.stop()
-        await notif.stop()
+        for loop in loops.values():
+            await loop.stop()
         for close in (http_client.aclose, redis.aclose, db_engine.dispose):
             with contextlib.suppress(Exception):
                 await close()
 
-    return listener, relay, notif, shutdown
+    return loops, shutdown
 
 
 async def amain() -> None:
@@ -329,7 +314,7 @@ async def amain() -> None:
     # Prometheus metrics endpoint on /metrics (port 9100).
     start_http_server(settings.metrics_port)
 
-    listener, relay, notif, shutdown = await _build_components(settings)
+    loops, shutdown = await _build_components(settings)
 
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
@@ -344,14 +329,12 @@ async def amain() -> None:
         except NotImplementedError:
             pass
 
-    await _serve(settings, listener, relay, notif, shutdown, stop_event)
+    await _serve(settings, loops, shutdown, stop_event)
 
 
 async def _serve(
     settings: Settings,
-    listener: Any,
-    relay: Any,
-    notif: Any,
+    loops: dict[str, Any],
     shutdown: Callable[[], Awaitable[None]],
     stop_event: asyncio.Event,
 ) -> None:
@@ -360,17 +343,13 @@ async def _serve(
         "initial_delay": settings.retry_backoff_initial_s,
         "max_delay": settings.retry_backoff_max_s,
     }
-    loops = {
-        asyncio.create_task(supervise(name, run, stop_event, **backoff), name=name)
-        for name, run in (
-            ("listener", listener.run),
-            ("outbox", relay.run),
-            ("notification", notif.run),
-        )
+    tasks = {
+        asyncio.create_task(supervise(name, loop.run, stop_event, **backoff), name=name)
+        for name, loop in loops.items()
     }
 
     done, pending = await asyncio.wait(
-        {*loops, asyncio.create_task(stop_event.wait(), name="stop")},
+        {*tasks, asyncio.create_task(stop_event.wait(), name="stop")},
         return_when=asyncio.FIRST_COMPLETED,
     )
     for t in pending:

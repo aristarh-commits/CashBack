@@ -4,6 +4,8 @@
     python -m app.unpaid pay TRANSACTION_ID [TRANSACTION_ID ...]
     python -m app.unpaid pay --all
 
+The admin panel does the same on the page "Операции" (app/operations.py).
+
 A person decides which findings to pay. ``AccrualEngine`` pays them, by the
 rules and under the locks of any other purchase: a finding that is paid already
 or not payable any more is refused, never paid twice. It counts against the daily
@@ -25,9 +27,9 @@ from typing import Any, Optional, Sequence
 import structlog
 from sqlalchemy import text
 
-from app.accrual.engine import AccrualEngine
+from app.accrual.engine import AccrualEngine, AccrualResult
+from app.clients import build_clients
 from app.config import Settings, get_settings
-from app.main import build_clients
 
 _OPEN_SQL = text(
     """
@@ -37,9 +39,28 @@ _OPEN_SQL = text(
            c.name AS campaign, c.status::text AS campaign_status
       FROM unpaid_purchases_open u
       JOIN cashback_campaigns c USING (campaign_id)
+     WHERE CAST(:transaction_id AS varchar) IS NULL OR u.transaction_id = :transaction_id
      ORDER BY u.transaction_at, u.transaction_id
     """
 )
+
+
+async def open_findings(db_engine: Any, transaction_id: Optional[str] = None) -> Sequence[Any]:
+    """Every open finding, or the one of ``transaction_id``."""
+    async with db_engine.connect() as conn:
+        return (await conn.execute(_OPEN_SQL, {"transaction_id": transaction_id})).all()
+
+
+async def pay(engine: AccrualEngine, finding: Any) -> AccrualResult:
+    return await engine.accrue(
+        user_id=finding.user_id,
+        campaign_id=finding.campaign_id,
+        recommendation_id=finding.recommendation_id,
+        transaction_id=finding.transaction_id,
+        mcc=finding.mcc_code,
+        amount=finding.amount,
+        transaction_at=finding.transaction_at,
+    )
 
 
 def _describe(finding: Any) -> str:
@@ -58,7 +79,9 @@ def _show(findings: Sequence[Any]) -> int:
     return 0
 
 
-async def _pay(engine: AccrualEngine, findings: Sequence[Any], wanted: Optional[list[str]]) -> int:
+async def _pay_chosen(
+    engine: AccrualEngine, findings: Sequence[Any], wanted: Optional[list[str]]
+) -> int:
     """``wanted=None`` — every open finding."""
     by_id = {finding.transaction_id: finding for finding in findings}
     paid, total, refused = 0, Decimal("0"), 0
@@ -69,15 +92,7 @@ async def _pay(engine: AccrualEngine, findings: Sequence[Any], wanted: Optional[
             refused += 1
             print(f"{transaction_id}: нет среди открытых находок (оплачена, закрыта или не было)")
             continue
-        result = await engine.accrue(
-            user_id=finding.user_id,
-            campaign_id=finding.campaign_id,
-            recommendation_id=finding.recommendation_id,
-            transaction_id=finding.transaction_id,
-            mcc=finding.mcc_code,
-            amount=finding.amount,
-            transaction_at=finding.transaction_at,
-        )
+        result = await pay(engine, finding)
         if result.accrued:
             paid += 1
             total += result.cashback_amount
@@ -93,8 +108,7 @@ async def _pay(engine: AccrualEngine, findings: Sequence[Any], wanted: Optional[
 async def run(args: argparse.Namespace, settings: Settings) -> int:
     db_engine, redis = build_clients(settings)
     try:
-        async with db_engine.connect() as conn:
-            findings = (await conn.execute(_OPEN_SQL)).all()
+        findings = await open_findings(db_engine)
         if args.command == "list":
             return _show(findings)
         engine = AccrualEngine(
@@ -103,7 +117,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             accruals_topic=settings.accruals_topic,
             accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
         )
-        return await _pay(engine, findings, None if args.all else args.transaction_ids)
+        return await _pay_chosen(engine, findings, None if args.all else args.transaction_ids)
     finally:
         await redis.aclose()
         await db_engine.dispose()

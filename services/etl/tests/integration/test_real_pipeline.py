@@ -432,7 +432,11 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {})
-    monkeypatch.setattr(quarantine, "report", lambda staging, dsn: quarantine.count_open(staging))
+    monkeypatch.setattr(
+        quarantine,
+        "report",
+        lambda staging, dsn: quarantine.count_by_kind(quarantine.open_files(staging)),
+    )
     monkeypatch.setattr(stages, "succeeded", lambda stage, dsn: None)
     return load_dag(monkeypatch), {"check_kafka_lag": {"lag_per_partition": {}, "topic": topic}}
 
