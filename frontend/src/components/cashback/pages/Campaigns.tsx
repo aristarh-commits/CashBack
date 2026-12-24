@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { Button, Input, ProgressBar, StatusBadge, Toast } from "../UI";
 import { Icon } from "../Icon";
 import type { CampaignForm, UiCampaign } from "@/shared/api/adapters";
+import { useAudienceEstimate } from "@/shared/api/live";
+import type { AudienceEstimate } from "@/shared/api/types";
 import {
   useReferenceData, type CampaignOps, type CurrentUser, type MccOption,
   type Permissions, type SegmentOption, type ToastMessage,
@@ -217,6 +219,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
         <CampaignWizard
           variant={wizardVariant || "steps"}
           initial={editCampaign}
+          isLive={isLive}
           onSave={handleSaveCampaign}
           onClose={() => { setShowWizard(false); setEditCampaign(null); }}
         />
@@ -414,6 +417,27 @@ const WIZARD_STEPS = [
   { id: "review",     label: "Ревью и запуск",        short: "Ревью" },
 ];
 
+/** Охват в мастере: null — ещё не посчитан. */
+interface Reach {
+  clients: number | null;
+  estimate: AudienceEstimate | null;
+  counting: boolean;
+  failed: boolean;
+  retry: () => void;
+}
+
+const reachValue = (r: Reach) => (r.failed || r.clients === null ? "—" : fmt(r.clients));
+
+/** Почему предложение получат не все клиенты выбранных сегментов. */
+function reachLosses(e: AudienceEstimate): string {
+  const count = (n: number) => n.toLocaleString("ru");
+  return [
+    e.without_consent > 0 && `нет согласия — ${count(e.without_consent)}`,
+    e.outside_rfm > 0 && `вне RFM-фильтра — ${count(e.outside_rfm)}`,
+    e.opted_out > 0 && `отказались от этих категорий — ${count(e.opted_out)}`,
+  ].filter(Boolean).join(", ");
+}
+
 /** Стейт мастера: форма кампании с обязательными полями визарда. */
 type WizardForm = CampaignForm
   & Required<Pick<CampaignForm, "rfmMin" | "rfmMax" | "minTxAmounts" | "autoPause">>;
@@ -431,9 +455,10 @@ interface StepProps {
   setField: <K extends keyof WizardForm>(key: K, val: WizardForm[K]) => void;
 }
 
-function CampaignWizard({ variant, initial, onSave, onClose }: {
+function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
   variant: "steps" | "vertical";
   initial: UiCampaign | null;
+  isLive: boolean;
   onSave: (data: CampaignForm) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -455,9 +480,19 @@ function CampaignWizard({ variant, initial, onSave, onClose }: {
 
   const setField: StepProps["setField"] = (key, val) => setForm(f => ({ ...f, [key]: val }));
 
-  const totalReach = segments
+  // В live охват считает сервер; в демо считать не по чему — размер сегментов.
+  const audience = useAudienceEstimate(form, isLive);
+  const demoReach = segments
     .filter(s => form.segments.includes(s.id))
     .reduce((sum, s) => sum + s.count, 0);
+  const noSegments = form.segments.length === 0;
+  const reach: Reach = {
+    clients: noSegments ? 0 : isLive ? audience.estimate?.estimated_users ?? null : demoReach,
+    estimate: isLive && !noSegments ? audience.estimate : null,
+    counting: isLive && !noSegments && audience.counting,
+    failed: isLive && !noSegments && audience.failed,
+    retry: audience.retry,
+  };
 
   // Взаимные ограничения полей: бэкенд отвергает такие кампании (422), а в
   // демо-режиме их некому проверить. Причина показывается рядом с «Далее».
@@ -492,7 +527,7 @@ function CampaignWizard({ variant, initial, onSave, onClose }: {
         ...(initial || {}),
         ...form,
         ...overrides,
-        reach: totalReach,
+        reach: reach.clients ?? 0,
         minTxAmount: minTx,
       });
     } finally {
@@ -565,10 +600,10 @@ function CampaignWizard({ variant, initial, onSave, onClose }: {
         {/* Step Content */}
         <div style={{ flex: 1, overflowY: "auto", padding: "28px 32px" }}>
           {step === 0 && <StepBasics form={form} setField={setField} />}
-          {step === 1 && <StepAudience form={form} setField={setField} segments={segments} totalReach={totalReach} />}
+          {step === 1 && <StepAudience form={form} setField={setField} segments={segments} reach={reach} />}
           {step === 2 && <StepCategories form={form} setField={setField} categories={mccCategories} />}
           {step === 3 && <StepBudget form={form} setField={setField} />}
-          {step === 4 && <StepReview form={form} segments={segments} categories={mccCategories} totalReach={totalReach} onJump={i => setStep(i)} />}
+          {step === 4 && <StepReview form={form} segments={segments} categories={mccCategories} reach={reach} onJump={i => setStep(i)} />}
         </div>
 
         {/* Footer Nav */}
@@ -627,9 +662,11 @@ function StepBasics({ form, setField }: StepProps) {
 }
 
 // ── Step 2: Audience ───────────────────────────────────────────────────────────
-function StepAudience({ form, setField, segments, totalReach }: StepProps & {
-  segments: SegmentOption[]; totalReach: number;
+function StepAudience({ form, setField, segments, reach }: StepProps & {
+  segments: SegmentOption[]; reach: Reach;
 }) {
+  const hasReach = !reach.failed && (reach.clients ?? 0) > 0;
+  const losses = reach.estimate && reachLosses(reach.estimate);
   function toggleSegment(id: string) {
     const cur = form.segments;
     setField("segments", cur.includes(id) ? cur.filter(s => s !== id) : [...cur, id]);
@@ -675,7 +712,12 @@ function StepAudience({ form, setField, segments, totalReach }: StepProps & {
 
       {/* RFM Filter */}
       <div style={{ background: "#f8fafc", borderRadius: 10, padding: 16 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 12 }}>RFM-фильтр (квантили)</div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 4 }}>RFM-фильтр (квантили)</div>
+        <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 12 }}>
+          {form.rfmMin === 1 && form.rfmMax === 5
+            ? "От 1 до 5 — без фильтра: участвуют и новые клиенты"
+            : "Новые клиенты, у которых ещё нет квантиля, не участвуют"}
+        </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div>
             <label style={{ fontSize: 12, color: "#64748b", display: "block", marginBottom: 4 }}>Квантиль от: {form.rfmMin}</label>
@@ -694,18 +736,28 @@ function StepAudience({ form, setField, segments, totalReach }: StepProps & {
 
       {/* Reach preview */}
       <div style={{
-        background: totalReach > 0 ? "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))" : "#f8fafc",
+        background: hasReach ? "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))" : "#f8fafc",
         borderRadius: 12, padding: "16px 20px",
-        border: "1px solid " + (totalReach > 0 ? "oklch(0.85 0.08 230)" : "#e2e8f0"),
+        border: "1px solid " + (hasReach ? "oklch(0.85 0.08 230)" : "#e2e8f0"),
         transition: "all 0.3s",
       }}>
         <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>Предварительный охват аудитории</div>
         <div style={{ fontSize: 32, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: "oklch(0.45 0.18 230)" }}>
-          {fmt(totalReach)}
+          <span data-testid="reach" style={{ opacity: reach.counting ? 0.45 : 1 }}>{reachValue(reach)}</span>
         </div>
         <div style={{ fontSize: 12, color: "#8896a8", marginTop: 4 }}>
-          {form.segments.length === 0 ? "Выберите хотя бы один сегмент" : `клиентов в ${form.segments.length} сегмент(ах)`}
+          {form.segments.length === 0 ? "Выберите хотя бы один сегмент"
+            : reach.failed ? <>Не удалось посчитать охват. <button onClick={reach.retry} style={{
+                background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit",
+                fontSize: 12, fontWeight: 600, color: "oklch(0.55 0.18 230)",
+              }}>Повторить</button></>
+            : reach.estimate ? `клиентов смогут получить предложение из ${reach.estimate.in_segments.toLocaleString("ru")} в выбранных сегментах`
+            : reach.counting ? "считаем…"
+            : `клиентов в ${form.segments.length} сегмент(ах)`}
         </div>
+        {!reach.failed && losses && (
+          <div style={{ fontSize: 12, color: "#8896a8", marginTop: 4 }}>Не получат: {losses}</div>
+        )}
       </div>
     </div>
   );
@@ -857,11 +909,11 @@ function ReviewRow({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function StepReview({ form, segments, categories, totalReach, onJump }: {
+function StepReview({ form, segments, categories, reach, onJump }: {
   form: WizardForm;
   segments: SegmentOption[];
   categories: MccOption[];
-  totalReach: number;
+  reach: Reach;
   onJump: (step: number) => void;
 }) {
   const segName = (id: string) => segments.find(s => s.id === id)?.name || id;
@@ -877,7 +929,7 @@ function StepReview({ form, segments, categories, totalReach, onJump }: {
       <ReviewSection title="Аудитория" onEdit={() => onJump(1)}>
         <ReviewRow label="Сегменты" value={form.segments.length > 0 ? form.segments.map(segName).join(", ") : "—"} />
         <ReviewRow label="RFM-квантили" value={`${form.rfmMin} — ${form.rfmMax}`} />
-        <ReviewRow label="Охват" value={<span style={{ color: "oklch(0.45 0.18 230)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{fmt(totalReach)} клиентов</span>} />
+        <ReviewRow label="Охват" value={<span style={{ color: "oklch(0.45 0.18 230)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{reachValue(reach)} клиентов</span>} />
       </ReviewSection>
       <ReviewSection title="Категории MCC" onEdit={() => onJump(2)}>
         <ReviewRow label="Категории" value={form.categories.length > 0 ? form.categories.map(catName).join(", ") : "—"} />

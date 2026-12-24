@@ -6,6 +6,7 @@
  * преобразования собраны здесь, чтобы страницы не знали о wire-формате.
  */
 import type {
+  AudienceFilters,
   Campaign,
   CampaignCreatePayload,
   CampaignStats,
@@ -176,7 +177,7 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     segments: bucketsFromSegmentIds(c.target_segment_ids),
     categories: c.mcc_codes || [],
     minTxAmount: num(c.min_transaction_amount),
-    reach: stats?.impressions ?? 0,
+    reach: stats?.reach ?? 0,
     ctr: stats ? Math.round(stats.ctr * 1000) / 10 : 0,
     roi: stats ? Math.round(stats.roi * 10) / 10 : 0,
     createdBy: 0,
@@ -209,6 +210,24 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
   };
 }
 
+/** Весь диапазон 1–5 — «без фильтра» (null). Иначе кампания с нетронутыми
+ *  ползунками не досталась бы новым клиентам: RFM-квантиля у них ещё нет. */
+function rfmBounds(form: Pick<CampaignForm, 'rfmMin' | 'rfmMax'>) {
+  const [min, max] = [form.rfmMin ?? 1, form.rfmMax ?? 5];
+  return min <= 1 && max >= 5
+    ? { rfm_min: null, rfm_max: null }
+    : { rfm_min: min, rfm_max: max };
+}
+
+/** Условия, от которых зависит охват. */
+export function audienceFilters(form: CampaignForm): AudienceFilters {
+  return {
+    segment_ids: segmentIdsFromBuckets(form.segments || [], form.targetSegmentIds),
+    ...rfmBounds(form),
+    mcc_codes: [...(form.categories || [])].sort(),
+  };
+}
+
 /** Форма мастера кампаний (Campaigns.tsx wizard) → payload API. */
 export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
   const minTxRaw: Record<string, number> = form.minTxAmounts || {};
@@ -236,8 +255,7 @@ export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
     // Поля визарда (фаза 22).
     daily_limit: form.dailyLimit != null ? String(form.dailyLimit) : null,
     auto_pause: form.autoPause ?? true,
-    rfm_min: form.rfmMin ?? null,
-    rfm_max: form.rfmMax ?? null,
+    ...rfmBounds(form),
     min_tx_amounts: Object.keys(perCat).length ? perCat : null,
   };
 }

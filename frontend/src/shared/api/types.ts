@@ -86,7 +86,10 @@ export interface StatusActionResponse {
 
 export interface CampaignStats {
   campaign_id: string;
+  /** Показы: одному клиенту предлагают не раз. */
   impressions: number;
+  /** Клиенты, которым предложение показали хотя бы раз. */
+  reach: number;
   clicks: number;
   accepted: number;
   transactions: number;
@@ -97,10 +100,20 @@ export interface CampaignStats {
   roi: number;
 }
 
+/** Охват: кто сможет получить предложение и почему не все из сегментов. */
 export interface AudienceEstimate {
   estimated_users: number;
-  segments: number[];
-  rfm_filters: { rfmR: number | null; rfmF: number | null; rfmM: number | null };
+  in_segments: number;
+  without_consent: number;
+  outside_rfm: number;
+  opted_out: number;
+}
+
+export interface AudienceFilters {
+  segment_ids: number[];
+  rfm_min: number | null;
+  rfm_max: number | null;
+  mcc_codes: string[];
 }
 
 export interface ApplicableCampaign {

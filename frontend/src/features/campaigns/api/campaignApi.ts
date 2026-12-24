@@ -3,7 +3,7 @@
  */
 import { campaignClient } from '@/shared/api/client';
 import type {
-  AudienceEstimate, Campaign, CampaignCreatePayload, CampaignStats,
+  AudienceEstimate, AudienceFilters, Campaign, CampaignCreatePayload, CampaignStats,
   CampaignSummary, StatusActionResponse, ApplicableCampaign,
 } from '@/shared/api/types';
 
@@ -67,20 +67,17 @@ export const campaignApi = {
     return data;
   },
 
-  estimateAudience: async (filters: {
-    segment_ids: number[];
-    rfmR?: number | null;
-    rfmF?: number | null;
-    rfmM?: number | null;
-  }): Promise<AudienceEstimate> => {
+  estimateAudience: async (
+    filters: AudienceFilters, signal?: AbortSignal,
+  ): Promise<AudienceEstimate> => {
     const params = new URLSearchParams();
     for (const id of filters.segment_ids) params.append('segment_ids', String(id));
-    if (filters.rfmR != null) params.set('rfmR', String(filters.rfmR));
-    if (filters.rfmF != null) params.set('rfmF', String(filters.rfmF));
-    if (filters.rfmM != null) params.set('rfmM', String(filters.rfmM));
+    for (const code of filters.mcc_codes) params.append('mcc_codes', code);
+    if (filters.rfm_min != null) params.set('rfm_min', String(filters.rfm_min));
+    if (filters.rfm_max != null) params.set('rfm_max', String(filters.rfm_max));
     const { data } = await campaignClient.get<AudienceEstimate>(
       '/campaigns/audience/estimate',
-      { params },
+      { params, signal },
     );
     return data;
   },
@@ -105,7 +102,5 @@ export const campaignKeys = {
   active:     ['campaigns', 'active'] as const,
   detail:     (id: string)    => ['campaigns', 'detail', id] as const,
   stats:      (id: string)    => ['campaigns', 'stats', id]  as const,
-  audience:   (
-    segments: number[], rfmR?: number | null, rfmF?: number | null, rfmM?: number | null,
-  ) => ['campaigns', 'audience', segments.join(','), rfmR, rfmF, rfmM] as const,
+  audience:   (filters: AudienceFilters) => ['campaigns', 'audience', filters] as const,
 };

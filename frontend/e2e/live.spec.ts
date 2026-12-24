@@ -328,6 +328,50 @@ test('визард кампании берёт MCC-категории из сп�
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
 });
 
+test('визард: охват считает сервер, с учётом RFM, согласий и отказов', async () => {
+  const reach = page.getByTestId('reach');
+  await page.locator('aside >> text=Кампании').first().click();
+  await page.getByRole('button', { name: /Новая кампания/ }).click();
+  await page.getByPlaceholder(/Летний кэшбэк/).fill('E2E охват');
+  await page.locator('input[type="date"]').first().fill('2026-06-01');
+  await page.locator('input[type="date"]').nth(1).fill('2026-06-30');
+  await page.getByRole('button', { name: /Далее/ }).click();
+  await expect(reach).toHaveText('0');
+
+  // Нетронутые ползунки — «без фильтра»: rfm_min и rfm_max не уходят.
+  const estimate = (r: Response) => r.url().includes('/audience/estimate');
+  const first = page.waitForResponse(estimate);
+  await page.getByText('Бизнес', { exact: true }).click();        // 87 000 клиентов
+  expect(new URL((await first).url()).search).toBe('?segment_ids=1');
+  await expect(reach).toHaveText('78К');
+  await expect(page.getByText(/из 87\s000 в выбранных сегментах/)).toBeVisible();
+  await expect(page.getByText(/Не получат: нет согласия — 8\s?700$/)).toBeVisible();
+  await expect(page.getByText(/без фильтра: участвуют и новые клиенты/)).toBeVisible();
+
+  // Фильтр сужает охват.
+  await page.locator('input[type="range"]').first().fill('4');
+  await expect(reach).toHaveText('61К');
+  await expect(page.getByText(/вне RFM-фильтра — 17\s400/)).toBeVisible();
+
+  // Сервер не ответил — ошибка с повтором, а не размер сегментов.
+  await page.route('**/audience/estimate?*', r => r.fulfill({ status: 500, json: { detail: 'boom' } }));
+  await page.locator('input[type="range"]').first().fill('3');
+  await expect(page.getByText(/Не удалось посчитать охват/)).toBeVisible({ timeout: 10_000 });
+  await expect(reach).toHaveText('—');
+  await page.unroute('**/audience/estimate?*');
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(reach).toHaveText('61К');
+
+  // На ревью учтены и отказы от выбранной категории.
+  await page.getByRole('button', { name: /Далее/ }).click();
+  await page.getByText('Аптеки', { exact: true }).click();
+  await page.getByRole('button', { name: /Далее/ }).click();
+  await page.getByRole('button', { name: /Далее/ }).click();
+  await expect(page.getByText('60К клиентов')).toBeVisible();
+  await page.locator('button:has-text("×")').first().click();
+  await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
+});
+
 test('визард сохраняет дневной лимит; он виден при повторном открытии (фаза 22)', async () => {
   await page.locator('aside >> text=Кампании').first().click();
   await page.getByRole('button', { name: /Новая кампания/ }).click();
