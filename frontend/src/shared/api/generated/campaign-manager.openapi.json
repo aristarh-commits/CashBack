@@ -1554,7 +1554,8 @@
               {
                 "enum": [
                   "retry",
-                  "close"
+                  "close",
+                  "reopen"
                 ],
                 "type": "string"
               },
@@ -2057,10 +2058,16 @@
           "action": {
             "enum": [
               "retry",
-              "close"
+              "close",
+              "reopen"
             ],
             "title": "Action",
             "type": "string"
+          },
+          "can_reopen": {
+            "default": false,
+            "title": "Can Reopen",
+            "type": "boolean"
           },
           "finished_at": {
             "anyOf": [
@@ -2128,6 +2135,11 @@
             "title": "Status",
             "type": "string"
           },
+          "stuck": {
+            "default": false,
+            "title": "Stuck",
+            "type": "boolean"
+          },
           "target": {
             "title": "Target",
             "type": "string"
@@ -2150,7 +2162,8 @@
           "action": {
             "enum": [
               "retry",
-              "close"
+              "close",
+              "reopen"
             ],
             "title": "Action",
             "type": "string"
@@ -2302,7 +2315,8 @@
               {
                 "enum": [
                   "retry",
-                  "close"
+                  "close",
+                  "reopen"
                 ],
                 "type": "string"
               },
@@ -2506,6 +2520,7 @@
           "why": {
             "enum": [
               "not_open",
+              "not_closed",
               "busy"
             ],
             "title": "Why",
@@ -2660,7 +2675,8 @@
               {
                 "enum": [
                   "retry",
-                  "close"
+                  "close",
+                  "reopen"
                 ],
                 "type": "string"
               },

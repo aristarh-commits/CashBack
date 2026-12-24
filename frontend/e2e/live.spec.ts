@@ -910,6 +910,60 @@ test('операции: закрыть можно только с причино
   await expect(page.getByTestId('ops-journal').getByText('Причина: пауза')).toBeVisible();
 });
 
+test('операции: ошибочное закрытие отменяется в журнале', async () => {
+  const journal = page.getByTestId('ops-journal');
+  const undo = journal.getByRole('button', { name: 'Отменить закрытие' });
+  await expect(undo).toHaveCount(1); // начисленное не отменить
+  const post = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/operations/requests'));
+  await undo.click();
+  expect((await post).postDataJSON()).toEqual({
+    object: 'unpaid', action: 'reopen', targets: ['tx-paused'], reason: null,
+  });
+  await expect(page.getByText('✓ Возвращено в список')).toBeVisible();
+  await expect(page.getByTestId('ops-unpaid').getByText('tx-paused')).toBeVisible();
+  await expect(journal.getByText('Покупка без кэшбэка: отменить закрытие')).toBeVisible();
+  await expect(undo).toHaveCount(0);
+});
+
+test('операции: файл ETL закрывается и возвращается не сразу', async () => {
+  const files = page.getByTestId('ops-files');
+  const undo = page.getByTestId('ops-journal').getByRole('button', { name: 'Отменить закрытие' });
+  await files.getByRole('button', { name: 'Закрыть' }).click();
+  await page.getByPlaceholder('Например: кампания стояла на паузе').fill('не тот файл');
+  await page.getByRole('button', { name: 'Закрыть без обработки' }).click();
+  await expect(files.getByText('закрывается…')).toBeVisible();
+  await expect(files.getByText('Отложенных записей нет')).toBeVisible({ timeout: 10_000 });
+  await undo.click();
+  await expect(page.getByText('Вернём в течение 5 минут')).toBeVisible();
+  await expect(files.getByText('rejected_a.jsonl')).toBeVisible({ timeout: 10_000 });
+  await expect(undo).toHaveCount(0);
+});
+
+test('операции: действие никто не исполняет → страница говорит, где смотреть', async () => {
+  const overview = (url: URL) => url.pathname.endsWith('/operations');
+  await page.route(overview, async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const body = await response.json();
+    body.requests[0] = {
+      ...body.requests[0], object: 'quarantine', status: 'PENDING', stuck: true,
+      result: null, finished_at: null, can_reopen: false,
+    };
+    return route.fulfill({ response, json: body });
+  });
+  try {
+    await page.locator('aside >> text=Кампании').first().click();
+    await page.locator('aside >> text=Операции').first().click();
+    const journal = page.getByTestId('ops-journal');
+    await expect(journal.getByText('Ждёт слишком долго')).toBeVisible();
+    await expect(journal.getByText('Проверьте в Airflow запуски cashback_operations')).toBeVisible();
+  } finally {
+    await page.unroute(overview);
+  }
+  // Опрос вернёт настоящее состояние.
+  await expect(page.getByText('Ждёт слишком долго')).toHaveCount(0, { timeout: 10_000 });
+});
+
 test('операции: сообщение уже закрыл другой администратор', async () => {
   const letters = page.getByTestId('ops-letters');
   await expect(letters.getByText('Не удалось прочитать')).toBeVisible();

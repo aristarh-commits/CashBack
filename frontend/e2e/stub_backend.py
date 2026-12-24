@@ -576,9 +576,15 @@ OPS_ITEMS = {
 }
 OPS_KEY = {"unpaid": "transaction_id", "dead_letter": "letter_id", "quarantine": "file"}
 OPS_REQUESTS = []
+OPS_CLOSED = {"unpaid": [], "dead_letter": [], "quarantine": []}  # их закрытие можно отменить
 
 
 def operations_overview():
+    waiting = {(r["object"], r["target"]) for r in OPS_REQUESTS if r["status"] == "PENDING"}
+    for r in OPS_REQUESTS:
+        closed = (i[OPS_KEY[r["object"]]] for i in OPS_CLOSED[r["object"]])
+        r["can_reopen"] = (r["action"] == "close" and r["status"] == "DONE"
+                           and r["target"] in closed and (r["object"], r["target"]) not in waiting)
     unpaid, letters, files = (OPS_ITEMS[o] for o in ("unpaid", "dead_letter", "quarantine"))
     return {
         "jobs": OPS_JOBS,
@@ -596,7 +602,8 @@ def operation_request(obj, action, target, reason, email, done):
         "request_id": str(uuid.uuid4()), "object": obj, "action": action, "target": target,
         "reason": reason, "requested_by_email": email, "requested_at": _AT,
         "status": "DONE" if done else "PENDING",
-        "result": "закрыто" if done else None, "finished_at": _AT if done else None,
+        "result": {"close": "закрыто", "reopen": "возвращено в список"}[action] if done else None,
+        "finished_at": _AT if done else None, "can_reopen": False, "stuck": False,
     }
 
 
@@ -1066,12 +1073,18 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _settle(request, still_open):
-        items, key = OPS_ITEMS[request["object"]], OPS_KEY[request["object"]]
-        item = next(i for i in items if i[key] == request["target"])
-        if still_open:
-            item["pending"] = None
-        else:
+        items, closed = OPS_ITEMS[request["object"]], OPS_CLOSED[request["object"]]
+        key = OPS_KEY[request["object"]]
+        reopened = request["action"] == "reopen"
+        item = next(i for i in (closed if reopened else items) if i[key] == request["target"])
+        item["pending"] = None
+        if reopened:
+            closed.remove(item)
+            items.append(item)
+        elif not still_open:
             items.remove(item)
+            if request["action"] == "close":
+                closed.append(item)
 
     def _request_operations(self, user):
         body = self._read_body()
@@ -1081,11 +1094,13 @@ class Handler(BaseHTTPRequestHandler):
         created, skipped = [], []
         with STATE_LOCK:
             for target in sorted(set(body["targets"])):
-                item = next((i for i in OPS_ITEMS[obj] if i[OPS_KEY[obj]] == target), None)
+                pool = OPS_CLOSED[obj] if action == "reopen" else OPS_ITEMS[obj]
+                item = next((i for i in pool if i[OPS_KEY[obj]] == target), None)
                 if item is None or item["pending"]:
-                    skipped.append({"target": target, "why": "busy" if item else "not_open"})
+                    why = "not_closed" if action == "reopen" else "not_open"
+                    skipped.append({"target": target, "why": "busy" if item else why})
                     continue
-                done = action == "close" and obj != "quarantine"
+                done = action != "retry" and obj != "quarantine"
                 item["pending"] = action
                 request = operation_request(obj, action, target, reason, user["email"], done)
                 if done:

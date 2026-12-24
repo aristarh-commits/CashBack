@@ -47,11 +47,7 @@ def _path(staging_dir: Path, name: str) -> Path | None:
 
 
 def _gone(staging_dir: Path, name: str) -> tuple[str, str]:
-    archives = staging_dir.glob("dt=*/resolved_*.jsonl")
-    if any(
-        str(path.with_name(path.name.removeprefix("resolved_")).relative_to(staging_dir)) == name
-        for path in archives
-    ):
+    if name in quarantine.archives(staging_dir):
         return DONE, "файл уже разобран"
     return FAILED, "файла нет в карантине"
 
@@ -65,9 +61,19 @@ def _replay(path: Path, replayer: quarantine.Replayer) -> tuple[str, str]:
 
 
 def _close(path: Path, why: str) -> tuple[str, str]:
-    entries = quarantine.read(path)
-    quarantine.resolve(path, [{**e, "resolution": f"dismissed: {why}"} for e in entries], [])
-    return DONE, f"закрыто записей: {len(entries)}"
+    return DONE, f"закрыто записей: {quarantine.dismiss(path, why)}"
+
+
+def _reopen(staging_dir: Path, name: str) -> tuple[str, str]:
+    archive = quarantine.archives(staging_dir).get(name)
+    returned = quarantine.reopen(archive) if archive else 0
+    if returned:
+        return DONE, f"возвращено записей: {returned}"
+    if _path(staging_dir, name):
+        return DONE, "файл уже в карантине"
+    if archive:
+        return FAILED, "в файле нет записей, закрытых без загрузки"
+    return FAILED, "файл уже удалён, вернуть нечего"
 
 
 def execute(
@@ -90,7 +96,9 @@ def execute(
                 request_id, action, target, why, requested_by = row
                 try:
                     path = _path(staging_dir, target)
-                    if path is None:
+                    if action == "reopen":
+                        status, result = _reopen(staging_dir, target)
+                    elif path is None:
                         status, result = _gone(staging_dir, target)
                     elif action == "close":
                         status, result = _close(path, why)

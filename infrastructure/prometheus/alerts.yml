@@ -77,6 +77,20 @@ groups:
             на странице «Операции» админки; порядок разбора — README, раздел
             «Ночная сверка».
 
+      - alert: OperationRequestStuck
+        # Просьба не теряется: выполнится, когда исполнитель поднимется.
+        expr: max by (object) (operation_requests_oldest_pending_age_seconds) > 30 * 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Страница «Операции»: действие ждёт {{ $value | humanizeDuration }}"
+          description: >-
+            Администратор попросил об этом, но никто не выполнил. unpaid и
+            dead_letter исполняет transaction-listener, quarantine — DAG
+            cashback_operations в Airflow. Что проверить — README, раздел
+            «Страница „Операции“».
+
       - alert: PurchasesDeadLettered
         # Гаснет через час сам: отложенное при этом никуда не девается.
         expr: >-

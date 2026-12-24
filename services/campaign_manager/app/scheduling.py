@@ -7,6 +7,8 @@
   (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
 * ``export-etl-quarantine`` — records the ETL set aside and nobody dealt with
   yet (``etl_quarantine_open``, written by the ETL);
+* ``export-operation-requests`` — how long the oldest request of the page
+  «Операции» has been waiting for its executor;
 * ``export-etl-stages`` — when every stage of the nightly ETL last succeeded
   (``etl_stage_success``, written by the ETL);
 * ``export-ml-training`` — when the ranking model was last trained and whether the
@@ -106,6 +108,12 @@ ML_REJECTED = Gauge(
     "ml_training_rejected",
     "1 while the last trained model is rejected by the promotion gates",
     ["reason"],
+)
+# Действия со страницы «Операции»: растёт, если исполнитель стоит.
+OPERATION_REQUEST_AGE = Gauge(
+    "operation_requests_oldest_pending_age_seconds",
+    "Age of the oldest admin request that nobody has executed yet, 0 if none",
+    ["object"],
 )
 # Только разошедшиеся кампании: нет серий — журнал и бюджеты сходятся.
 LEDGER_DRIFT = Gauge(
@@ -286,6 +294,25 @@ async def export_etl_stages(db_engine: Any) -> int:
     return len(rows)
 
 
+_OPERATION_REQUEST_AGE_SQL = text(
+    """
+    SELECT o.object, COALESCE(EXTRACT(EPOCH FROM now() - min(r.requested_at)), 0) AS age
+      FROM (VALUES ('unpaid'), ('dead_letter'), ('quarantine')) AS o (object)
+      LEFT JOIN operation_requests r ON r.object = o.object AND r.status = 'PENDING'
+     GROUP BY o.object
+    """
+)
+
+
+async def export_operation_requests(db_engine: Any) -> int:
+    """Возраст самого старого ждущего действия → gauge; сколько видов ждёт."""
+    async with db_engine.connect() as conn:
+        rows = (await conn.execute(_OPERATION_REQUEST_AGE_SQL)).all()
+    for row in rows:
+        OPERATION_REQUEST_AGE.labels(object=row.object).set(float(row.age))
+    return sum(row.age > 0 for row in rows)
+
+
 async def export_ml_training(db_engine: Any) -> int:
     async with db_engine.connect() as conn:
         rows = (
@@ -433,6 +460,7 @@ class CampaignScheduler:
             ("export-etl-quarantine", lambda: export_etl_quarantine(self._db), every),
             ("export-etl-stages", lambda: export_etl_stages(self._db), every),
             ("export-ml-training", lambda: export_ml_training(self._db), every),
+            ("export-operation-requests", lambda: export_operation_requests(self._db), every),
             (
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),

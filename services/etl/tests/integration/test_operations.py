@@ -52,12 +52,18 @@ class Desk:
         quarantine.report(self.staging, self.world.dsn)
         return f"{DAY}/{name}"
 
-    def ask(self, target: str, why: str | None = None, object_: str = "quarantine") -> str:
+    def ask(
+        self,
+        target: str,
+        why: str | None = None,
+        object_: str = "quarantine",
+        action: str | None = None,
+    ) -> str:
         [(request_id,)] = self.world.sql(
             "INSERT INTO operation_requests (object, action, target, reason, requested_by_email) "
             "VALUES (%s, %s, %s, %s, 'admin@example.com') RETURNING request_id::text",
             object_,
-            "close" if why else "retry",
+            action or ("close" if why else "retry"),
             target,
             why,
         )
@@ -116,6 +122,50 @@ def test_the_dag_executes_what_was_asked_for(desk, monkeypatch):
     [entry] = quarantine.read(desk.staging / DAY / "resolved_rejected_c.jsonl")
     assert entry["resolution"] == "dismissed: источник пришлёт заново"
     assert operations.execute(desk.cfg) == {"DONE": 0, "FAILED": 0}
+
+
+def test_a_closed_file_comes_back_as_it_was(desk):
+    """Закрыли по ошибке: записи возвращаются, и их можно загрузить."""
+    fixed, bad = _record(), _record(mcc_code="54111")
+    name = desk.file("rejected_a.jsonl", fixed, bad)
+    path = desk.staging / name
+    desk.ask(name)
+    operations.execute(desk.cfg)  # fixed загружена и остаётся в архиве
+    before = path.read_text(encoding="utf-8")
+    desk.ask(name, "не тот файл")
+    assert operations.execute(desk.cfg) == {"DONE": 1, "FAILED": 0} and desk.listed() == []
+
+    returned = desk.ask(name, action="reopen")
+    assert operations.execute(desk.cfg) == {"DONE": 1, "FAILED": 0}
+    assert desk.answer(returned) == ("DONE", "возвращено записей: 1")
+    assert desk.listed() == [name] and path.read_text(encoding="utf-8") == before
+    [archived] = quarantine.read(path.with_name(f"resolved_{path.name}"))
+    assert archived["resolution"] == "loaded"
+
+    # Повтор (прерванный запуск) ничего не удваивает.
+    again = desk.ask(name, action="reopen")
+    assert operations.execute(desk.cfg) == {"DONE": 1, "FAILED": 0}
+    assert desk.answer(again) == ("DONE", "файл уже в карантине")
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_what_cannot_be_returned_is_said_so(desk):
+    loaded = desk.file("rejected_a.jsonl", _record())
+    desk.ask(loaded)
+    operations.execute(desk.cfg)
+    outside = desk.staging.parent / f"resolved_{desk.staging.name}.jsonl"
+    outside.write_text('{"resolution": "dismissed: x"}\n', encoding="utf-8")
+    answers = {
+        loaded: "в файле нет записей, закрытых без загрузки",
+        f"{DAY}/rejected_nope.jsonl": "файл уже удалён, вернуть нечего",
+        f"{DAY}/../../{desk.staging.name}.jsonl": "файл уже удалён, вернуть нечего",
+    }
+    asked = {name: desk.ask(name, action="reopen") for name in answers}
+    assert operations.execute(desk.cfg) == {"DONE": 0, "FAILED": 3}
+    assert {name: desk.answer(r) for name, r in asked.items()} == {
+        name: ("FAILED", answer) for name, answer in answers.items()
+    }
+    assert outside.exists() and desk.listed() == []
 
 
 def test_a_target_is_a_quarantine_file_and_nothing_else(desk):

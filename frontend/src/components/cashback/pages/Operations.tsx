@@ -19,6 +19,15 @@ const RETRY: Record<OperationObject, { button: string; pending: string; done: st
   dead_letter: { button: "Обработать снова", pending: "обрабатывается…",     done: "Обрабатываем снова, итог появится в журнале" },
   quarantine:  { button: "Загрузить снова",  pending: "ждёт загрузки…",      done: "Загрузим в течение 5 минут, итог появится в журнале" },
 };
+const JOURNAL_ACTION: Record<Exclude<OperationAction, "retry">, string> = {
+  close: "закрыть", reopen: "отменить закрытие",
+};
+/** Куда смотреть, если действие никто не исполняет. */
+const EXECUTOR: Record<OperationObject, string> = {
+  unpaid:      "Проверьте сервис начислений (transaction_listener)",
+  dead_letter: "Проверьте сервис начислений (transaction_listener)",
+  quarantine:  "Проверьте в Airflow запуски cashback_operations",
+};
 const OBJECT_LABEL: Record<OperationObject, string> = {
   unpaid: "Покупка без кэшбэка", dead_letter: "Отложенная покупка", quarantine: "Файл загрузки",
 };
@@ -87,7 +96,10 @@ function demoOverview(): OperationsOverview {
     requests: [
       { request_id: "demo-r1", object: "unpaid", action: "retry", target: "demo-tx-0987", reason: null,
         requested_by_email: "admin@bank.ru", requested_at: ago(20), status: "DONE",
-        result: "кэшбэк начислен", finished_at: ago(20) },
+        result: "кэшбэк начислен", finished_at: ago(20), can_reopen: false, stuck: false },
+      { request_id: "demo-r2", object: "unpaid", action: "close", target: "demo-tx-0951", reason: "кампания стояла на паузе",
+        requested_by_email: "admin@bank.ru", requested_at: ago(44), status: "DONE",
+        result: "закрыто", finished_at: ago(44), can_reopen: true, stuck: false },
     ],
   };
 }
@@ -190,15 +202,20 @@ function Operations({ isLive }: { isLive: boolean }) {
         object: p.object, action: p.action, targets: p.targets, reason,
       });
       setConfirm(null);
+      const later = p.object === "quarantine";
       const done = p.action === "retry" ? RETRY[p.object].done
-        : p.object === "quarantine" ? "Закроем в течение 5 минут" : "Закрыто";
+        : p.action === "close" ? (later ? "Закроем в течение 5 минут" : "Закрыто")
+        : later ? "Вернём в течение 5 минут, итог появится в журнале" : "Возвращено в список";
       setToast(skipped.length
         ? { msg: `${done}. Пропущено, уже разобрано или в работе: ${skipped.length}`, type: "warning" }
         : { msg: done, type: "success" });
     } catch (error) {
       if (httpStatus(error) === 409) {
         setConfirm(null);
-        setToast({ msg: "Уже разобрано или в работе", type: "warning" });
+        setToast({
+          msg: p.action === "reopen" ? "Отменить закрытие уже нельзя" : "Уже разобрано или в работе",
+          type: "warning",
+        });
       } // остальное — тост от интерцептора
     }
   }
@@ -286,15 +303,22 @@ function Operations({ isLive }: { isLive: boolean }) {
     { key: "requested_at", label: "Когда", render: (_, r) => <span style={{ whiteSpace: "nowrap" }}>{when(r.requested_at)}</span> },
     { key: "requested_by_email", label: "Кто" },
     { key: "target", label: "Что", render: (_, r) => (
-      <><div>{OBJECT_LABEL[r.object]}: {r.action === "retry" ? RETRY[r.object].button.toLowerCase() : "закрыть"}</div>
+      <><div>{OBJECT_LABEL[r.object]}: {r.action === "retry" ? RETRY[r.object].button.toLowerCase() : JOURNAL_ACTION[r.action]}</div>
         <div style={code}>{shortTarget(r)}</div></>
     ) },
     { key: "result", label: "Итог", render: (_, r) => (
-      <><Pill tone={r.status === "DONE" ? "ok" : r.status === "FAILED" ? "bad" : "idle"}>
-          {r.status === "DONE" ? "Готово" : r.status === "FAILED" ? "Не вышло" : "Ждёт"}
+      <><Pill tone={r.status === "DONE" ? "ok" : r.status === "FAILED" ? "bad" : r.stuck ? "warn" : "idle"}>
+          {r.status === "DONE" ? "Готово" : r.status === "FAILED" ? "Не вышло" : r.stuck ? "Ждёт слишком долго" : "Ждёт"}
         </Pill>
+        {r.stuck && <div style={muted}>{EXECUTOR[r.object]}</div>}
         {r.result && <div style={muted}>{r.result}</div>}
         {r.reason && <div style={muted}>Причина: {r.reason}</div>}</>
+    ) },
+    { key: "can_reopen", label: "", align: "right", render: (_, r) => r.can_reopen && (
+      <Button size="sm" variant="secondary" disabled={request.isPending}
+              onClick={() => run({ object: r.object, action: "reopen", targets: [r.target], note: "" }, null)}>
+        Отменить закрытие
+      </Button>
     ) },
   ];
 
@@ -349,7 +373,7 @@ function Operations({ isLive }: { isLive: boolean }) {
       </Section>
 
       <Section testid="ops-journal" title="Журнал действий"
-               about="Последние 50 действий с этой страницы: кто, что и чем кончилось.">
+               about="Последние 50 действий с этой страницы: кто, что и чем кончилось. Закрыли по ошибке — отмените закрытие здесь.">
         {data.requests.length === 0
           ? <LiveStatus state="empty" emptyText="Действий ещё не было" />
           : <Table columns={requestColumns} rows={data.requests} />}
@@ -381,8 +405,8 @@ function ConfirmModal({ pending, busy, onConfirm, onClose }: {
                    placeholder="Например: кампания стояла на паузе" />
             <div style={{ fontSize: 12, color: "#8896a8" }}>
               {pending.object === "unpaid"
-                ? "Кэшбэк по этой покупке начислен не будет. Отменить это на странице нельзя."
-                : "Содержимое обработано не будет. Отменить это на странице нельзя."}
+                ? "Кэшбэк по этой покупке начислен не будет."
+                : "Содержимое обработано не будет."} Закрытие можно отменить в журнале.
             </div>
           </>
         )}

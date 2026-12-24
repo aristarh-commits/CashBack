@@ -4,8 +4,8 @@ The quarantine files of the ETL are on its own volume, so campaign_manager can
 only leave a request in Postgres (``operation_requests``); this DAG executes the
 pending ones every five minutes. See ``app/operations.py``.
 
-Nobody alerts on it: a request that is not executed stays on the page as
-pending, with the time it was made.
+A request that is not executed stays pending on the page; after half an hour the
+alert ``OperationRequestStuck`` fires.
 """
 
 from __future__ import annotations

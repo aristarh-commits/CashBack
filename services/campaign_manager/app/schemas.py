@@ -653,7 +653,7 @@ class MlLimitsUpdate(BaseModel):
 # Операции
 # ---------------------------------------------------------------------------
 OperationObject = Literal["unpaid", "dead_letter", "quarantine"]
-OperationAction = Literal["retry", "close"]
+OperationAction = Literal["retry", "close", "reopen"]
 
 
 class NightlyJob(BaseModel):
@@ -735,6 +735,10 @@ class OperationRequest(BaseModel):
     status: Literal["PENDING", "DONE", "FAILED"]
     result: str | None = None
     finished_at: datetime | None = None
+    # Закрытие, которое ещё можно отменить (``reopen``).
+    can_reopen: bool = False
+    # Ждёт дольше порога алерта OperationRequestStuck: исполнитель стоит.
+    stuck: bool = False
 
 
 class OperationsOverview(BaseModel):
@@ -767,8 +771,9 @@ class OperationRequestCreate(BaseModel):
 
 class SkippedOperation(BaseModel):
     target: str
-    # not_open — уже разобрано; busy — по ней ждёт другое действие.
-    why: Literal["not_open", "busy"]
+    # not_open — уже разобрано; not_closed — закрытие уже не отменить;
+    # busy — по этой цели ждёт другое действие.
+    why: Literal["not_open", "not_closed", "busy"]
 
 
 class OperationRequestsCreated(BaseModel):

@@ -166,6 +166,127 @@ async def test_closing_needs_a_reason_and_is_done_at_once(stack):
     assert tuple(closed) == ("dlq", 0, 3, AT, "dismissed", reason)
 
 
+async def test_a_mistaken_closing_is_cancelled_at_once(stack):
+    e = stack.engine
+    tx, letter = await _finding(e), await _letter(e, 3)
+    for object_, target in (("unpaid", tx), ("dead_letter", letter)):
+        r = await _ask(stack, object_, "reopen", target)
+        assert r.status_code == 409  # ещё не закрыто
+        await _ask(stack, object_, "close", target, reason="не та строка")
+        [closing] = [q for q in (await _overview(stack))["requests"] if q["target"] == target]
+        assert closing["can_reopen"]
+
+        r = await _ask(stack, object_, "reopen", target, "чего-нет")
+        assert r.status_code == 201, r.text
+        [request] = r.json()["requests"]
+        assert (request["status"], request["result"]) == ("DONE", "возвращено в список")
+        assert request["reason"] is None and request["requested_by_email"] == "admin@bank.ru"
+        assert r.json()["skipped"] == [{"target": "чего-нет", "why": "not_closed"}]
+        assert (await _ask(stack, object_, "reopen", target)).status_code == 409
+
+    body = await _overview(stack)
+    assert [i["transaction_id"] for i in body["unpaid"]["items"]] == [tx]
+    assert [i["letter_id"] for i in body["dead_letters"]["items"]] == [letter]
+    assert not any(q["can_reopen"] for q in body["requests"]) and len(body["requests"]) == 4
+    # Дальше — как с любой открытой: начислить или закрыть уже верно.
+    assert (await _ask(stack, "unpaid", "retry", tx)).status_code == 201
+    r = await _ask(stack, "dead_letter", "close", letter, reason="теперь та")
+    assert r.status_code == 201, r.text
+
+
+async def test_a_paid_offer_is_not_reopened(stack):
+    """Закрыли две покупки по одному офферу: вернуть можно одну, а после
+    начисления — ни одной."""
+    e = stack.engine
+    first, second = await _finding(e), f"tx-{uuid.uuid4().hex}"
+    await _ask(stack, "unpaid", "close", first, reason="ошибка")
+    await _sql(
+        e,
+        "INSERT INTO unpaid_purchases (transaction_id, recommendation_id, amount, cashback, "
+        "transaction_at) SELECT :tx, recommendation_id, 100, 5, transaction_at "
+        "FROM unpaid_purchases",
+        tx=second,
+    )
+    await _ask(stack, "unpaid", "close", second, reason="ошибка")
+
+    r = await _ask(stack, "unpaid", "reopen", first, second)
+    assert r.status_code == 409 and "same offer" in r.json()["detail"]
+    assert (await _overview(stack))["unpaid"]["total"] == 0
+    assert len(await _sql(e, "SELECT 1 FROM operation_requests")) == 2  # отказ — не действие
+
+    assert (await _ask(stack, "unpaid", "reopen", first)).status_code == 201
+    assert (await _ask(stack, "unpaid", "reopen", second)).status_code == 409
+    await _ask(stack, "unpaid", "close", first, reason="всё-таки ошибка")
+    await _sql(
+        e,
+        "INSERT INTO cashback_accruals (user_id, campaign_id, transaction_id, mcc_code, "
+        "transaction_amount, cashback_amount, recommendation_id) SELECT user_id, campaign_id, "
+        "'tx-paid', '5411', 100, 5, recommendation_id FROM recommendations",
+    )
+    for tx in (first, second):
+        assert (await _ask(stack, "unpaid", "reopen", tx)).status_code == 409
+    assert not any(q["can_reopen"] for q in (await _overview(stack))["requests"])
+
+
+async def test_a_closed_file_is_returned_by_the_etl(stack):
+    e = stack.engine
+    name = "dt=2026-12-20/rejected_a.jsonl"
+    assert (await _ask(stack, "quarantine", "reopen", name)).status_code == 409
+    await _sql(
+        e,
+        "INSERT INTO operation_requests (object, action, target, reason, requested_by_email, "
+        "status, result, finished_at) VALUES ('quarantine', 'close', :name, 'ошибка', 'a@b', "
+        "'DONE', 'закрыто записей: 2', now())",
+        name=name,
+    )
+    [closing] = (await _overview(stack))["requests"]
+    assert closing["can_reopen"]
+
+    r = await _ask(stack, "quarantine", "reopen", name)
+    assert r.status_code == 201 and r.json()["requests"][0]["status"] == "PENDING"
+    waiting, closing = (await _overview(stack))["requests"]
+    assert (waiting["action"], waiting["stuck"]) == ("reopen", False)
+    assert not closing["can_reopen"]  # уже просят
+    await _sql(
+        e,
+        "UPDATE operation_requests SET requested_at = now() - interval '31 minutes' "
+        "WHERE status = 'PENDING'",
+    )
+    waiting, closing = (await _overview(stack))["requests"]
+    assert waiting["stuck"] and not closing["stuck"]
+
+
+async def test_the_metric_is_the_age_of_the_oldest_waiting_request(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _age(object_: str) -> float | None:
+        return REGISTRY.get_sample_value(
+            "operation_requests_oldest_pending_age_seconds", {"object": object_}
+        )
+
+    e = stack.engine
+    for minutes in (5, 40):
+        await _ask(stack, "unpaid", "retry", await _finding(e))
+        await _sql(
+            e,
+            "UPDATE operation_requests SET requested_at = now() - make_interval(mins => :m) "
+            "WHERE requested_at > now() - interval '1 minute'",
+            m=minutes,
+        )
+    await _ask(stack, "dead_letter", "close", await _letter(e, 3), reason="мусор")  # уже сделано
+    assert await scheduling.export_operation_requests(e) == 1
+    assert 2400 <= _age("unpaid") < 2460
+    assert _age("dead_letter") == _age("quarantine") == 0
+
+    await _sql(
+        e,
+        "UPDATE operation_requests SET status = 'DONE', result = 'ок', finished_at = now()",
+    )
+    assert await scheduling.export_operation_requests(e) == 0
+    assert _age("unpaid") == 0  # алерт гаснет
+
+
 async def test_the_quarantine_is_closed_by_the_etl(stack):
     name = await _file(stack.engine, "dt=2026-12-20/rejected_a.jsonl", 2)
     r = await _ask(stack, "quarantine", "close", name, reason="источник пришлёт заново")
@@ -224,6 +345,7 @@ async def test_two_admins_at_once_close_a_finding_once(stack):
         {"object": "unpaid", "action": "close", "targets": ["tx"]},
         {"object": "unpaid", "action": "close", "targets": ["tx"], "reason": "  "},
         {"object": "unpaid", "action": "retry", "targets": ["tx"], "reason": "зачем"},
+        {"object": "unpaid", "action": "reopen", "targets": ["tx"], "reason": "зачем"},
         {"object": "unpaid", "action": "retry", "targets": []},
         {"object": "unpaid", "action": "retry", "targets": [f"tx-{n}" for n in range(101)]},
         {"object": "unpaid", "action": "retry", "targets": ["tx\x00"]},
