@@ -43,6 +43,9 @@ PROTECTED = {
     ("GET", "/v1/mobile/cashback/balance/{user_id}"): {CUSTOMER, OWN_USER_ID},
     # B52: входящие in-app — только свои.
     ("GET", "/v1/mobile/notifications/{user_id}"): {CUSTOMER, OWN_USER_ID},
+    ("GET", "/v1/mobile/categories/{user_id}"): {CUSTOMER, OWN_USER_ID},
+    ("PUT", "/v1/mobile/categories/{user_id}/excluded/{mcc_code}"): {CUSTOMER, OWN_USER_ID},
+    ("DELETE", "/v1/mobile/categories/{user_id}/excluded/{mcc_code}"): {CUSTOMER, OWN_USER_ID},
 }
 
 
@@ -83,16 +86,19 @@ async def mobile():
 
 
 USER_ROUTES = [
-    "/v1/mobile/recommendations/{uid}",
-    "/v1/mobile/cashback/history/{uid}",
-    "/v1/mobile/cashback/balance/{uid}",
-    "/v1/mobile/notifications/{uid}",
+    ("GET", "/v1/mobile/recommendations/{uid}"),
+    ("GET", "/v1/mobile/cashback/history/{uid}"),
+    ("GET", "/v1/mobile/cashback/balance/{uid}"),
+    ("GET", "/v1/mobile/notifications/{uid}"),
+    ("GET", "/v1/mobile/categories/{uid}"),
+    ("PUT", "/v1/mobile/categories/{uid}/excluded/5411"),
+    ("DELETE", "/v1/mobile/categories/{uid}/excluded/5411"),
 ]
 
 
-@pytest.mark.parametrize("template", USER_ROUTES)
-async def test_no_token_is_401(mobile, template):
-    resp = await mobile.client.get(template.format(uid=uuid.uuid4()))
+@pytest.mark.parametrize("method, template", USER_ROUTES)
+async def test_no_token_is_401(mobile, method, template):
+    resp = await mobile.client.request(method, template.format(uid=uuid.uuid4()))
 
     assert resp.status_code == 401, resp.text
     assert mobile.untouched()
@@ -108,12 +114,12 @@ async def test_respond_without_token_is_401(mobile):
     assert mobile.untouched()
 
 
-@pytest.mark.parametrize("template", USER_ROUTES)
-async def test_other_users_id_is_403_before_any_data_access(mobile, template):
+@pytest.mark.parametrize("method, template", USER_ROUTES)
+async def test_other_users_id_is_403_before_any_data_access(mobile, method, template):
     me, victim = uuid.uuid4(), uuid.uuid4()
 
-    resp = await mobile.client.get(
-        template.format(uid=victim), headers=bearer(make_token(sub=str(me)))
+    resp = await mobile.client.request(
+        method, template.format(uid=victim), headers=bearer(make_token(sub=str(me)))
     )
 
     assert resp.status_code == 403, resp.text

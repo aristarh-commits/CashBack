@@ -35,6 +35,56 @@
         "title": "CashbackBalance",
         "type": "object"
       },
+      "CashbackCategoriesResponse": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CashbackCategory"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "categories"
+        ],
+        "title": "CashbackCategoriesResponse",
+        "type": "object"
+      },
+      "CashbackCategory": {
+        "properties": {
+          "category_icon_url": {
+            "title": "Category Icon Url",
+            "type": "string"
+          },
+          "category_name": {
+            "title": "Category Name",
+            "type": "string"
+          },
+          "excluded": {
+            "title": "Excluded",
+            "type": "boolean"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mcc_code",
+          "category_name",
+          "category_icon_url",
+          "excluded"
+        ],
+        "title": "CashbackCategory",
+        "type": "object"
+      },
       "CashbackHistoryItem": {
         "properties": {
           "accrual_id": {
@@ -771,6 +821,157 @@
           }
         ],
         "summary": "Cashback History",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/v1/mobile/categories/{user_id}": {
+      "get": {
+        "description": "Все категории, по которым бывают предложения, с отметкой об отказе.",
+        "operationId": "cashback_categories_v1_mobile_categories__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashbackCategoriesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cashback Categories",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/v1/mobile/categories/{user_id}/excluded/{mcc_code}": {
+      "delete": {
+        "description": "Снова предлагать категорию. Она не была исключена — тоже 204.",
+        "operationId": "return_category_v1_mobile_categories__user_id__excluded__mcc_code__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mcc_code",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9]{4}$",
+              "title": "Mcc Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Return Category",
+        "tags": [
+          "mobile"
+        ]
+      },
+      "put": {
+        "description": "Больше не предлагать категорию. Повторный запрос ничего не меняет.",
+        "operationId": "exclude_category_v1_mobile_categories__user_id__excluded__mcc_code__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mcc_code",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9]{4}$",
+              "title": "Mcc Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Exclude Category",
         "tags": [
           "mobile"
         ]

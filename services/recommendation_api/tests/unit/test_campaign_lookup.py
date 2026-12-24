@@ -13,6 +13,8 @@
 * сбой Postgres → ни одного оффера (а не оффер без проверки) и ни одной
   записи в Redis;
 * исчерпанный дневной лимит кампании (R6) отсекает её в обоих маршрутах;
+* категория, от которой клиент отказался (R1), не предлагается и не тратит
+  лимиты показов;
 * событие Kafka несёт имя и ставку выбранной кампании (NUMERIC из asyncpg
   приходит Decimal).
 """
@@ -172,3 +174,14 @@ async def test_r2_uses_the_minimum_from_the_campaign_row(rec_app, mint):
     )
     assert "5411" not in _offers(await _serve(rec_app, mint, transaction_amount=999.99))
     assert "5411" in _offers(await _explain(rec_app, mint))
+
+
+async def test_category_the_customer_switched_off_is_not_offered(rec_app, mint):
+    off, *rest = CANDIDATES
+    rec_app.db.excluded_mccs = frozenset({off})
+
+    assert set(_offers(await _explain(rec_app, mint))) == set(rest)
+    assert set(_offers(await _serve(rec_app, mint))) == set(rest)
+    assert {row["mcc"] for row in rec_app.db.inserted} == set(rest)
+    marks = await _bre_marks(rec_app)
+    assert marks and not any(off in key for key in marks)

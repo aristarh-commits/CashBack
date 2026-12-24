@@ -536,6 +536,19 @@ TOKEN=$(python3 scripts/mint_customer_token.py --user-id "$USER_ID" --ttl 3600) 
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommendations/$USER_ID"
 ```
 
+**Отказ от категорий.** Клиент сам решает, по каким категориям кэшбэк ему не
+предлагать:
+
+| Запрос | Что делает |
+|--------|------------|
+| `GET /v1/mobile/categories/{user_id}` | все категории с отметкой `excluded` |
+| `PUT /v1/mobile/categories/{user_id}/excluded/{mcc}` | больше не предлагать категорию |
+| `DELETE /v1/mobile/categories/{user_id}/excluded/{mcc}` | снова предлагать |
+
+Отказ действует со следующего запроса рекомендаций; напоминания и уведомления по
+категории скрываются, пока клиент её не вернёт. Принятое до отказа предложение
+остаётся в силе: кэшбэк по нему начислится.
+
 **recommendation_api** принимает только service-токены (`SERVICE_JWT_SECRET`,
 `aud recommendation-api`): боевую выдачу `GET /recommendations/{user_id}` —
 только от `iss mobile-api`, read-only `GET /recommendations/{user_id}/explain`

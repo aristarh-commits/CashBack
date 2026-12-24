@@ -1019,3 +1019,28 @@ async def test_category_with_an_active_accepted_offer_is_not_offered(stack, clie
             {"u": uid, "c": cid, "r": rid, "t": f"rec-it-{rid}", "m": mcc},
         )
     assert mcc in await _offers(client, uid)
+
+
+async def test_category_the_customer_switched_off_is_not_offered(stack, client):
+    """R1: отказ действует со следующей выдачи и только для этого клиента."""
+    from sqlalchemy import text
+
+    async def switch(sql: str) -> None:
+        async with stack["engine"].begin() as conn:
+            await conn.execute(text(sql), {"u": uid, "m": mcc})
+
+    segment, mcc = 33, "4121"
+    # По кампании на категорию: R3 после показа молчит о всей кампании.
+    for code in (mcc, "5812"):
+        await _seed_campaign(stack, {code: None}, segments=(segment,))
+    uid = await _seed_user(stack, segment_id=segment)
+    neighbour = await _seed_user(stack, segment_id=segment)
+    assert mcc in await _offers(client, uid, explain=True)
+
+    await switch("INSERT INTO user_category_exclusions (user_id, mcc_code) VALUES (:u, :m)")
+    offers = await _offers_both(client, uid)
+    assert mcc not in offers and "5812" in offers
+    assert mcc in await _offers(client, neighbour)
+
+    await switch("DELETE FROM user_category_exclusions WHERE user_id = :u AND mcc_code = :m")
+    assert mcc in await _offers(client, uid)

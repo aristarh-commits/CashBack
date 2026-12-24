@@ -29,7 +29,9 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
        admin's ML explanation (campaign_manager GET /ml/explain/{user} →
        rec_api with a service token) answers and writes nothing — no
        recommendations row, no BRE keys (B27); the mobile API refuses the
-       request without a token (401) and with another customer's (403, B12)
+       request without a token (401) and with another customer's (403, B12);
+       a category the customer switches off in the app is no longer among the
+       recommendations and is back once switched on (R1)
     5. POST /respond {ACCEPTED} — another customer cannot answer the offer
        (404, it stays PENDING); the owner's accept SETEXes accepted_offers:*
        in Redis; a repeated response is refused with 409
@@ -380,6 +382,30 @@ async def test_full_cashback_cycle():
             assert cur.fetchone()[0] == 0, "explain recorded a recommendation"
             bre_keys = [f"rec_count:{user_id}", *r.scan_iter(match=f"recent_offer:{user_id}:*")]
             assert not any(r.exists(key) for key in bre_keys), bre_keys
+
+            # ----------------------------------------------------------
+            # Step 4b — the customer switches the best category off in the
+            # app and back on (R1). Checked through the explanation: it does
+            # not spend the show limits of the serving below.
+            # ----------------------------------------------------------
+            async def recommended() -> list[str]:
+                resp = await http.get(
+                    f"{CAMPAIGN_API}/ml/explain/{user_id}", params={"top_k": 5}, headers=auth
+                )
+                assert resp.status_code == 200, resp.text
+                return [it["mcc_code"] for it in resp.json()["recommendations"]]
+
+            best = (await recommended())[0]
+            switch_url = f"{MOBILE_API}/v1/mobile/categories/{user_id}/excluded/{best}"
+            resp = await http.put(switch_url, headers=stranger)
+            assert resp.status_code == 403, resp.text
+            resp = await http.put(switch_url, headers=customer)
+            assert resp.status_code == 204, resp.text
+            others = await recommended()
+            assert others and best not in others, others
+            resp = await http.delete(switch_url, headers=customer)
+            assert resp.status_code == 204, resp.text
+            assert best in await recommended()
 
             # ----------------------------------------------------------
             # Step 4 — fetch mobile recommendations + assert mobile shape.
