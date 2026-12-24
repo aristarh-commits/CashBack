@@ -1,7 +1,7 @@
 """R1 — category exclusion (priority 1).
 
-Rejects candidates whose MCC is in the user-specific exclusion list
-(e.g. customer opted out of gambling/alcohol categories).
+Rejects candidates whose MCC the customer switched off in the app
+(``user_category_exclusions``, written by mobile_api).
 """
 
 from __future__ import annotations

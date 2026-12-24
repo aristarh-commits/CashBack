@@ -1,12 +1,15 @@
 """Mobile BFF endpoints — chapter 3.2, table 22.
 
-The router exposes five endpoints under ``/v1/mobile``:
+The router exposes these endpoints under ``/v1/mobile``:
 
     * GET    /v1/mobile/recommendations/{user_id}
     * POST   /v1/mobile/recommendations/{rec_id}/respond
     * GET    /v1/mobile/cashback/history/{user_id}
     * GET    /v1/mobile/cashback/balance/{user_id}
     * GET    /v1/mobile/notifications/{user_id}
+    * GET    /v1/mobile/categories/{user_id}
+    * PUT    /v1/mobile/categories/{user_id}/excluded/{mcc_code}
+    * DELETE /v1/mobile/categories/{user_id}/excluded/{mcc_code}
 
 These call the upstream Recommendation API and Postgres directly; the
 response is *trimmed* of model-internals (``model_score``, ``top_factors``)
@@ -32,14 +35,17 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.clients.recommendation_client import CircuitBreakerOpen, UpstreamClientError
 from app.config import get_settings
-from app.mcc_registry import icon_url, lookup
+from app.mcc_registry import MCC_CATALOG, icon_url, lookup
 from app.schemas import (
     CashbackBalance,
+    CashbackCategoriesResponse,
+    CashbackCategory,
     CashbackHistoryItem,
     CashbackHistoryResponse,
     MobileNotificationsResponse,
@@ -124,6 +130,18 @@ def _trim(text_value: str, max_len: int = 140) -> str:
     return text_value[: max_len - 1].rstrip() + "…"
 
 
+# R1: клиент отказался от категории оффера ``r``. Новых офферов по ней не даёт
+# recommendation_api; здесь скрываются уже созданные — отложенные и входящие.
+# Они не закрываются: клиент вернёт категорию — появятся снова (если срок не
+# истёк), а ответить на оффер, оставшийся на экране, можно и так.
+_CATEGORY_EXCLUDED_SQL = """
+    EXISTS (SELECT 1
+              FROM user_category_exclusions x
+             WHERE x.user_id = r.user_id
+               AND x.mcc_code = r.mcc_code)
+"""
+
+
 # ---------------------------------------------------------------------------
 # 1) GET /v1/mobile/recommendations/{user_id}
 # ---------------------------------------------------------------------------
@@ -153,7 +171,7 @@ _FALLBACK_INSERT_SQL = text(
 # оффер на MCC и не на MCC, который уже есть в свежей выдаче; SKIP LOCKED —
 # параллельный запрос того же клиента его не покажет второй раз.
 _RESURFACE_SQL = text(
-    """
+    f"""
     WITH due AS (
         SELECT DISTINCT ON (btrim(r.mcc_code))
                r.recommendation_id, r.snoozed_until
@@ -163,6 +181,7 @@ _RESURFACE_SQL = text(
            AND r.snoozed_until <= now()
            AND r.expires_at > now()
            AND NOT (btrim(r.mcc_code) = ANY(CAST(:taken AS text[])))
+           AND NOT {_CATEGORY_EXCLUDED_SQL}
            AND EXISTS (
                  SELECT 1
                    FROM eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) ec
@@ -862,7 +881,7 @@ async def cashback_balance(
 # Redis-список ``in_app_queue:{user_id}``, новые слева, не больше 50) раньше
 # не читал никто. Входящие — только офферы, на которые ещё можно ответить:
 # строка recommendations своя, PENDING или SNOOZE, срок не истёк (ответ на
-# остальные — 409/410). Без recommendation_id (событие старого
+# остальные — 409/410), от категории клиент не отказался. Без recommendation_id (событие старого
 # recommendation_api) ответить нельзя — такие не показываются. Список не
 # изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
 #
@@ -874,7 +893,7 @@ IN_APP_QUEUE_FMT = "in_app_queue:{user_id}"
 IN_APP_QUEUE_READ = 50
 
 _OPEN_OFFERS_SQL = text(
-    """
+    f"""
     SELECT r.recommendation_id,
            r.expires_at,
            c.name          AS campaign_name,
@@ -885,6 +904,7 @@ _OPEN_OFFERS_SQL = text(
        AND r.recommendation_id = ANY(CAST(:ids AS uuid[]))
        AND r.response_status IN ('PENDING', 'SNOOZE')
        AND r.expires_at > now()
+       AND NOT {_CATEGORY_EXCLUDED_SQL}
     """
 )
 
@@ -1009,3 +1029,88 @@ async def notifications_inbox(
     # Новые первыми; офферы без времени доставки — в конце, в порядке очереди.
     notifications.sort(key=lambda n: n.delivered_at or _NEVER, reverse=True)
     return MobileNotificationsResponse(user_id=user_id, notifications=notifications)
+
+
+# ---------------------------------------------------------------------------
+# 6) /v1/mobile/categories/{user_id} — от каких категорий клиент отказался
+# ---------------------------------------------------------------------------
+# Источник правила R1 recommendation_api. Отказ касается только новых
+# предложений: принятый оффер действует, покупка по нему оплачивается.
+_EXCLUDED_CATEGORIES_SQL = text(
+    "SELECT mcc_code FROM user_category_exclusions WHERE user_id = :uid"
+)
+_EXCLUDE_CATEGORY_SQL = text(
+    """
+    INSERT INTO user_category_exclusions (user_id, mcc_code)
+    VALUES (:uid, :mcc)
+    ON CONFLICT DO NOTHING
+    """
+)
+_RETURN_CATEGORY_SQL = text(
+    "DELETE FROM user_category_exclusions WHERE user_id = :uid AND mcc_code = :mcc"
+)
+
+
+@router.get(
+    "/categories/{user_id}",
+    response_model=CashbackCategoriesResponse,
+)
+async def cashback_categories(
+    request: Request,
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> CashbackCategoriesResponse:
+    """Все категории, по которым бывают предложения, с отметкой об отказе."""
+    state = request.app.state
+    async with state.db_engine.connect() as conn:
+        rows = (await conn.execute(_EXCLUDED_CATEGORIES_SQL, {"uid": user_id})).fetchall()
+    excluded = {row.mcc_code for row in rows}
+    return CashbackCategoriesResponse(
+        user_id=user_id,
+        categories=[
+            CashbackCategory(
+                mcc_code=mcc,
+                category_name=info.name,
+                category_icon_url=icon_url(state.settings.cdn_base_url, mcc),
+                excluded=mcc in excluded,
+            )
+            for mcc, info in MCC_CATALOG.items()
+        ],
+    )
+
+
+@router.put(
+    "/categories/{user_id}/excluded/{mcc_code}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+)
+async def exclude_category(
+    request: Request,
+    mcc_code: str = Path(pattern="^[0-9]{4}$"),
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> None:
+    """Больше не предлагать категорию. Повторный запрос ничего не меняет."""
+    if mcc_code not in MCC_CATALOG:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="unknown category")
+    try:
+        async with request.app.state.db_engine.begin() as conn:
+            await conn.execute(_EXCLUDE_CATEGORY_SQL, {"uid": user_id, "mcc": mcc_code})
+    except IntegrityError as exc:
+        # Внешний ключ: токен действителен, а такого клиента в БД нет.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="customer not found"
+        ) from exc
+
+
+@router.delete(
+    "/categories/{user_id}/excluded/{mcc_code}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+)
+async def return_category(
+    request: Request,
+    mcc_code: str = Path(pattern="^[0-9]{4}$"),
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> None:
+    """Снова предлагать категорию. Она не была исключена — тоже 204."""
+    async with request.app.state.db_engine.begin() as conn:
+        await conn.execute(_RETURN_CATEGORY_SQL, {"uid": user_id, "mcc": mcc_code})

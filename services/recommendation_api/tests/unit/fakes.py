@@ -105,6 +105,8 @@ class FakeEngine:
     lookup_error: Exception | None = None
     # users.segment_id клиента (B32) — столбец user_segment_id каждой строки.
     user_segment_id: int | None = None
+    # Категории, от которых клиент отказался (R1) — столбец excluded_by_user.
+    excluded_mccs: frozenset[str] = frozenset()
 
     def connect(self):
         return _FakeConn(self)
@@ -133,7 +135,11 @@ class _FakeConn:
                 raise self.engine.lookup_error
             return _Result(
                 [
-                    {**r, "user_segment_id": self.engine.user_segment_id}
+                    {
+                        **r,
+                        "user_segment_id": self.engine.user_segment_id,
+                        "excluded_by_user": r["mcc_code"] in self.engine.excluded_mccs,
+                    }
                     for r in rows
                     if r["mcc_code"] in params["mccs"]
                 ]

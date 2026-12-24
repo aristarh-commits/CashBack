@@ -253,6 +253,8 @@ def test_campaign_foreign_keys_delete_rules(pg):
         "user_segments.user_id": "c",
         # 013: находка сверки живёт, пока жив оффер
         "unpaid_purchases.recommendation_id": "c",
+        # 019: отказы от категорий уходят вместе с клиентом
+        "user_category_exclusions.user_id": "c",
     }
 
 

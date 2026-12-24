@@ -10,7 +10,9 @@ httpx.MockTransport, Redis — настоящий (активация приня
 * не показывается: срок не прошёл, кампания больше не положена, MCC уже
   есть в свежей выдаче (тогда — позже), нет свободных мест в top_k;
 * sweep переводит открытые офферы с истёкшим сроком в EXPIRED, не трогая
-  остальные; отклик на них — 410.
+  остальные; отклик на них — 410;
+* категория, от которой клиент отказался: её офферы скрыты, но не закрыты, а
+  принятый до отказа действует.
 
 Инфраструктура (БД на alembic head, Redis) — tests/integration/conftest.py.
 """
@@ -537,3 +539,104 @@ async def test_first_request_after_a_redis_restart_succeeds(stack):
     async with killer:
         await killer.execute_command("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes")
     assert await redis.ping()
+
+
+# ---------------------------------------------------------------------------
+# Исключённые категории (R1)
+# ---------------------------------------------------------------------------
+async def _switch(stack, uid, method: str, mcc: str) -> httpx.Response:
+    async with _client(stack, uid) as ac:
+        return await ac.request(method, f"/v1/mobile/categories/{uid}/excluded/{mcc}")
+
+
+async def _excluded(stack, uid) -> set[str]:
+    async with _client(stack, uid) as ac:
+        resp = await ac.get(f"/v1/mobile/categories/{uid}")
+    assert resp.status_code == 200, resp.text
+    return {c["mcc_code"] for c in resp.json()["categories"] if c["excluded"]}
+
+
+async def test_customer_switches_categories_off_and_on(stack):
+    from app.mcc_registry import MCC_CATALOG
+
+    uid, neighbour = await _user(stack), await _user(stack)
+    async with _client(stack, uid) as ac:
+        body = (await ac.get(f"/v1/mobile/categories/{uid}")).json()
+    assert [c["mcc_code"] for c in body["categories"]] == list(MCC_CATALOG)
+    assert not any(c["excluded"] for c in body["categories"])
+    assert body["categories"][0]["category_name"] == "Продукты"
+    assert body["categories"][0]["category_icon_url"].endswith("/groceries.png")
+
+    for mcc in ("7995", "5921", "7995"):  # повтор ничего не меняет
+        resp = await _switch(stack, uid, "PUT", mcc)
+        assert (resp.status_code, resp.content) == (204, b"")
+    assert await _excluded(stack, uid) == {"7995", "5921"}
+    assert await _excluded(stack, neighbour) == set()
+
+    for _ in range(2):
+        assert (await _switch(stack, uid, "DELETE", "7995")).status_code == 204
+    assert await _excluded(stack, uid) == {"5921"}
+
+
+async def test_only_known_categories_of_existing_customers_are_excluded(stack):
+    uid = await _user(stack)
+    unknown = await _switch(stack, uid, "PUT", "0001")
+    assert (unknown.status_code, unknown.json()["detail"]) == (404, "unknown category")
+    for malformed in ("541", "54111", "abcd"):
+        assert (await _switch(stack, uid, "PUT", malformed)).status_code == 422
+    assert await _excluded(stack, uid) == set()
+
+    stranger = await _switch(stack, uuid.uuid4(), "PUT", "5411")
+    assert (stranger.status_code, stranger.json()["detail"]) == (404, "customer not found")
+
+
+async def test_offers_of_an_excluded_category_are_hidden_until_it_is_back(stack):
+    import json
+
+    uid = await _user(stack)
+    snoozed = await _offer(stack, uid, await _campaign(stack, "5812"), "5812")
+    kept = await _offer(stack, uid, await _campaign(stack, "5814"), "5814")
+    pushed = await _pending(stack, uid, await _campaign(stack, "5812"), "5812")
+    entry = json.dumps({"recommendation_id": pushed, "mcc_code": "5812"})
+    await stack["app"].state.redis.lpush(f"in_app_queue:{uid}", entry)
+
+    async def inbox() -> list[str]:
+        async with _client(stack, uid) as ac:
+            resp = await ac.get(f"/v1/mobile/notifications/{uid}")
+        assert resp.status_code == 200, resp.text
+        return [n["recommendation_id"] for n in resp.json()["notifications"]]
+
+    # Отказы другого клиента ничего здесь не скрывают.
+    neighbour = await _user(stack)
+    for mcc in ("5812", "5814"):
+        assert (await _switch(stack, neighbour, "PUT", mcc)).status_code == 204
+    assert await inbox() == [pushed]
+    assert (await _switch(stack, uid, "PUT", "5812")).status_code == 204
+    assert [i["recommendation_id"] for i in await _get(stack, uid)] == [kept]
+    assert await inbox() == []
+    # Напоминание не израсходовано, офферы не закрыты.
+    assert (await _row(stack, snoozed)).snoozed_until is not None
+    assert (await _row(stack, pushed)).status == "PENDING"
+
+    assert (await _switch(stack, uid, "DELETE", "5812")).status_code == 204
+    assert [i["recommendation_id"] for i in await _get(stack, uid)] == [snoozed]
+    assert await inbox() == [pushed]
+
+
+async def test_offer_accepted_before_the_exclusion_stays_active(stack):
+    uid = await _user(stack)
+    rid = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    accepted = await _respond(stack, uid, rid, "ACCEPTED")
+    assert accepted.status_code == 200, accepted.text
+
+    assert (await _switch(stack, uid, "PUT", "5411")).status_code == 204
+    assert (await _row(stack, rid)).status == "ACCEPTED"
+    assert await stack["app"].state.redis.exists(accepted.json()["accepted_offer_key"]) == 1
+
+
+async def test_offer_still_on_the_screen_can_be_answered(stack):
+    """Клиент отказался от категории, а карточка оффера осталась открытой."""
+    uid = await _user(stack)
+    rid = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
+    assert (await _switch(stack, uid, "PUT", "5411")).status_code == 204
+    assert (await _respond(stack, uid, rid, "ACCEPTED")).status_code == 200

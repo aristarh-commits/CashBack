@@ -37,6 +37,20 @@ class MobileRecommendationsResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+class CashbackCategory(BaseModel):
+    mcc_code: str
+    category_name: str
+    category_icon_url: str
+    # Клиент отказался от категории: предложений по ней не будет.
+    excluded: bool
+
+
+class CashbackCategoriesResponse(BaseModel):
+    user_id: uuid.UUID
+    categories: list[CashbackCategory]
+
+
+# ---------------------------------------------------------------------------
 class RespondAction(str, Enum):
     ACCEPTED = "ACCEPTED"
     DECLINED = "DECLINED"

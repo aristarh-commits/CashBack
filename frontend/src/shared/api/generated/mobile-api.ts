@@ -109,6 +109,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mobile/categories/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cashback Categories
+         * @description Все категории, по которым бывают предложения, с отметкой об отказе.
+         */
+        get: operations["cashback_categories_v1_mobile_categories__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mobile/categories/{user_id}/excluded/{mcc_code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Exclude Category
+         * @description Больше не предлагать категорию. Повторный запрос ничего не меняет.
+         */
+        put: operations["exclude_category_v1_mobile_categories__user_id__excluded__mcc_code__put"];
+        post?: never;
+        /**
+         * Return Category
+         * @description Снова предлагать категорию. Она не была исключена — тоже 204.
+         */
+        delete: operations["return_category_v1_mobile_categories__user_id__excluded__mcc_code__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mobile/notifications/{user_id}": {
         parameters: {
             query?: never;
@@ -182,6 +226,27 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /** CashbackCategoriesResponse */
+        CashbackCategoriesResponse: {
+            /** Categories */
+            categories: components["schemas"]["CashbackCategory"][];
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
+        /** CashbackCategory */
+        CashbackCategory: {
+            /** Category Icon Url */
+            category_icon_url: string;
+            /** Category Name */
+            category_name: string;
+            /** Excluded */
+            excluded: boolean;
+            /** Mcc Code */
+            mcc_code: string;
         };
         /** CashbackHistoryItem */
         CashbackHistoryItem: {
@@ -546,6 +611,97 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CashbackHistoryResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cashback_categories_v1_mobile_categories__user_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashbackCategoriesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exclude_category_v1_mobile_categories__user_id__excluded__mcc_code__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mcc_code: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    return_category_v1_mobile_categories__user_id__excluded__mcc_code__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mcc_code: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

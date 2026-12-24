@@ -262,7 +262,13 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
            e.end_date,
            -- B32: сегмент клиента для R7 — из users (в feature store его нет).
            (SELECT u.segment_id FROM users u
-             WHERE u.user_id = CAST(:user_id AS uuid)) AS user_segment_id
+             WHERE u.user_id = CAST(:user_id AS uuid)) AS user_segment_id,
+           -- R1: от категории клиент отказался в приложении. Тем же запросом:
+           -- отказ действует со следующей выдачи, а если его не прочитать,
+           -- не будет и кампаний.
+           EXISTS (SELECT 1 FROM user_category_exclusions x
+                    WHERE x.user_id = CAST(:user_id AS uuid)
+                      AND x.mcc_code = m.mcc_code) AS excluded_by_user
       FROM unnest(CAST(:mccs AS text[])) AS m(mcc_code)
      CROSS JOIN LATERAL (
            SELECT ec.*
@@ -438,6 +444,8 @@ async def _recommend(
         state.db_engine, user_id, candidates, amount=transaction_amount, channel=channel
     )
 
+    excluded_mccs = frozenset(mcc for mcc, c in campaigns.items() if c.get("excluded_by_user"))
+
     accepted: list[RecommendationItem] = []
     considered = 0
     for idx in order:
@@ -463,6 +471,7 @@ async def _recommend(
             user_segment_id=_user_segment(campaign, features),
             transaction_amount=transaction_amount,
             channel=channel,
+            excluded_mccs=excluded_mccs,
             campaign=campaign,
             redis=state.redis,
             db=state.db_engine,
