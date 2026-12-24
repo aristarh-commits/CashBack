@@ -1,7 +1,8 @@
 """cashback_daily_etl — chapter 3.1, listing 3.3.
 
 Runs daily at 02:00, drains the previous 24h of Kafka events, validates &
-cleanses them, loads into ClickHouse, and recomputes RFM features.
+cleanses them, loads into ClickHouse, and recomputes RFM features net of the
+refunds transaction_listener recorded.
 
 Kafka offsets are committed by a dedicated task, ``commit_kafka_offsets``,
 only after ``load_to_clickhouse`` succeeded: extract records the offsets
@@ -245,9 +246,26 @@ def cashback_daily_etl() -> None:
             "quarantine_files": loader.quarantine_files,
         }
 
-    # ---------- 5) compute RFM features ------------------------------
+    # ---------- 5) refunds: Postgres -> ClickHouse --------------------
     @task(on_failure_callback=_alert_on_failure)
-    def compute_rfm_features(_loaded: dict) -> int:
+    def load_refunds() -> int:
+        import clickhouse_connect
+        from app import refunds
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        ch = clickhouse_connect.get_client(
+            host=cfg.clickhouse_host,
+            port=cfg.clickhouse_http_port,
+            username=cfg.clickhouse_user,
+            password=cfg.clickhouse_password,
+            database=cfg.clickhouse_db,
+        )
+        return refunds.load_refunds(ch, cfg.postgres_dsn)
+
+    # ---------- 5a) compute RFM features -----------------------------
+    @task(on_failure_callback=_alert_on_failure)
+    def compute_rfm_features(_loaded: dict, _refunds: int) -> int:
         import clickhouse_connect
         import redis
         from app.feature_eng import RFMComputer
@@ -394,7 +412,7 @@ def cashback_daily_etl() -> None:
     manifest = extract_transactions(lag)
     cleansed = validate_and_cleanse(manifest)
     loaded = load_to_clickhouse(cleansed)
-    update_rfm_scores(compute_rfm_features(loaded))
+    update_rfm_scores(compute_rfm_features(loaded, load_refunds()))
     find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
     note_load(committed)

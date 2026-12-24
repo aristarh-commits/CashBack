@@ -286,7 +286,7 @@ CashBack/
 │   └── templates/                # Deployment / Service / HPA per service
 ├── infrastructure/
 │   ├── postgres/init/01-init-databases.sh
-│   ├── clickhouse/migrations/    # transactions_raw, user_rfm_features, buffer
+│   ├── clickhouse/migrations/    # transactions_raw, user_rfm_features, buffer, refunds
 │   └── kafka/schemas/transaction_event.avsc  # listing 1
 ├── scripts/
 │   ├── init_db.sh                # idempotent PG + CH migrations
@@ -687,8 +687,12 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
 Проверить на стенде: `docker exec cashback-tx-simulator python -m app.simulator
 refund <transaction_id> <user_id> <сумма>`.
 
-В ClickHouse возвращённая покупка остаётся: аналитика покупок, RFM и признаки
-модели возвратов не видят.
+**Признаки клиента.** Ночной ETL забирает возвраты в ClickHouse и считает
+RFM-признаки, а по ним `users.rfm_score` и рекомендации, только по тому, что
+клиент оставил себе. Частично возвращённая покупка входит оставшейся суммой,
+возвращённая целиком — не входит вовсе. Клиент, вернувший всё, выглядит как тот,
+кто ничего не купил. Сами покупки в `transactions_raw` не меняются, за вычетом
+возвратов их показывает представление `purchases_net`.
 
 ### Ночной запуск ETL
 
@@ -700,7 +704,7 @@ DAG `cashback_daily_etl` идёт раз в сутки, в 02:00 UTC. Кажды
 | Этап | Что отстаёт, пока он не прошёл |
 |------|--------------------------------|
 | `load` | новых покупок нет в ClickHouse: отстают аналитика, признаки и сверка |
-| `features` | RFM-признаки модели и `users.rfm_score`, по которому кампании отбирают клиентов |
+| `features` | возвраты в признаках, RFM-признаки модели и `users.rfm_score`, по которому кампании отбирают клиентов |
 | `reconcile` | покупки без кэшбэка не ищутся, `UnpaidPurchasesFound` молчит |
 | `quarantine` | число отложенных записей старое, `EtlRecordsSetAside` может молчать |
 | `cleanup` | старые файлы не удаляются, том ETL заполняется |

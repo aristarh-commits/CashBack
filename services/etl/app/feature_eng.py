@@ -76,6 +76,8 @@ def _amt_cols(codes: Iterable[str]) -> str:
     return ",\n    ".join(f"sumIf(amount, mcc_code = '{m}') AS amt_{m}" for m in codes)
 
 
+# purchases_net — покупки за вычетом возвращённого. Возвращённая целиком
+# (amount = 0) не в счёт: ни в числе покупок, ни в «последней покупке».
 RFM_QUERY: str = f"""
 SELECT
     user_id,
@@ -89,8 +91,9 @@ SELECT
     {_freq_cols(TOP50_MCC)},
     {_amt_cols(TOP50_MCC)},
     dateDiff('month', min(transaction_date), now())                     AS tenure_months
-FROM transactions_raw
+FROM purchases_net
 WHERE transaction_date >= now() - INTERVAL {{window_days}} DAY
+  AND amount > 0
 GROUP BY user_id
 """.strip()
 
@@ -98,13 +101,19 @@ GROUP BY user_id
 # Клиенты без покупок в окне в RFM_QUERY не попадают, и без этой строки за ними
 # навсегда остались бы признаки последнего активного дня: модель и RFM-фильтр
 # кампаний видели бы ушедшего клиента «свежим». Счётчики — 0 (DEFAULT столбцов).
+# Вернувший все покупки до одной — такой же: давность у него считается от первой
+# из них, но не меньше окна, как у всех, кто в окне ничего не купил.
 INACTIVE_USERS_SQL: str = """
 INSERT INTO user_rfm_features (user_id, recency_days)
-SELECT user_id, dateDiff('day', max(transaction_date), now())
-FROM transactions_raw
+SELECT
+    user_id,
+    if(countIf(amount > 0) > 0,
+       dateDiff('day', maxIf(transaction_date, amount > 0), now()),
+       greatest(dateDiff('day', min(transaction_date), now()), {window_days}))
+FROM purchases_net
 WHERE user_id IN (SELECT user_id FROM user_rfm_features)
 GROUP BY user_id
-HAVING max(transaction_date) < now() - INTERVAL {window_days} DAY
+HAVING countIf(amount > 0 AND transaction_date >= now() - INTERVAL {window_days} DAY) = 0
 """.strip()
 
 

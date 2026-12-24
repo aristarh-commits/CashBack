@@ -52,12 +52,16 @@ def test_service_dsn_becomes_psycopg2(dsn):
     assert migrate.psycopg2_url(dsn) == "postgresql+psycopg2://u:p%40ss@db:5432/x"
 
 
+# Файлы применяются при каждом выкате: повтор не должен падать.
+REPEATABLE = ("CREATE TABLE IF NOT EXISTS", "CREATE OR REPLACE VIEW")
+
+
 def test_sql_files_split_into_statements():
     # В комментарии 003 есть «;» — это не граница оператора.
     for path in sorted(CLICKHOUSE_SQL.glob("*.sql")):
         statements = migrate.sql_statements(path.read_text(encoding="utf-8"))
         assert len(statements) == 1, path.name
-        assert statements[0].startswith("CREATE TABLE IF NOT EXISTS"), path.name
+        assert statements[0].startswith(REPEATABLE), path.name
 
 
 @pytest.mark.integration
@@ -164,6 +168,6 @@ def test_clickhouse_gets_one_statement_per_request(fresh_dsn):
     assert done.returncode == 0, done.stdout + done.stderr
     assert {user for _, user, _ in seen} == {"etl"}
     assert [q for _, _, q in seen][:2] == ["SELECT 1", "CREATE DATABASE IF NOT EXISTS bank"]
-    tables = [(path, q) for path, _, q in seen if q.startswith("CREATE TABLE")]
-    assert len(tables) == len(list(CLICKHOUSE_SQL.glob("*.sql")))
-    assert {path for path, _ in tables} == {"/?database=bank"}
+    created = [(path, q) for path, _, q in seen if q.startswith(REPEATABLE)]
+    assert len(created) == len(list(CLICKHOUSE_SQL.glob("*.sql")))
+    assert {path for path, _ in created} == {"/?database=bank"}

@@ -592,8 +592,9 @@ SELECT
     {freq_cols},
     {amt_cols},
     toUInt16(dateDiff('month', min(transaction_date), now()))            AS tenure_months
-FROM transactions_raw
+FROM purchases_net
 WHERE transaction_date >= now() - INTERVAL 90 DAY
+  AND amount > 0
 GROUP BY user_id
 """.strip()
 

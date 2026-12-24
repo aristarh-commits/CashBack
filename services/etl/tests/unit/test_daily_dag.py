@@ -21,6 +21,7 @@ from app import (
     kafka_consumer,
     quarantine,
     reconcile,
+    refunds,
     rfm_score,
     stages,
     staging_cleanup,
@@ -63,6 +64,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(kafka_consumer, "SchemaRegistryClient", lambda conf: registry)
     monkeypatch.setattr(kafka_consumer, "AvroDeserializer", FakeAvroDeserializer)
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **_kw: ch)
+    monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
@@ -187,6 +189,21 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"compute_rfm_features", "update_rfm_scores"}
+    assert set(env.stages) == set(stages.STAGES) - {"features"}
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
+
+
+def test_features_wait_for_the_refunds(nodes, env, monkeypatch):
+    """Without them returned purchases would be back in the features for a day."""
+    assert nodes["compute_rfm_features"].upstream() == {"load_to_clickhouse", "load_refunds"}
+    env.kafka.batches = [_batch(_records(2))]
+
+    def boom(_ch, _dsn):
+        raise RuntimeError("postgres down")
+
+    monkeypatch.setattr(refunds, "load_refunds", boom)
+    _results, failed = _run(nodes, LAG)
+    assert failed == {"load_refunds", "compute_rfm_features", "update_rfm_scores"}
     assert set(env.stages) == set(stages.STAGES) - {"features"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 

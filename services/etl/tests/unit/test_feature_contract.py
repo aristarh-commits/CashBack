@@ -14,10 +14,9 @@ from pathlib import Path
 
 from app.feature_eng import RFM_QUERY, TOP50_MCC
 
-RFM_DDL = (
-    Path(__file__).resolve().parents[4]
-    / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql"
-)
+REPO = Path(__file__).resolve().parents[4]
+RFM_DDL = REPO / "infrastructure/clickhouse/migrations/002_create_user_rfm_features.sql"
+SEEDER = REPO / "scripts/seed_demo_data.py"
 
 
 def _ddl_columns() -> list[str]:
@@ -29,7 +28,7 @@ def _ddl_columns() -> list[str]:
 
 
 def _query_columns() -> list[str]:
-    select = RFM_QUERY.split("FROM transactions_raw")[0]
+    select = RFM_QUERY.split("FROM purchases_net")[0]
     return ["user_id"] + re.findall(r"\bAS\s+([a-z_][a-z0-9_]*)", select)
 
 
@@ -43,3 +42,11 @@ def test_per_mcc_features_cover_top50():
     cols = set(_query_columns())
     assert {f"freq_{m}" for m in TOP50_MCC} <= cols
     assert {f"amt_{m}" for m in TOP50_MCC} <= cols
+
+
+def test_demo_seeder_counts_the_same_purchases():
+    """Сидер считает признаки своей копией запроса: иначе первая же ночь после
+    демо-данных изменила бы их сама собой."""
+    source = RFM_QUERY[RFM_QUERY.index("FROM ") :].format(window_days=90)
+    assert "purchases_net" in source and "amount > 0" in source
+    assert source in SEEDER.read_text(encoding="utf-8")
