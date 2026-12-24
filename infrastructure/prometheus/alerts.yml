@@ -156,6 +156,32 @@ groups:
             заблокировано (двухусловный критерий), требуется переобучение
             на свежих данных.
 
+      # Обучение — раз в неделю (понедельник, 03:00 UTC), сутки — запас.
+      - alert: ModelTrainingOverdue
+        expr: time() - max(ml_training_last_timestamp_seconds) > 8 * 86400
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Модель рекомендаций не обучалась {{ $value | humanizeDuration }}"
+          description: >-
+            Еженедельное обучение упало или не запускалось: рекомендации работают
+            на старой модели. Причина — в журнале последнего Job ml-training; что
+            делать — README, раздел «Переобучение модели».
+
+      - alert: ModelRejected
+        expr: max by (reason) (ml_training_rejected) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Новая модель забракована: {{ $labels.reason }}"
+          description: >-
+            Обучение прошло, но проверка качества не пустила модель в работу,
+            осталась прежняя. Что значит причина и что делать — README, раздел
+            «Переобучение модели». Гаснет после удачного обучения или ручного
+            промоушена.
+
   - name: cashback-liveness
     rules:
       - alert: ServiceDown

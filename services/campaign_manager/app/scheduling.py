@@ -9,6 +9,8 @@
   yet (``etl_quarantine_open``, written by the ETL);
 * ``export-etl-stages`` — when every stage of the nightly ETL last succeeded
   (``etl_stage_success``, written by the ETL);
+* ``export-ml-training`` — when the ranking model was last trained and whether the
+  gates rejected it (``ml_training_status``, written by ml_training);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
 * ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
@@ -93,6 +95,17 @@ ETL_STAGE_SUCCESS = Gauge(
     "etl_stage_last_success_timestamp_seconds",
     "When the stage of the nightly ETL last succeeded",
     ["stage"],
+)
+# Еженедельное обучение модели: отметка стареет, если оно упало или его не было.
+ML_TRAINED = Gauge(
+    "ml_training_last_timestamp_seconds",
+    "When the ranking model was last trained",
+)
+# Серия есть, только пока забракован последний кандидат.
+ML_REJECTED = Gauge(
+    "ml_training_rejected",
+    "1 while the last trained model is rejected by the promotion gates",
+    ["reason"],
 )
 # Только разошедшиеся кампании: нет серий — журнал и бюджеты сходятся.
 LEDGER_DRIFT = Gauge(
@@ -232,6 +245,19 @@ async def export_etl_stages(db_engine: Any) -> int:
     return len(rows)
 
 
+async def export_ml_training(db_engine: Any) -> int:
+    async with db_engine.connect() as conn:
+        rows = (
+            await conn.execute(text("SELECT trained_at, outcome, rejected FROM ml_training_status"))
+        ).all()
+    ML_REJECTED.clear()
+    for row in rows:
+        ML_TRAINED.set(row.trained_at.timestamp())
+        if row.rejected:
+            ML_REJECTED.labels(reason=row.outcome).set(1)
+    return len(rows)
+
+
 # Один запрос — один снимок: начисление и budget_spent меняются одной
 # транзакцией, поэтому начисления «в полёте» расхождения не дают.
 LEDGER_DRIFT_SQL = text(
@@ -351,6 +377,7 @@ class CampaignScheduler:
             ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),
             ("export-etl-quarantine", lambda: export_etl_quarantine(self._db), every),
             ("export-etl-stages", lambda: export_etl_stages(self._db), every),
+            ("export-ml-training", lambda: export_ml_training(self._db), every),
             (
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),
