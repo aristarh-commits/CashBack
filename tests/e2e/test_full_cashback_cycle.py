@@ -483,11 +483,11 @@ async def test_full_cashback_cycle():
             cur.execute(
                 "SELECT EXISTS (SELECT 1 FROM ab_experiments WHERE status = 'ACTIVE'), "
                 "       ARRAY(SELECT event_type::text FROM ab_events "
-                "              WHERE recommendation_id = %s ORDER BY event_type)",
+                "              WHERE recommendation_id = %s ORDER BY 1)",
                 (rec_id,),
             )
             experiment_runs, events = cur.fetchone()
-            assert events == (["IMPRESSION", "CONVERSION"] if experiment_runs else [])
+            assert events == (["CONVERSION", "IMPRESSION"] if experiment_runs else [])
 
             # The offer is answered once: a repeat cannot re-arm it (B13).
             again = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=customer)
