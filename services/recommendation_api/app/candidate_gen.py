@@ -27,6 +27,11 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 
+# Alcohol, tobacco, gambling: never recommended to anyone, even when the model
+# ranks them high. The same list is in mobile_api and campaign_manager
+# (test_reference_mcc_vocabulary there compares the three).
+NOT_OFFERED_MCC: tuple[str, ...] = ("5921", "5993", "7995")
+
 # Default popular MCC fallback — overlaps with the explicit weights in the
 # TX simulator so cold-start users get a reasonable list out of the box.
 POPULAR_FALLBACK: tuple[str, ...] = (
@@ -38,7 +43,6 @@ POPULAR_FALLBACK: tuple[str, ...] = (
     "5311",
     "5814",
     "5651",
-    "5921",
     "5942",
     "4111",
     "4121",
@@ -169,7 +173,8 @@ class CandidateGenerator:
         return list(self._popular[:k])
 
     def retrieve(self, user_id: str, k: int = 20) -> list[str]:
-        """Return the top-``k`` candidate MCC codes for ``user_id``.
+        """Return the top-``k`` candidate MCC codes for ``user_id``,
+        without ``NOT_OFFERED_MCC``.
 
         Cold-start path: returns the configured popular fallback.
         """
@@ -183,9 +188,10 @@ class CandidateGenerator:
         vec = self._user_emb[idx : idx + 1].copy()
         # Normalise to match the FAISS index that uses inner-product search.
         faiss.normalize_L2(vec)
-        n = min(k, self._index.ntotal)
+        n = min(k + len(NOT_OFFERED_MCC), self._index.ntotal)
         _scores, ids = self._index.search(vec, n)
-        return [self._items[i] for i in ids[0] if 0 <= i < len(self._items)]
+        found = [self._items[i] for i in ids[0] if 0 <= i < len(self._items)]
+        return [mcc for mcc in found if mcc not in NOT_OFFERED_MCC][:k]
 
 
 def latest_finished_run_id(mlflow_client: Any, experiment: str) -> str | None:

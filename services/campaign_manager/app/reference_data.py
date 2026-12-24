@@ -41,3 +41,8 @@ MCC_CATEGORIES: list[dict[str, str]] = [
     {"code": "5814", "name": "Фастфуд", "icon": "sandwich"},
     {"code": "5942", "name": "Книги", "icon": "book-open"},
 ]
+
+# Алкоголь, табак, азартные игры: не предлагаются никому, поэтому и кампанию на
+# них создать нельзя (CampaignCreate). Тот же список — в recommendation_api и
+# mobile_api; совпадение держит test_reference_mcc_vocabulary.
+NOT_OFFERED_MCC: tuple[str, ...] = ("5921", "5993", "7995")

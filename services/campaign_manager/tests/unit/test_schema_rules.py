@@ -32,6 +32,10 @@ def _tier(lo, hi, rate="5"):
         ({"rate_tiers": [_tier("0", "600"), _tier("500", None)]}, "must not overlap"),
         ({"allowed_channels": ["PIGEON"]}, "unknown channel"),
         ({"mcc_codes": ["54"]}, "must be 4 digits"),
+        # Алкоголь, табак, азартные игры — и вместе с обычной категорией.
+        ({"mcc_codes": ["5921"]}, "not offered for mcc_code '5921'"),
+        ({"mcc_codes": ["5411", "5993"]}, "not offered for mcc_code '5993'"),
+        ({"mcc_codes": ["7995"]}, "not offered for mcc_code '7995'"),
         ({"end_date": NOW}, "end_date must be strictly after"),
         ({"min_tx_amounts": {"5812": "10"}}, "not in mcc_codes"),
     ],

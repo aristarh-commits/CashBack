@@ -107,7 +107,7 @@ READY_TIMEOUT_S = float(os.getenv("E2E_READY_TIMEOUT_S", "120"))
 # rate, then the later start): the test campaign starts later than the seeded
 # ones, so it wins every MCC except those where a seeded campaign pays more
 # than 5 % (5812, 5912, 7011 — when it targets the user's segment). The other
-# 17 MCCs belong to the test campaign: its offer is among the top 5.
+# 16 MCCs belong to the test campaign: its offer is among the top 5.
 CAMPAIGN_MCCS = [
     "5411",
     "5812",
@@ -117,7 +117,6 @@ CAMPAIGN_MCCS = [
     "5311",
     "5814",
     "5651",
-    "5921",
     "5942",
     "4111",
     "4121",

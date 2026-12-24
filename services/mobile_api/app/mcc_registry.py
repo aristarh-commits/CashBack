@@ -32,7 +32,7 @@ MCC_CATALOG: dict[str, MccInfo] = {
     "5651": MccInfo("Одежда", "apparel", "Магазины одежды для всей семьи."),
     "5732": MccInfo("Электроника", "electronics", "Цифровая техника и электроника."),
     "5942": MccInfo("Книги", "book", "Книги и канцелярские товары."),
-    "5921": MccInfo("Алкоголь", "alcohol", "Только при наличии согласия на категорию."),
+    "5921": MccInfo("Алкоголь", "alcohol", "Кэшбэк по этой категории не предлагается."),
     "5462": MccInfo("Пекарни", "bakery", "Хлеб, выпечка и десерты."),
     "4111": MccInfo("Транспорт", "transit", "Городской общественный транспорт."),
     "4121": MccInfo("Такси", "taxi", "Поездки на такси через приложения."),
@@ -46,7 +46,7 @@ MCC_CATALOG: dict[str, MccInfo] = {
     "7211": MccInfo("Прачечные", "default", "Стирка и уход за одеждой."),
     "7230": MccInfo("Салоны красоты", "default", "Парикмахерские и салоны красоты."),
     "7538": MccInfo("Автосервис", "default", "Ремонт и обслуживание автомобилей."),
-    "7995": MccInfo("Азартные игры", "default", "Только при наличии согласия на категорию."),
+    "7995": MccInfo("Азартные игры", "default", "Кэшбэк по этой категории не предлагается."),
     "8011": MccInfo("Врачи", "default", "Приём врачей и медицинские услуги."),
     "8021": MccInfo("Стоматология", "default", "Услуги стоматологов."),
     "8062": MccInfo("Больницы", "default", "Услуги больниц и клиник."),
@@ -56,7 +56,7 @@ MCC_CATALOG: dict[str, MccInfo] = {
         "Благотворительность", "default", "Пожертвования благотворительным организациям."
     ),
     "8999": MccInfo("Профуслуги", "default", "Услуги специалистов и консультантов."),
-    "5993": MccInfo("Табак", "default", "Только при наличии согласия на категорию."),
+    "5993": MccInfo("Табак", "default", "Кэшбэк по этой категории не предлагается."),
     "5995": MccInfo("Зоотовары", "default", "Товары и корм для животных."),
     "5970": MccInfo("Товары для творчества", "default", "Материалы для творчества и рукоделия."),
     "5945": MccInfo("Игрушки и хобби", "default", "Игрушки, игры и товары для хобби."),
@@ -74,6 +74,16 @@ MCC_CATALOG: dict[str, MccInfo] = {
     "5331": MccInfo("Универсамы", "department", "Магазины товаров широкого ассортимента."),
     "5300": MccInfo("Оптовые клубы", "department", "Покупки в магазинах мелкого опта."),
     "4511": MccInfo("Авиабилеты", "default", "Билеты на самолёт."),
+}
+
+# Alcohol, tobacco, gambling: not offered to anyone. They stay in the catalog for
+# the names in the accrual history. The same list is in recommendation_api and
+# campaign_manager (test_reference_mcc_vocabulary there compares the three).
+NOT_OFFERED_MCC: tuple[str, ...] = ("5921", "5993", "7995")
+
+# What the customer chooses from.
+OFFERED_CATEGORIES: dict[str, MccInfo] = {
+    mcc: info for mcc, info in MCC_CATALOG.items() if mcc not in NOT_OFFERED_MCC
 }
 
 DEFAULT_INFO = MccInfo(

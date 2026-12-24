@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.clients.recommendation_client import CircuitBreakerOpen, UpstreamClientError
 from app.config import get_settings
-from app.mcc_registry import MCC_CATALOG, icon_url, lookup
+from app.mcc_registry import NOT_OFFERED_MCC, OFFERED_CATEGORIES, icon_url, lookup
 from app.schemas import (
     CashbackBalance,
     CashbackCategoriesResponse,
@@ -130,15 +130,18 @@ def _trim(text_value: str, max_len: int = 140) -> str:
     return text_value[: max_len - 1].rstrip() + "…"
 
 
-# R1: клиент отказался от категории оффера ``r``. Новых офферов по ней не даёт
-# recommendation_api; здесь скрываются уже созданные — отложенные и входящие.
-# Они не закрываются: клиент вернёт категорию — появятся снова (если срок не
-# истёк), а ответить на оффер, оставшийся на экране, можно и так.
-_CATEGORY_EXCLUDED_SQL = """
-    EXISTS (SELECT 1
-              FROM user_category_exclusions x
-             WHERE x.user_id = r.user_id
-               AND x.mcc_code = r.mcc_code)
+# Категорию оффера ``r`` не предлагают никому (NOT_OFFERED_MCC) или от неё
+# отказался сам клиент (R1). Новых офферов по ней не даёт recommendation_api;
+# здесь скрываются уже созданные — отложенные и входящие. Они не закрываются:
+# клиент вернёт категорию — появятся снова (если срок не истёк), а ответить на
+# оффер, оставшийся на экране, можно и так.
+_NOT_OFFERED_SQL = ", ".join(f"'{mcc}'" for mcc in NOT_OFFERED_MCC)
+_CATEGORY_HIDDEN_SQL = f"""
+    (r.mcc_code IN ({_NOT_OFFERED_SQL})
+     OR EXISTS (SELECT 1
+                  FROM user_category_exclusions x
+                 WHERE x.user_id = r.user_id
+                   AND x.mcc_code = r.mcc_code))
 """
 
 
@@ -181,7 +184,7 @@ _RESURFACE_SQL = text(
            AND r.snoozed_until <= now()
            AND r.expires_at > now()
            AND NOT (btrim(r.mcc_code) = ANY(CAST(:taken AS text[])))
-           AND NOT {_CATEGORY_EXCLUDED_SQL}
+           AND NOT {_CATEGORY_HIDDEN_SQL}
            AND EXISTS (
                  SELECT 1
                    FROM eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) ec
@@ -881,7 +884,7 @@ async def cashback_balance(
 # Redis-список ``in_app_queue:{user_id}``, новые слева, не больше 50) раньше
 # не читал никто. Входящие — только офферы, на которые ещё можно ответить:
 # строка recommendations своя, PENDING или SNOOZE, срок не истёк (ответ на
-# остальные — 409/410), от категории клиент не отказался. Без recommendation_id (событие старого
+# остальные — 409/410), категория не скрыта (``_CATEGORY_HIDDEN_SQL``). Без recommendation_id (событие старого
 # recommendation_api) ответить нельзя — такие не показываются. Список не
 # изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
 #
@@ -904,7 +907,7 @@ _OPEN_OFFERS_SQL = text(
        AND r.recommendation_id = ANY(CAST(:ids AS uuid[]))
        AND r.response_status IN ('PENDING', 'SNOOZE')
        AND r.expires_at > now()
-       AND NOT {_CATEGORY_EXCLUDED_SQL}
+       AND NOT {_CATEGORY_HIDDEN_SQL}
     """
 )
 
@@ -1073,7 +1076,7 @@ async def cashback_categories(
                 category_icon_url=icon_url(state.settings.cdn_base_url, mcc),
                 excluded=mcc in excluded,
             )
-            for mcc, info in MCC_CATALOG.items()
+            for mcc, info in OFFERED_CATEGORIES.items()
         ],
     )
 
@@ -1089,7 +1092,7 @@ async def exclude_category(
     user_id: uuid.UUID = Depends(require_own_user_id),
 ) -> None:
     """Больше не предлагать категорию. Повторный запрос ничего не меняет."""
-    if mcc_code not in MCC_CATALOG:
+    if mcc_code not in OFFERED_CATEGORIES:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="unknown category")
     try:
         async with request.app.state.db_engine.begin() as conn:
