@@ -345,12 +345,13 @@ PY
 }
 
 check_etl() {
-    local run state lost findings
+    local run state lost findings started overdue
     forward "$NS" "$FULL-postgres" 15432:5432
     forward "$NS" "$FULL-clickhouse" 18123:8123
     lost=$(lose_accrual)
     [ -n "$lost" ] || die "не нашлось начисления, которое можно потерять"
-    run="smoke-$(date +%s)"
+    started=$(date +%s)
+    run="smoke-$started"
     airflow() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- airflow "$@" 2>/dev/null; }
     log "Airflow: cashback_daily_etl ($run)"
     [ "$(airflow dags list-import-errors -o json | tail -1)" = "[]" ] || die "DAG'и не импортируются"
@@ -366,6 +367,24 @@ print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == os.enviro
         sleep 5
     done
     [ "$state" = success ] || die "запуск $run не закончился: $state"
+
+    # Каждый этап отметил успех: по этим отметкам работает алерт EtlStageOverdue.
+    overdue=$(STARTED="$started" python3 - <<'PY'
+import os
+
+import psycopg2
+
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute(
+    "SELECT count(*), string_agg(stage, ', ') FILTER (WHERE succeeded_at < to_timestamp(%s))"
+    "  FROM etl_stage_success",
+    (int(os.environ["STARTED"]),),
+)
+total, overdue = cur.fetchone()
+print(overdue or ("" if total else "таблица пуста"))
+PY
+    ) || die "отметки этапов ETL не прочитаны"
+    [ -z "$overdue" ] || die "этапы ETL не отметили успех: $overdue"
 
     # Ночная сверка — задача этого же DAG'а. Остальные демо-данные начислены по
     # правилам движка: находка — только потерянное начисление, его и платим.

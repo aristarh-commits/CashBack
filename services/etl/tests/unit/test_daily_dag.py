@@ -16,7 +16,15 @@ from pathlib import Path
 
 import pytest
 from aiokafka import TopicPartition
-from app import feature_eng, kafka_consumer, quarantine, reconcile, rfm_score, staging_cleanup
+from app import (
+    feature_eng,
+    kafka_consumer,
+    quarantine,
+    reconcile,
+    rfm_score,
+    stages,
+    staging_cleanup,
+)
 from app import settings as settings_mod
 from app.kafka_consumer import ExtractManifest
 
@@ -59,12 +67,16 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
     monkeypatch.setattr(quarantine, "report", lambda staging, dsn: quarantine.count_open(staging))
+    succeeded: list[str] = []
+    monkeypatch.setattr(stages, "succeeded", lambda stage, dsn: succeeded.append(stage))
 
     async def no_sleep(_seconds):  # drain() idles between empty polls
         return None
 
     monkeypatch.setattr(kafka_consumer.asyncio, "sleep", no_sleep)
-    return types.SimpleNamespace(kafka=kafka, ch=ch, cfg=cfg, registry=registry, staging=tmp_path)
+    return types.SimpleNamespace(
+        kafka=kafka, ch=ch, cfg=cfg, registry=registry, staging=tmp_path, stages=succeeded
+    )
 
 
 def _records(n: int, **overrides) -> list[dict]:
@@ -109,6 +121,8 @@ def test_commit_task_depends_on_load_and_extract_manifest(nodes):
         "load_to_clickhouse",
         "commit_kafka_offsets",
     }
+    # Loaded but not committed is not done: the next run reads it all again.
+    assert nodes["note_load"].upstream() == {"commit_kafka_offsets"}
     # The numbers for the alert do not depend on that check failing the run.
     assert nodes["report_quarantine"].upstream() == {"commit_kafka_offsets"}
     # A full volume fails everything else: the cleanup must not wait for it.
@@ -146,6 +160,7 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
     _results, failed = _run(nodes, LAG)
 
     assert {"load_to_clickhouse", "commit_kafka_offsets"} <= failed
+    assert env.stages == ["cleanup"]  # everything else becomes overdue
     assert env.kafka.commits == []  # the old extract committed right after staging
     [manifest] = env.staging.rglob("manifest_*.json")
     assert ExtractManifest.read(manifest).committed_at is None  # its batches must stay
@@ -168,6 +183,7 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"compute_rfm_features", "update_rfm_scores"}
+    assert set(env.stages) == set(stages.STAGES) - {"features"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 
 
@@ -197,6 +213,7 @@ def test_reconciliation_failure_does_not_block_the_commit(nodes, env, monkeypatc
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"find_unpaid_purchases"}
+    assert set(env.stages) == set(stages.STAGES) - {"reconcile"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 
 
@@ -324,6 +341,40 @@ def test_cleanup_runs_even_when_the_rest_fails(nodes, env, monkeypatch):
 
     assert "extract_transactions" in failed and "clean_staging" not in failed
     assert calls == [(env.staging, timedelta(days=30))]
+    assert env.stages == ["cleanup"]
+
+
+def test_every_stage_of_a_good_run_is_noted_once(nodes, env):
+    _results, failed = _run(nodes, LAG)  # nothing new in Kafka is a good run too
+    assert failed == set()
+    assert sorted(env.stages) == sorted(stages.STAGES)
+
+
+def test_failed_report_or_cleanup_is_not_noted(nodes, env, monkeypatch):
+    def boom(*_a, **_kw):
+        raise OSError("volume is gone")
+
+    monkeypatch.setattr(quarantine, "report", boom)
+    monkeypatch.setattr(staging_cleanup, "clean", boom)
+    _results, failed = _run(nodes, LAG)
+    assert failed == {"report_quarantine", "clean_staging"}
+    assert set(env.stages) == {"load", "features", "reconcile"}
+
+
+def test_postgres_outage_does_not_stop_the_load(nodes, env, monkeypatch):
+    def boom(*_a):
+        raise ConnectionRefusedError(111, "postgres is down")
+
+    monkeypatch.setattr(stages, "succeeded", boom)
+    env.kafka.batches = [_batch(_records(2))]
+    _results, failed = _run(nodes, LAG)
+    assert "note_load" in failed and "commit_kafka_offsets" not in failed
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
+
+
+def test_unknown_stage_is_refused():
+    with pytest.raises(ValueError, match="unknown ETL stage"):
+        stages.succeeded("lod", "postgresql://cashback@127.0.0.1:1/cashback")
 
 
 def test_lag_check_measures_the_etl_group(nodes, env, monkeypatch):

@@ -104,6 +104,19 @@ groups:
             разбора — README, раздел «Отложенные покупки». Гаснет в течение
             15 минут после разбора.
 
+      # Запуск — раз в сутки (02:00 UTC), два часа — запас на повторы задач.
+      - alert: EtlStageOverdue
+        expr: time() - max by (stage) (etl_stage_last_success_timestamp_seconds) > 26 * 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ночной ETL: этап {{ $labels.stage }} не проходил {{ $value | humanizeDuration }}"
+          description: >-
+            Этап упал, до него не дошла очередь или запуска cashback_daily_etl не
+            было вовсе. Что именно — в Airflow; что отстаёт и что делать —
+            README, раздел «Ночной запуск ETL».
+
       - alert: CashbackPayoutFailing
         # Задача идёт раз в час: один сбой закроет следующий прогон, два подряд — нет.
         expr: sum(increase(scheduler_job_failures_total{job="pay-due-cashback"}[3h])) > 1.5
