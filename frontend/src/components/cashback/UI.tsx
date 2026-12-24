@@ -7,8 +7,8 @@ import { Icon } from "./Icon";
 import { STATUS_CONFIG, formatTrend } from "./uiFormat";
 
 // ── Status Badge ──────────────────────────────────────────────────────────────
-export function StatusBadge({ status }: { status: string }) {
-  const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.draft;
+export function StatusBadge({ status }: { status: keyof typeof STATUS_CONFIG }) {
+  const cfg = STATUS_CONFIG[status];
   return (
     <span style={{
       display: "inline-flex", alignItems: "center", gap: 5,

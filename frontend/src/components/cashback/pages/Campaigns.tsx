@@ -101,7 +101,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
         : `Кампания ${labels[newStatus]}`,
       type: "success",
     });
-    if (selected?.id === id) setSelected(s => ({ ...s, status: newStatus }));
+    if (selected?.id === id) setSelected(s => s && { ...s, status: newStatus });
   }
 
   async function handleDelete(id: UiCampaign["id"]) {
@@ -357,7 +357,7 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
         <DetailRow label="ROI" value={c.roi > 0 ? <span style={{ color: "oklch(0.45 0.18 160)", fontWeight: 700 }}>{c.roi.toFixed(1)}×</span> : "—"} />
         <DetailRow label="Сегменты" value={c.segments.map(segName).join(", ")} />
         <DetailRow label="Категории MCC" value={c.categories.map(mccName).join(", ")} />
-        {archived && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
+        {c.archivedAt && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
 
         {/* Budget progress */}
         <div style={{ padding: "14px 0", borderBottom: "1px solid #f8fafc" }}>

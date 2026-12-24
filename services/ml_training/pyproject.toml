@@ -4,6 +4,15 @@ version = "0.1.0"
 description = "Two-tier ML training (SVD++ retrieval + LightGBM ranking) for the CashBack system"
 requires-python = ">=3.11"
 authors = [{name = "CashBack team"}]
+# Точные версии всего дерева зависимостей (для образа и CI) — в requirements.lock /
+# requirements-dev.lock. Модель обучают здесь, а загружает recommendation_api,
+# поэтому общие с ним пакеты берут версии из его lock-файла (их сверяет
+# tests/unit/test_lock.py). Кроме двух: scikit-learn нужен только обучению,
+# SQLAlchemy — см. ниже. После правки списка lock-файлы перегенерировать
+# (bash, из каталога сервиса):
+#   T="--python-version 3.11 --python-platform x86_64-unknown-linux-gnu --no-annotate"
+#   uv pip compile pyproject.toml $T -c <(grep -vE '^(scikit-learn|sqlalchemy)==' ../recommendation_api/requirements.lock) -o requirements.lock
+#   uv pip compile pyproject.toml $T --extra dev -c requirements.lock -o requirements-dev.lock
 dependencies = [
     "lightgbm==4.3.*",
     "scikit-learn==1.5.*",
@@ -13,7 +22,10 @@ dependencies = [
     "numpy>=1.26.0,<2.0",
     "scipy>=1.11.0",
     "clickhouse-connect>=0.7.0",
-    "SQLAlchemy[asyncio]>=2.0.0",
+    # mlflow 2.13 не импортирует свой реестр моделей на SQLAlchemy 2.1, а без
+    # setuptools (pkg_resources, есть до 82) не импортируется сам.
+    "SQLAlchemy[asyncio]>=2.0.0,<2.1",
+    "setuptools<82",
     "asyncpg>=0.29.0",
     "psycopg2-binary>=2.9.9",
     "implicit>=0.7.2",

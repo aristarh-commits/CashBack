@@ -521,7 +521,7 @@ function ForceBar({ baseValue, prediction, positives, negatives, posColor, negCo
 
       {/* Negatives — left of baseline (going backward) */}
       {(() => {
-        const segments = [];
+        const segments: ReactNode[] = [];
         let cursor = baseValue;
         negatives.forEach((n, i) => {
           const width = Math.abs(n.shap);
@@ -541,7 +541,7 @@ function ForceBar({ baseValue, prediction, positives, negatives, posColor, negCo
 
       {/* Positives — right of baseline */}
       {(() => {
-        const segments = [];
+        const segments: ReactNode[] = [];
         let cursor = baseValue;
         positives.forEach((p, i) => {
           const width = p.shap;
