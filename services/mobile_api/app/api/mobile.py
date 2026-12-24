@@ -29,7 +29,7 @@ import logging
 import math
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -56,6 +56,7 @@ from app.schemas import (
     RespondAction,
     RespondRequest,
     RespondResponse,
+    UpcomingPayout,
 )
 from app.security import Customer, require_customer, require_own_user_id
 
@@ -766,6 +767,22 @@ async def respond_to_recommendation(
 
 
 # ---------------------------------------------------------------------------
+# Когда придёт кэшбэк: 1-го числа месяца, следующего за месяцем покупки, по
+# календарю выплаты. То же правило исполняет campaign_manager (pay_due_cashback).
+# Время покупки неизвестно только у начислений до миграции 015 — берётся время
+# начисления.
+# ---------------------------------------------------------------------------
+_PURCHASED_AT_SQL = "COALESCE(transaction_at, accrued_at)"
+
+
+def _payout_date(purchased: date, today: date) -> date:
+    """Выплата за покупку. Срок уже прошёл, а кэшбэк ещё ждёт (опоздавшая
+    покупка, первый час месяца) — придёт в ближайший час, то есть сегодня."""
+    next_month = (purchased.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return max(next_month, today)
+
+
+# ---------------------------------------------------------------------------
 # 3) GET /v1/mobile/cashback/history/{user_id}
 # ---------------------------------------------------------------------------
 @router.get(
@@ -783,16 +800,20 @@ async def cashback_history(
     now = datetime.now(UTC)
     period_to = period_to or now
     period_from = period_from or (period_to - timedelta(days=30))
+    tz = ZoneInfo(state.settings.cashback_payout_timezone)
+    today = now.astimezone(tz).date()
 
     sql = text(
-        """
+        f"""
         SELECT accrual_id::text       AS accrual_id,
                transaction_id,
                mcc_code,
                transaction_amount,
                cashback_amount,
                status::text           AS status,
-               accrued_at
+               accrued_at,
+               {_PURCHASED_AT_SQL}    AS purchased_at,
+               paid_at
           FROM cashback_accruals
          WHERE user_id = :uid
            AND accrued_at BETWEEN :pfrom AND :pto
@@ -820,6 +841,11 @@ async def cashback_history(
     items: list[CashbackHistoryItem] = []
     for r in rows:
         mcc = str(r["mcc_code"]).strip()
+        payout_date = None
+        if r["status"] == "PENDING":
+            payout_date = _payout_date(r["purchased_at"].astimezone(tz).date(), today)
+        elif r["paid_at"] is not None:
+            payout_date = r["paid_at"].astimezone(tz).date()
         items.append(
             CashbackHistoryItem(
                 accrual_id=uuid.UUID(r["accrual_id"]),
@@ -830,6 +856,7 @@ async def cashback_history(
                 cashback_amount=Decimal(r["cashback_amount"]),
                 status=r["status"],
                 accrued_at=r["accrued_at"],
+                payout_date=payout_date,
             )
         )
 
@@ -853,25 +880,37 @@ async def cashback_balance(
     user_id: uuid.UUID = Depends(require_own_user_id),
 ) -> CashbackBalance:
     state = request.app.state
+    tz = ZoneInfo(state.settings.cashback_payout_timezone)
+    today = datetime.now(tz).date()
     sql = text(
-        """
-        SELECT
-            COALESCE(SUM(CASE WHEN status = 'PENDING' THEN cashback_amount END), 0)
-                AS pending_amount,
-            COALESCE(SUM(CASE WHEN status = 'PAID'    THEN cashback_amount END), 0)
-                AS paid_amount
+        f"""
+        SELECT status::text         AS status,
+               CASE WHEN status = 'PENDING'
+                    THEN date_trunc('month', {_PURCHASED_AT_SQL} AT TIME ZONE :tz)::date
+               END                  AS purchase_month,
+               SUM(cashback_amount) AS amount
           FROM cashback_accruals
          WHERE user_id = :uid
+         GROUP BY 1, 2
         """
     )
     async with state.db_engine.connect() as conn:
-        row = (await conn.execute(sql, {"uid": user_id})).one()
+        rows = (await conn.execute(sql, {"uid": user_id, "tz": tz.key})).fetchall()
 
-    pending = Decimal(row.pending_amount or 0)
-    paid = Decimal(row.paid_amount or 0)
+    paid = Decimal(0)
+    upcoming: dict[date, Decimal] = {}
+    for row in rows:
+        if row.status == "PAID":
+            paid = row.amount
+            continue
+        when = _payout_date(row.purchase_month, today)
+        upcoming[when] = upcoming.get(when, Decimal(0)) + row.amount
     return CashbackBalance(
         user_id=user_id,
-        pending_amount=pending,
+        pending_amount=sum(upcoming.values(), Decimal(0)),
+        upcoming_payouts=[
+            UpcomingPayout(payout_date=when, amount=upcoming[when]) for when in sorted(upcoming)
+        ],
         paid_amount=paid,
         available_amount=paid,
     )

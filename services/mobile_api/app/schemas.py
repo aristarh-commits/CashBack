@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated, Literal
@@ -83,6 +83,9 @@ class CashbackHistoryItem(BaseModel):
     cashback_amount: Decimal
     status: str
     accrued_at: datetime
+    payout_date: date | None = Field(
+        description="Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк."
+    )
 
 
 class CashbackHistoryResponse(BaseModel):
@@ -131,9 +134,17 @@ class MobileNotificationsResponse(BaseModel):
     notifications: list[MobileNotification]
 
 
+class UpcomingPayout(BaseModel):
+    payout_date: date
+    amount: Decimal
+
+
 class CashbackBalance(BaseModel):
     user_id: uuid.UUID
     pending_amount: Decimal
+    upcoming_payouts: list[UpcomingPayout] = Field(
+        description="Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой."
+    )
     available_amount: Decimal
     paid_amount: Decimal
     currency: str = "RUB"

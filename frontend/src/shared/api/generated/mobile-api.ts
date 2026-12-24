@@ -222,6 +222,11 @@ export interface components {
             /** Pending Amount */
             pending_amount: string;
             /**
+             * Upcoming Payouts
+             * @description Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой.
+             */
+            upcoming_payouts: components["schemas"]["UpcomingPayout"][];
+            /**
              * User Id
              * Format: uuid
              */
@@ -266,6 +271,11 @@ export interface components {
             category_name: string;
             /** Mcc Code */
             mcc_code: string;
+            /**
+             * Payout Date
+             * @description Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.
+             */
+            payout_date: string | null;
             /** Status */
             status: string;
             /** Transaction Amount */
@@ -452,6 +462,16 @@ export interface components {
             recommendation_id: string;
             /** Snooze Until */
             snooze_until?: string | null;
+        };
+        /** UpcomingPayout */
+        UpcomingPayout: {
+            /** Amount */
+            amount: string;
+            /**
+             * Payout Date
+             * Format: date
+             */
+            payout_date: string;
         };
         /** ValidationError */
         ValidationError: {

@@ -147,7 +147,7 @@ async def test_valid_customer_token_reads_own_balance(mobile):
     assert resp.status_code == 200, resp.text
     assert resp.json()["user_id"] == sub
     [params] = mobile.db.params_of("SELECT")
-    assert params == {"uid": uuid.UUID(sub)}
+    assert params == {"uid": uuid.UUID(sub), "tz": "Europe/Moscow"}
 
 
 def test_decode_returns_canonical_customer_id():
