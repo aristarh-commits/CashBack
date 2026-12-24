@@ -106,6 +106,9 @@ stage C (the money rules, `docs/adr/0014-money-integrity.md`):
 10. the offer pays once (B45): the hot key is put back as if the listener's
     `DEL` had been lost, a second 1500 ₽ purchase → no second accrual for the
     `recommendation_id`, `budget_spent` unchanged, the leftover key removed
+11. the purchase is returned in two parts (`transactions.refunds`): the accrual
+    and `budget_spent` shrink in proportion, then to zero; the mobile API shows
+    it as `CANCELLED` and nothing to pay
 
 The test campaign is completed at the end. It is skipped only when no
 CashBack service answers (stack not running); a partially running stack,

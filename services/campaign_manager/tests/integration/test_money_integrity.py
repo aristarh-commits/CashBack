@@ -878,21 +878,114 @@ async def test_cashback_is_paid_on_the_first_of_the_month_after_the_purchase(sta
     assert await _pay(msk(2026, 3, 1)) == (1, Decimal("4.00"))
 
 
-async def test_two_replicas_do_not_wait_for_or_repeat_each_other(stack):
+async def _refunded_after_payout(e, uid, cid, paid: str, left: str = "0.00") -> None:
+    """Выплатили ``paid``, потом покупку вернули: положено только ``left``."""
+    await _accrual(e, uid, cid, left, at=_now() - timedelta(days=90))
+    await _sql(
+        e,
+        "UPDATE cashback_accruals SET status = 'PAID', paid_at = now(), paid_amount = :paid, "
+        "refunded_amount = 500 "
+        "WHERE user_id = :uid AND paid_amount IS NULL AND cashback_amount = :left",
+        paid=Decimal(paid),
+        uid=uid,
+        left=Decimal(left),
+    )
+
+
+async def _paid_rows(e, uid) -> list[tuple]:
+    rows = await _sql(
+        e,
+        "SELECT cashback_amount, status::text, paid_amount FROM cashback_accruals "
+        "WHERE user_id = :uid ORDER BY accrued_at, cashback_amount",
+        uid=uid,
+    )
+    return [
+        (str(amount), status, None if paid is None else str(paid)) for amount, status, paid in rows
+    ]
+
+
+async def test_refunded_cashback_is_held_back_from_the_next_payouts(stack):
+    """Долг 12.00 гасится выплатами самого клиента, остаток ждёт следующих;
+    чужие выплаты он не трогает, нулевой кэшбэк не выплачивается."""
+    from app import scheduling
+
+    e = stack.engine
+    cid = await _campaign(e)
+    uid, other = await _user(e), await _user(e)
+    await _refunded_after_payout(e, uid, cid, "20.00", left="8.00")
+    await _accrual(e, uid, cid, "5.00", at=_now() - timedelta(days=60))
+    await _accrual(e, uid, cid, "0.00", at=_now() - timedelta(days=61))  # возвращена до выплаты
+    await _accrual(e, other, cid, "3.00", at=_now() - timedelta(days=60))
+
+    assert await scheduling.pay_due_cashback(e, tz=UTC) == (2, Decimal("3.00"))
+    assert await _paid_rows(e, uid) == [
+        ("8.00", "PAID", "20.00"),
+        ("0.00", "PENDING", None),
+        ("5.00", "PAID", "0.00"),
+    ]
+    assert await _paid_rows(e, other) == [("3.00", "PAID", None)]
+
+    # Осталось удержать 7.00: первая из двух выплат — часть, вторая — целиком.
+    for days, amount in ((50, "10.00"), (45, "4.00")):
+        await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=days))
+    assert await scheduling.pay_due_cashback(e, tz=UTC) == (2, Decimal("7.00"))
+    [(received, due)] = await _sql(
+        e,
+        "SELECT sum(COALESCE(paid_amount, cashback_amount)), sum(cashback_amount) "
+        "FROM cashback_accruals WHERE user_id = :uid AND status = 'PAID'",
+        uid=uid,
+    )
+    assert received == due == Decimal("27.00")  # получил ровно положенное
+
+    await _accrual(e, uid, cid, "6.00", at=_now() - timedelta(days=40))
+    assert await scheduling.pay_due_cashback(e, tz=UTC) == (1, Decimal("6.00"))
+
+
+async def test_two_replicas_hold_the_same_debt_once(stack):
     from app import scheduling
 
     e = stack.engine
     uid, cid = await _user(e), await _campaign(e)
+    await _refunded_after_payout(e, uid, cid, "5.00")
     for days, amount in ((60, "4.00"), (50, "2.00"), (40, "1.00")):  # всё — прошлые месяцы
         await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=days))
     due = {"month_start": _now() - timedelta(days=31), "batch": 1}
     async with e.connect() as conn:  # другая реплика взяла самое старое и не закончила
+        await conn.execute(scheduling.PAYOUT_LOCK_SQL)
         first = (await conn.execute(scheduling.PAY_DUE_SQL, due)).one()
-        assert (first.n, first.amount) == (1, Decimal("4.00"))
-        second = await asyncio.wait_for(scheduling.pay_due_cashback(e, tz=UTC), timeout=5)
-        assert second == (2, Decimal("3.00"))
+        assert (first.n, first.amount, first.held) == (1, Decimal("0.00"), Decimal("4.00"))
+        second = asyncio.create_task(scheduling.pay_due_cashback(e, tz=UTC))
+        await asyncio.sleep(0.3)
+        assert not second.done()
         await conn.commit()
-    assert {status for _, status, _ in await _payouts(e, uid)} == {"PAID"}
+    assert await asyncio.wait_for(second, timeout=5) == (2, Decimal("2.00"))
+    rows = await _paid_rows(e, uid)
+    received = sum(Decimal(amount if paid is None else paid) for amount, _, paid in rows)
+    assert received == sum(Decimal(amount) for amount, _, _ in rows) == 7
+
+
+async def test_returned_purchases_are_not_revenue(stack):
+    """Возвращённая целиком — не покупка, частично — покупка на остаток."""
+    e = stack.engine
+    uid, cid = await _user(e), await _campaign(e)
+    for amount in ("50.00", "30.00", "0.00"):
+        await _accrual(e, uid, cid, amount)
+    await _accrual(e, await _user(e), cid, "0.00")  # вернул единственную покупку
+    await _sql(
+        e,
+        "UPDATE cashback_accruals SET refunded_amount = 1000 - cashback_amount * 20 "
+        "WHERE campaign_id = :cid",
+        cid=cid,
+    )
+    stats = (await stack.client.get(f"/campaigns/{cid}/stats")).json()
+    assert stats["transactions"] == 2
+    assert Decimal(str(stats["cashback_paid"])) == 80
+    top = await stack.client.get("/analytics/top-campaigns", params={"metric": "roi", "limit": 50})
+    assert top.status_code == 200, top.text
+    [roi] = [row["metric"] for row in top.json() if row["campaign_id"] == str(cid)]
+    assert roi == 19  # (1600 - 80) / 80: возвращённое — не выручка
+    funnel = (await stack.client.get("/analytics/funnel", params={"campaign_id": str(cid)})).json()
+    assert {step["name"]: step["count"] for step in funnel["steps"]}["transacted"] == 1  # из двух
 
 
 async def test_kpis_do_not_count_archived_campaigns(stack):

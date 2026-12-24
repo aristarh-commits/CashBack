@@ -740,3 +740,58 @@ async def test_customer_sees_when_and_how_much_will_come(stack):
 
     assert empty["upcoming_payouts"] == []
     assert float(empty["pending_amount"]) == float(empty["paid_amount"]) == 0
+
+
+async def test_returned_purchases_in_the_balance_the_history_and_the_inbox(stack):
+    """Покупку вернули после выплаты: лишнее — долг, его удержат из ближайших
+    выплат. Вернули всё — покупка отменена и срока выплаты у неё нет."""
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    this_month = _month_start(now)
+    next_month = _month_start(this_month + timedelta(days=32))
+    after_next = _month_start(next_month + timedelta(days=32))
+    uid, cid = await _user(stack), await _campaign(stack, "5812")
+
+    async def add(cashback, bought, refunded="0", received=None, **kw):
+        tx = await _accrual(stack, uid, cid, cashback, bought=bought, accrued=now, **kw)
+        await _sql(
+            stack,
+            """
+            UPDATE cashback_accruals
+               SET paid_amount = CAST(:received AS numeric),
+                   refunded_amount = CAST(:refunded AS numeric)
+             WHERE transaction_id = :tx""",
+            {"tx": tx, "received": received, "refunded": refunded},
+        )
+        return tx
+
+    paid = {"status": "PAID", "paid_at": this_month + MINUTE}
+    # Выплатили 50, положено 30; ещё одну выплату целиком удержали раньше.
+    partly = await add("30.00", this_month - MINUTE, "400", "50.00", **paid)
+    await add("5.00", this_month - MINUTE, "0", "0.00", **paid)
+    cancelled = await add("0.00", now, "1000")
+    await add("10.00", now)
+    await add("20.00", next_month + MINUTE)
+
+    async with _client(stack, uid) as ac:
+        balance = (await ac.get(f"/v1/mobile/cashback/balance/{uid}")).json()
+        history = (await ac.get(f"/v1/mobile/cashback/history/{uid}")).json()
+        inbox = (await ac.get(f"/v1/mobile/notifications/{uid}")).json()
+
+    # Лишних 20 - 5: первая выплата уйдёт в счёт долга, из второй — остаток.
+    assert (balance["paid_amount"], balance["pending_amount"]) == ("50.00", "30.00")
+    assert balance["refund_debt"] == "15.00"
+    assert balance["upcoming_payouts"] == [
+        {"payout_date": after_next.date().isoformat(), "amount": "15.00"}
+    ]
+    items = {i["transaction_id"]: i for i in history["items"]}
+    assert (items[cancelled]["status"], items[cancelled]["payout_date"]) == ("CANCELLED", None)
+    assert (items[partly]["status"], items[partly]["cashback_amount"]) == ("PAID", "30.00")
+    assert float(items[partly]["refunded_amount"]) == 400
+    # Сообщение о выплате — о полученном.
+    [message] = inbox["notifications"]
+    assert (message["amount"], message["purchases"]) == ("50.00", 2)
+
+    # Всё удержано — выплаты не было, и сообщать не о чем.
+    await _sql(stack, "UPDATE cashback_accruals SET paid_amount = 0 WHERE paid_at IS NOT NULL", {})
+    async with _client(stack, uid) as ac:
+        assert (await ac.get(f"/v1/mobile/notifications/{uid}")).json()["notifications"] == []

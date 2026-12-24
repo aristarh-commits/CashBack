@@ -9,6 +9,7 @@
 The platform has multiple async event flows:
 
 * `transactions.raw` — synthetic / production payment events (Avro).
+* `transactions.refunds` — returns of purchases (Avro), ADR-0014.
 * `recommendations.created` — fan-out to the notification pipeline.
 * `cashback.accrued` — emitted by the accrual engine after a successful
   PG transaction.

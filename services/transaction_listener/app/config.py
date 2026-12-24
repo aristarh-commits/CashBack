@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     schema_registry_url: str = "http://schema-registry:8081"
 
     transactions_topic: str = "transactions.raw"
+    refunds_topic: str = "transactions.refunds"
     accruals_topic: str = "cashback.accrued"
     recommendations_topic: str = "recommendations.created"
 
@@ -32,7 +33,7 @@ class Settings(BaseSettings):
     # ---- Accrual delivery (stage C, B45) ------------------------------
     # Messages that can never be accrued (undecodable, missing/invalid
     # fields) go here — raw key/value, the error in headers. Created on
-    # demand with this replication factor.
+    # demand with this replication factor; so is ``refunds_topic``, at start.
     dlq_topic: str = "transactions.accrual.dlq"
     dlq_replication_factor: int = 1
     # Pause before re-reading a batch after a retryable failure, and before

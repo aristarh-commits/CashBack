@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+REFUND_SCHEMA = "refund_event.avsc"  # next to SCHEMA_PATH
 SCHEMA_PATH = (
     Path(__file__).resolve().parents[2]
     / "infrastructure"
@@ -55,12 +56,26 @@ def transaction_event(
     }
 
 
+def refund_event(*, transaction_id: str, user_id: str, amount: str) -> dict[str, Any]:
+    """A RefundEvent dict (``refund_event.avsc``)."""
+    return {
+        "refund_id": f"rf-test-{uuid.uuid4().hex}",
+        "transaction_id": transaction_id,
+        "user_id": user_id,
+        "amount": amount,
+        "currency": "RUB",
+        "refund_date": datetime.now(UTC).isoformat(timespec="seconds"),
+        "metadata": None,
+    }
+
+
 def publish_transactions(
     bootstrap_servers: str,
     schema_registry_url: str,
     topic: str,
     events: Iterable[dict[str, Any]],
     *,
+    schema_path: Path = SCHEMA_PATH,
     timeout: float = 30.0,
 ) -> None:
     """Avro-serialise ``events`` and publish them; raise unless all are acked."""
@@ -75,7 +90,7 @@ def publish_transactions(
 
     serializer = AvroSerializer(
         SchemaRegistryClient({"url": schema_registry_url}),
-        SCHEMA_PATH.read_text(encoding="utf-8"),
+        schema_path.read_text(encoding="utf-8"),
     )
     key_serializer = StringSerializer("utf_8")
     ctx = SerializationContext(topic, MessageField.VALUE)

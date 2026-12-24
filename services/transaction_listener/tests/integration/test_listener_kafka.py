@@ -46,6 +46,7 @@ from tests.integration.kafka_io import (
     publish_avro,
     publish_raw,
     read_all,
+    refund_event,
     transaction_event,
 )
 from tests.integration.seed import Seed
@@ -75,6 +76,7 @@ class Stack:
             kafka_bootstrap_servers=self.bootstrap,
             schema_registry_url=self.registry,
             transactions_topic=f"transactions.raw.it-{suffix}",
+            refunds_topic=f"transactions.refunds.it-{suffix}",
             accruals_topic=f"cashback.accrued.it-{suffix}",
             consumer_group_accrual=f"cashback-accrual-it-{suffix}",
             dlq_topic=f"transactions.accrual.dlq.it-{suffix}",
@@ -312,6 +314,40 @@ async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeyp
     assert len(await seed.accruals(campaign_id=cid)) == 1
 
 
+async def test_refund_takes_the_cashback_back(stack, capsys):
+    """The topic of refunds does not exist before the listener starts; a refund
+    with an unreadable amount waits in the DLQ like a purchase does."""
+    seed = stack.seed
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    purchase = transaction_event(user_id=offer.user_id, amount="1000.00")
+    await stack.publish(purchase)
+    await stack.start_listener()
+    assert len(await _wait_accruals(seed, cid, 1)) == 1
+
+    refund = refund_event(
+        transaction_id=purchase["transaction_id"], user_id=offer.user_id, amount="400.00"
+    )
+    await publish_avro(
+        stack.bootstrap,
+        stack.registry,
+        stack.settings.refunds_topic,
+        [refund | {"amount": "много"}, refund],
+        schema="refund_event.avsc",
+    )
+
+    async def taken_back():
+        return await seed.budget_spent(cid) == Decimal("30.00")
+
+    assert await _eventually(taken_back)
+    assert (await seed.accruals(campaign_id=cid))[0].cashback_amount == Decimal("30.00")
+    assert await _dlq(stack, "list") == 0
+    out = capsys.readouterr().out
+    assert f"refund_id={refund['refund_id']}" in out and "Отложенных сообщений: 1\n" in out
+    assert await _dlq(stack, "replay", "0:0") == 1
+    assert "amount is not a number" in capsys.readouterr().out
+
+
 async def test_purchase_that_always_fails_does_not_hold_up_the_others(stack, capsys):
     seed = stack.seed
     topic = f"{stack.settings.transactions_topic}-x2"
@@ -440,7 +476,9 @@ async def test_four_listeners_twenty_purchases_never_exceed_the_daily_limit(stac
 
     async def all_assigned():
         return all(
-            lst._consumer is not None and len(lst._consumer.assignment()) == 1 for lst in listeners
+            lst._consumer is not None
+            and [tp.topic for tp in lst._consumer.assignment()].count(topic) == 1
+            for lst in listeners
         )
 
     assert await _eventually(all_assigned), "the group did not settle on 4 x 1 partition"

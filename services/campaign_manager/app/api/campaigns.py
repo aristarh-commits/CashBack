@@ -704,12 +704,18 @@ async def campaign_stats(
         )
     ).scalar_one() or 0
 
-    # Accruals — transactions, cashback paid.
+    # Accruals — transactions, cashback paid. Возвращённое — не выручка,
+    # покупка, возвращённая целиком, — не покупка.
     accrual = (
         await session.execute(
             select(
-                func.count(CashbackAccrual.accrual_id),
-                func.coalesce(func.sum(CashbackAccrual.transaction_amount), 0),
+                func.count(CashbackAccrual.accrual_id).filter(
+                    CashbackAccrual.refunded_amount < CashbackAccrual.transaction_amount
+                ),
+                func.coalesce(
+                    func.sum(CashbackAccrual.transaction_amount - CashbackAccrual.refunded_amount),
+                    0,
+                ),
                 func.coalesce(func.sum(CashbackAccrual.cashback_amount), 0),
             ).where(CashbackAccrual.campaign_id == campaign_id)
         )

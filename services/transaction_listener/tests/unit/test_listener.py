@@ -41,6 +41,7 @@ USER = str(uuid.uuid4())
 CAMPAIGN = str(uuid.uuid4())
 REC = str(uuid.uuid4())
 TOPIC = "transactions.raw"
+REFUNDS = "transactions.refunds"
 TP0 = TopicPartition(TOPIC, 0)
 TP1 = TopicPartition(TOPIC, 1)
 
@@ -68,6 +69,20 @@ def event(**over: Any) -> dict:
         "transaction_date": "2026-10-17T15:00:00+03:00",
         "channel": "POS",
         "merchant_id": None,
+        "metadata": None,
+    }
+    evt.update(over)
+    return evt
+
+
+def refund_event(**over: Any) -> dict:
+    evt = {
+        "refund_id": "rf-1",
+        "transaction_id": "tx-1",
+        "user_id": USER,
+        "amount": "250.00",
+        "currency": "RUB",
+        "refund_date": "2026-10-18T15:00:00+03:00",
         "metadata": None,
     }
     evt.update(over)
@@ -185,6 +200,12 @@ class FakeEngine:
     calls: list[dict] = field(default_factory=list)
     past_offer: Optional[tuple[str, str]] = None  # what Postgres finds
     lookups: list[dict] = field(default_factory=list)
+    refunds: list[dict] = field(default_factory=list)
+    refund_outcome: str = "refund_applied"
+
+    async def refund(self, **kwargs: Any) -> str:
+        self.refunds.append(kwargs)
+        return self.refund_outcome
 
     async def find_offer(self, **kwargs: Any) -> Optional[tuple[str, str]]:
         self.lookups.append(kwargs)
@@ -273,13 +294,22 @@ async def test_accrual_group_starts_from_the_earliest_offset(monkeypatch):
     monkeypatch.setattr(mod, "SchemaRegistryClient", lambda conf: conf)
     monkeypatch.setattr(mod, "AvroDeserializer", lambda registry: FakeDeserializer())
     lst = TransactionListener(settings(), FakeEngine(), FakeRedis())
+    ensured: list[str] = []
+
+    async def ensure(topic: str, config: Any = None) -> bool:
+        ensured.append(topic)
+        return True
+
+    monkeypatch.setattr(lst, "_ensure_topic", ensure)
 
     await lst.start()
+    await lst.start()  # a restart of the loop
 
+    assert ensured == [REFUNDS]  # it need not exist yet; once is enough
     assert created["auto_offset_reset"] == "earliest"
     assert created["enable_auto_commit"] is False
     assert created["group_id"] == "cashback-accrual-group"
-    assert created["topics"] == (TOPIC,)
+    assert created["topics"] == (TOPIC, REFUNDS)
     assert lst._consumer.started
 
 
@@ -304,6 +334,57 @@ async def test_purchase_with_an_accepted_offer_is_accrued_at_the_transaction_tim
         "transaction_at": datetime(2026, 10, 17, 12, 0, tzinfo=UTC),
     }
     assert consumer.commits == [{TP0: 8}]
+
+
+async def test_refund_goes_to_the_engine_and_is_committed():
+    engine = FakeEngine()
+    lst, consumer = make([msg(0, 3, refund_event(), topic=REFUNDS)], engine=engine)
+
+    assert await one_batch(lst, consumer)
+
+    assert engine.refunds == [
+        {
+            "refund_id": "rf-1",
+            "transaction_id": "tx-1",
+            "user_id": USER,
+            "amount": Decimal("250.00"),
+            "refunded_at": datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
+        }
+    ]
+    assert engine.calls == []
+    assert consumer.commits == [{TopicPartition(REFUNDS, 0): 4}]
+
+
+@pytest.mark.parametrize(
+    ("over", "error"),
+    [
+        ({"refund_id": " "}, "refund_id"),
+        ({"amount": "0"}, "not positive"),
+        ({"amount": "-5"}, "not positive"),
+        ({"amount": "NaN"}, "not finite"),
+        ({"user_id": "42"}, "not a UUID"),
+        ({"refund_date": "вчера"}, "refund_date"),
+    ],
+)
+async def test_refund_that_cannot_be_applied_is_dead_lettered(over, error):
+    engine, dlq = FakeEngine(), FakeProducer()
+    lst, consumer = make([msg(0, 0, refund_event(**over), topic=REFUNDS)], engine=engine, dlq=dlq)
+    assert await one_batch(lst, consumer)
+    assert engine.refunds == []
+    [sent] = dlq.sent
+    assert error in sent["headers"]["dlq.error"].decode()
+    assert sent["headers"]["dlq.source.topic"] == REFUNDS.encode()
+
+
+async def test_refund_of_somebody_elses_purchase_is_dead_lettered():
+    dlq = FakeProducer()
+    lst, consumer = make(
+        [msg(0, 0, refund_event(), topic=REFUNDS)],
+        engine=FakeEngine(refund_outcome="refund_mismatch"),
+        dlq=dlq,
+    )
+    assert await one_batch(lst, consumer)
+    assert "another customer" in dlq.sent[0]["headers"]["dlq.error"].decode()
 
 
 @pytest.mark.parametrize(
@@ -336,7 +417,7 @@ async def test_purchase_without_a_usable_offer_is_not_accrued(offers, outcome):
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0)], engine=engine, redis=FakeRedis(offers))
 
-    assert await lst.process(consumer.records[TP0][0].value) == outcome
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == outcome
     assert await one_batch(lst, consumer)
     assert engine.calls == []
     assert consumer.commits == [{TP0: 1}]
@@ -353,7 +434,7 @@ async def test_late_purchase_without_a_key_is_paid_by_the_offer_that_covered_it(
     m = msg(0, 0, event(transaction_id="tx-late", transaction_date=made))
     lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
 
-    assert await lst.process(consumer.records[TP0][0].value) == "accrued"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "accrued"
 
     at = datetime.fromisoformat(made)
     assert engine.lookups == [{"user_id": USER, "mcc": "5411", "transaction_at": at}]
@@ -369,7 +450,7 @@ async def test_postgres_is_asked_only_about_purchases_old_enough(late):
     m = msg(0, 0, event(transaction_date=_made(61 if late else 50)))
     lst, consumer = make([m], engine=engine, redis=FakeRedis({}))
 
-    assert await lst.process(consumer.records[TP0][0].value) == "no_offer"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "no_offer"
     assert len(engine.lookups) == (1 if late else 0)
     assert engine.calls == []
 
@@ -383,7 +464,7 @@ async def test_purchase_older_than_the_offer_in_the_key_is_paid_by_the_previous_
     )
     lst, consumer = make([msg(0, 0, event(transaction_date=_made(2)))], engine=engine)
 
-    assert await lst.process(consumer.records[TP0][0].value) == "accrued"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "accrued"
     assert [(c["recommendation_id"], c["campaign_id"]) for c in engine.calls] == [
         (REC, CAMPAIGN),
         previous,
@@ -394,14 +475,14 @@ async def test_purchase_before_the_first_accept_stays_unpaid():
     engine = FakeEngine([AccrualResult(skipped_reason="accepted_after_purchase")])
     lst, consumer = make([msg(0, 0)], engine=engine)
 
-    assert await lst.process(consumer.records[TP0][0].value) == "accepted_after_purchase"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "accepted_after_purchase"
     assert len(engine.lookups) == 1 and len(engine.calls) == 1
 
 
 async def test_late_purchase_of_a_user_id_that_is_not_a_uuid_has_no_offer():
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0, event(user_id="u-1"))], engine=engine, redis=FakeRedis({}))
-    assert await lst.process(consumer.records[TP0][0].value) == "no_offer"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "no_offer"
     assert engine.lookups == []
 
 
@@ -418,7 +499,7 @@ async def test_failed_lookup_is_retried_not_committed():
 async def test_skip_reason_of_the_engine_is_the_outcome():
     engine = FakeEngine([AccrualResult(skipped_reason="daily_limit_reached")])
     lst, consumer = make([msg(0, 0)], engine=engine)
-    assert await lst.process(consumer.records[TP0][0].value) == "daily_limit_reached"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "daily_limit_reached"
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +597,7 @@ async def _noop() -> None:
         (event(amount="12,50"), "amount"),
         (event(amount="NaN"), "amount"),
         (event(user_id="not-a-uuid"), "user_id"),
-        ([1, 2, 3], "TransactionEvent record"),
+        ([1, 2, 3], "Avro record"),
     ],
     ids=[
         "undecodable",
@@ -1051,7 +1132,7 @@ def test_registry_outage_during_the_check_is_transient():
 def test_decoded_value_must_be_a_record():
     lst = TransactionListener(settings(), FakeEngine(), FakeRedis())
     lst._deserializer = lambda value, ctx: ["not", "a", "record"]
-    with pytest.raises(PermanentMessageError, match="TransactionEvent record"):
+    with pytest.raises(PermanentMessageError, match="Avro record"):
         lst._decode(b"\x00\x00\x00\x00\x01")
 
 

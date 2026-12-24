@@ -3,7 +3,11 @@
 Consumes Avro-serialised TransactionEvent records from
 ``transactions.raw`` (group ``cashback-accrual-group`` — *separate*
 from the ETL group), and triggers an accrual when the user has an
-active accepted offer for the same MCC.
+active accepted offer for the same MCC. RefundEvent records from
+``transactions.refunds`` take the cashback of returned purchases back
+(``AccrualEngine.refund``); the two topics are not ordered relative to each
+other, so a refund may come before its purchase. Everything below about delivery
+holds for both.
 
 The hot-path check is O(1) — we look up Redis ``accepted_offers:{user_id}:{mcc_code}``
 and short-circuit when no key is present. Postgres (``AccrualEngine``) is
@@ -125,6 +129,7 @@ _KAFKA_TOPIC_ALREADY_EXISTS = 36
 _DLQ_TOPIC_CONFIG = {"retention.ms": "-1"}
 
 REQUIRED_FIELDS = ("transaction_id", "user_id", "mcc_code", "amount", "transaction_date")
+REFUND_FIELDS = ("refund_id", "transaction_id", "user_id", "amount", "refund_date")
 
 
 class PermanentMessageError(ValueError):
@@ -231,11 +236,20 @@ class Transaction:
     transaction_at: datetime
 
 
-def parse_transaction(evt: Any) -> Transaction:
-    """A decoded TransactionEvent → :class:`Transaction`, or PermanentMessageError."""
+@dataclass(frozen=True)
+class Refund:
+    refund_id: str
+    transaction_id: str
+    user_id: str
+    amount: Decimal
+    refunded_at: datetime
+
+
+def _parse(evt: Any, record: str, fields: tuple[str, ...], date: str) -> tuple[Decimal, datetime]:
+    """Checks what both events have in common → their amount and time."""
     if not isinstance(evt, dict):
-        raise PermanentMessageError(f"expected a TransactionEvent record, got {type(evt).__name__}")
-    missing = [f for f in REQUIRED_FIELDS if not isinstance(evt.get(f), str) or not evt[f].strip()]
+        raise PermanentMessageError(f"expected a {record} record, got {type(evt).__name__}")
+    missing = [f for f in fields if not isinstance(evt.get(f), str) or not evt[f].strip()]
     if missing:
         raise PermanentMessageError(f"missing or empty fields: {', '.join(missing)}")
     try:
@@ -244,11 +258,32 @@ def parse_transaction(evt: Any) -> Transaction:
         raise PermanentMessageError(f"amount is not a number: {evt['amount']!r}") from None
     if not amount.is_finite():
         raise PermanentMessageError(f"amount is not finite: {evt['amount']!r}")
-    transaction_at = parse_transaction_date(evt["transaction_date"])
-    if transaction_at is None:
-        raise PermanentMessageError(
-            f"transaction_date is not ISO-8601: {evt['transaction_date']!r}"
-        )
+    at = parse_transaction_date(evt[date])
+    if at is None:
+        raise PermanentMessageError(f"{date} is not ISO-8601: {evt[date]!r}")
+    return amount, at
+
+
+def parse_refund(evt: Any) -> Refund:
+    """A decoded RefundEvent → :class:`Refund`, or PermanentMessageError."""
+    amount, refunded_at = _parse(evt, "RefundEvent", REFUND_FIELDS, "refund_date")
+    if amount <= 0:
+        raise PermanentMessageError(f"amount of a refund is not positive: {evt['amount']!r}")
+    user_id = evt["user_id"].strip()
+    if not _is_uuid(user_id):
+        raise PermanentMessageError(f"user_id is not a UUID: {user_id!r}")
+    return Refund(
+        refund_id=evt["refund_id"].strip(),
+        transaction_id=evt["transaction_id"].strip(),
+        user_id=user_id,
+        amount=amount,
+        refunded_at=refunded_at,
+    )
+
+
+def parse_transaction(evt: Any) -> Transaction:
+    """A decoded TransactionEvent → :class:`Transaction`, or PermanentMessageError."""
+    amount, transaction_at = _parse(evt, "TransactionEvent", REQUIRED_FIELDS, "transaction_date")
     return Transaction(
         transaction_id=evt["transaction_id"].strip(),
         user_id=evt["user_id"].strip(),
@@ -290,6 +325,7 @@ class TransactionListener:
         self._dlq_producer = dlq_producer
         self._owns_dlq_producer = dlq_producer is None
         self._dlq_topic_ready = False
+        self._refunds_topic_ready = False
         self._retry_delay = settings.retry_backoff_initial_s
         # In memory: after a restart or a rebalance the attempts start over.
         self._stuck: dict[TopicPartition, _Stuck] = {}
@@ -302,8 +338,13 @@ class TransactionListener:
 
     async def start(self) -> None:
         self.connect_registry()
+        if not self._refunds_topic_ready:
+            # Subscribing to a topic that does not exist yet would find it only
+            # at the next metadata refresh.
+            self._refunds_topic_ready = await self._ensure_topic(self._settings.refunds_topic)
         self._consumer = AIOKafkaConsumer(
             self._settings.transactions_topic,
+            self._settings.refunds_topic,
             bootstrap_servers=self._settings.kafka_bootstrap_servers,
             group_id=self._settings.consumer_group_accrual,
             enable_auto_commit=False,
@@ -313,7 +354,7 @@ class TransactionListener:
         await self._consumer.start()
         log.info(
             "listener_started",
-            topic=self._settings.transactions_topic,
+            topics=[self._settings.transactions_topic, self._settings.refunds_topic],
             group=self._settings.consumer_group_accrual,
         )
 
@@ -348,9 +389,7 @@ class TransactionListener:
                 raise
             raise PermanentMessageError(reason) from exc
         if not isinstance(evt, dict):
-            raise PermanentMessageError(
-                f"expected a TransactionEvent record, got {type(evt).__name__}"
-            )
+            raise PermanentMessageError(f"expected an Avro record, got {type(evt).__name__}")
         return evt
 
     def _permanent_decode_failure(self, value: Any, exc: Exception) -> Optional[str]:
@@ -395,8 +434,28 @@ class TransactionListener:
     async def decode(self, value: Any) -> dict:
         return await asyncio.to_thread(self._decode, value)
 
-    async def process(self, value: Any) -> str:
+    async def process(self, topic: str, value: Any) -> str:
         """Handle one message value → outcome label; raises on failure."""
+        if topic == self._settings.refunds_topic:
+            return await self._process_refund(value)
+        return await self._process_purchase(value)
+
+    async def _process_refund(self, value: Any) -> str:
+        refund = parse_refund(await self.decode(value))
+        outcome = await self._accrual.refund(
+            refund_id=refund.refund_id,
+            transaction_id=refund.transaction_id,
+            user_id=refund.user_id,
+            amount=refund.amount,
+            refunded_at=refund.refunded_at,
+        )
+        if outcome == "refund_mismatch":
+            raise PermanentMessageError(
+                f"purchase {refund.transaction_id!r} belongs to another customer"
+            )
+        return outcome
+
+    async def _process_purchase(self, value: Any) -> str:
         tx = parse_transaction(await self.decode(value))
 
         # ---- O(1) Redis check -----------------------------------------
@@ -471,7 +530,7 @@ class TransactionListener:
         are dead-lettered. Raises when the message must be retried (incl. a
         failed DLQ publish)."""
         try:
-            return await self.process(msg.value)
+            return await self.process(msg.topic, msg.value)
         except Exception as exc:
             if is_outage(exc):
                 raise
@@ -523,13 +582,15 @@ class TransactionListener:
             await producer.start()
             self._dlq_producer = producer
         if not self._dlq_topic_ready:
-            await self._ensure_dlq_topic()
+            # If that fails the publish still tries (the broker may auto-create
+            # the topic) and its failure is retried.
+            self._dlq_topic_ready = await self._ensure_topic(
+                self._settings.dlq_topic, _DLQ_TOPIC_CONFIG
+            )
         return self._dlq_producer
 
-    async def _ensure_dlq_topic(self) -> None:
-        """Create the DLQ topic once; if that fails the publish still tries
-        (the broker may auto-create it) and its failure is retried."""
-        topic = self._settings.dlq_topic
+    async def _ensure_topic(self, topic: str, config: Optional[dict[str, str]] = None) -> bool:
+        """Create ``topic`` unless it exists; ``False`` if that is not certain."""
         admin = AIOKafkaAdminClient(bootstrap_servers=self._settings.kafka_bootstrap_servers)
         try:
             await admin.start()
@@ -539,17 +600,18 @@ class TransactionListener:
                         topic,
                         num_partitions=1,
                         replication_factor=self._settings.dlq_replication_factor,
-                        topic_configs=_DLQ_TOPIC_CONFIG,
+                        topic_configs=config,
                     )
                 ]
             )
             for name, code, *_ in getattr(response, "topic_errors", ()):
                 if name == topic and code not in (0, _KAFKA_TOPIC_ALREADY_EXISTS):
-                    log.warning("dlq_topic_create_failed", topic=topic, error_code=code)
-                    return
-            self._dlq_topic_ready = True
+                    log.warning("topic_create_failed", topic=topic, error_code=code)
+                    return False
+            return True
         except Exception as exc:  # noqa: BLE001
-            log.warning("dlq_topic_create_failed", topic=topic, error=str(exc))
+            log.warning("topic_create_failed", topic=topic, error=str(exc))
+            return False
         finally:
             with contextlib.suppress(Exception):
                 await admin.close()

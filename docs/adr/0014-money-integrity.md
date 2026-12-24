@@ -338,8 +338,8 @@ accrual whose purchase is older than the start of the current month in
 * The job runs hourly, not once a month: a missed run costs an hour, and an
   accrual booked after its 1st (a late or manually paid purchase) is paid
   within the hour instead of a month later.
-* One UPDATE per batch of 5000 with `FOR UPDATE SKIP LOCKED`: replicas neither
-  wait for nor repeat each other.
+* One UPDATE per batch of 5000. Replicas take the batches in turn (an advisory
+  lock, see "Refunds") and do not repeat each other.
 * Eligibility is not checked again: it decided whether to accrue, and what is
   accrued is owed. `budget_spent` does not change: it is charged at accrual.
 * No money moves: a transfer to the client's account would replace this UPDATE
@@ -355,6 +355,43 @@ Migrate first, then roll out transaction_listener and campaign_manager: without
 the columns the new listener does not accrue but retries, and the payout job
 fails. The first run pays everything bought before the current month. Accruals
 written before 015 have no `transaction_at`; `accrued_at` stands in for it.
+
+### Refunds (migration 021)
+
+The source of the purchases publishes returns to `transactions.refunds`
+(`refund_event.avsc`); the listener's accrual group consumes it next to
+`transactions.raw`.
+
+* **Own topic.** `transactions.raw` is also the ETL's input and the training
+  data; a second record type there would have to be understood by every reader.
+  The price: the two topics are not ordered relative to each other, so a refund
+  may come before its purchase. It is stored in `purchase_refunds` either way, and
+  `accrue()` takes it into account. An advisory lock on the transaction id
+  serialises the two.
+* **Always from the original.** `cashback = original × (amount − returned) /
+  amount`, with `original = cashback_amount + refunded_cashback`: the roundings
+  of several partial refunds do not add up. The difference leaves `budget_spent`,
+  so `budget_spent = Σ cashback_amount` still holds (`BudgetLedgerMismatch`), and
+  the daily limit of the day of the purchase is freed.
+* **`cashback_amount` is what is due, `paid_amount` — what was paid.** They differ
+  only when a purchase is returned after the payout (paid more than due) or
+  when a payout is reduced by such a debt (paid less). The debt of a customer is
+  `Σ (paid_amount − cashback_amount)` over the paid rows: it is derived, so
+  there is no balance to get out of step with the ledger. `paid_amount` stays
+  NULL for the usual payout, which is why old rows need no backfill.
+* **One payout at a time.** Two replicas would read the same debt and hold it
+  twice: `pay-due-cashback` takes an advisory lock per batch.
+* **Refused, not guessed:** a refund of another customer's purchase, a
+  non-positive amount and unreadable fields go to the DLQ. More than the purchase
+  counts as all of it.
+
+Not done: the offer of a returned purchase is not given back; ClickHouse, RFM and
+the model still see the purchase; a debt of a customer who gets no more cashback
+is never collected.
+
+Rollout: 021 → transaction_listener, campaign_manager, mobile_api, ETL. Old
+versions run on the new schema and do not see refunds; the new listener without
+021 retries instead of accruing.
 
 ### ML-limits kill switch fails closed (B39)
 
@@ -479,6 +516,10 @@ PAID.
 * `services/etl/tests/integration/test_reconcile.py` — the reconciliation on real
   ClickHouse and Postgres: only what the engine would pay, one finding per
   offer, dismissal, the settle and lookback windows, budget and daily limit.
+* `services/transaction_listener/tests/integration/test_refunds.py` — partial,
+  full and repeated refunds, before the purchase, after the payout, at the same
+  moment as the purchase; `test_money_integrity.py` — the debt held from the next
+  payouts, once with two replicas.
 * `services/transaction_listener/tests/integration/test_unpaid.py` — paying the
   findings: only the chosen ones, once, refusals by the engine's rules.
   `scripts/k8s-smoke.sh` loses an accrual, lets Airflow find it and pays it.
@@ -488,7 +529,7 @@ PAID.
   same rules.
 * `tests/e2e/test_full_cashback_cycle.py` (nightly) — the live money path:
   below-minimum purchase not paid, second purchase on the same offer not
-  paid.
+  paid, a purchase returned in two parts.
 
 ## References
 

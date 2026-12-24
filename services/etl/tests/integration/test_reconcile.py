@@ -304,6 +304,42 @@ def test_finds_exactly_the_purchases_the_engine_would_pay(world):
     assert w.sql("SELECT count(*) FROM cashback_accruals") == [(2,)]
 
 
+def test_returned_purchases(world):
+    """Вернули целиком — находки нет, и открытая закрывается сама; частично —
+    положена часть кэшбэка. Чужой возврат ничего не меняет."""
+
+    def refund(tx: str, user_id: str, amount: str) -> None:
+        world.sql(
+            "INSERT INTO purchase_refunds (refund_id, transaction_id, user_id, amount, refunded_at)"
+            " VALUES (%s, %s, %s, %s, now())",
+            f"rf-{uuid.uuid4()}",
+            tx,
+            user_id,
+            amount,
+        )
+
+    campaign = world.campaign()
+    at = NOW - timedelta(days=2)
+    bought = {}
+    for case in ("fully", "partly", "foreign", "later"):
+        user = world.user()
+        world.offer(user, campaign, at - timedelta(hours=1))
+        bought[case] = (world.purchase(user, at), user)
+    for part in ("400", "600"):
+        refund(*bought["fully"], part)
+    refund(*bought["partly"], "250")
+    refund(bought["foreign"][0], bought["partly"][1], "1000")
+
+    world.reconcile()
+    assert {tx: cashback for tx, (_, cashback) in world.open().items()} == {
+        bought["partly"][0]: Decimal("37.50"),
+        bought["foreign"][0]: Decimal("50.00"),
+        bought["later"][0]: Decimal("50.00"),
+    }
+    refund(*bought["later"], "1000")
+    assert bought["later"][0] not in world.open()
+
+
 def test_rerun_payment_and_dismissal(world):
     w, cid = world, world.campaign()
     day = NOW - timedelta(days=3)

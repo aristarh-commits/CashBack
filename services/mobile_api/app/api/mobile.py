@@ -810,7 +810,10 @@ async def cashback_history(
                mcc_code,
                transaction_amount,
                cashback_amount,
-               status::text           AS status,
+               CASE WHEN refunded_amount >= transaction_amount THEN 'CANCELLED'
+                    ELSE status::text
+               END                    AS status,
+               refunded_amount,
                accrued_at,
                {_PURCHASED_AT_SQL}    AS purchased_at,
                paid_at
@@ -844,7 +847,7 @@ async def cashback_history(
         payout_date = None
         if r["status"] == "PENDING":
             payout_date = _payout_date(r["purchased_at"].astimezone(tz).date(), today)
-        elif r["paid_at"] is not None:
+        elif r["status"] == "PAID" and r["paid_at"] is not None:
             payout_date = r["paid_at"].astimezone(tz).date()
         items.append(
             CashbackHistoryItem(
@@ -857,6 +860,7 @@ async def cashback_history(
                 status=r["status"],
                 accrued_at=r["accrued_at"],
                 payout_date=payout_date,
+                refunded_amount=Decimal(r["refunded_amount"]),
             )
         )
 
@@ -888,7 +892,9 @@ async def cashback_balance(
                CASE WHEN status = 'PENDING'
                     THEN date_trunc('month', {_PURCHASED_AT_SQL} AT TIME ZONE :tz)::date
                END                  AS purchase_month,
-               SUM(cashback_amount) AS amount
+               SUM(COALESCE(paid_amount, cashback_amount)) AS amount,
+               -- выплачено больше положенного: покупку вернули после выплаты
+               SUM(COALESCE(paid_amount, cashback_amount) - cashback_amount) AS overpaid
           FROM cashback_accruals
          WHERE user_id = :uid
          GROUP BY 1, 2
@@ -897,20 +903,28 @@ async def cashback_balance(
     async with state.db_engine.connect() as conn:
         rows = (await conn.execute(sql, {"uid": user_id, "tz": tz.key})).fetchall()
 
-    paid = Decimal(0)
+    paid = debt = Decimal(0)
     upcoming: dict[date, Decimal] = {}
     for row in rows:
         if row.status == "PAID":
-            paid = row.amount
+            paid, debt = row.amount, row.overpaid
             continue
         when = _payout_date(row.purchase_month, today)
         upcoming[when] = upcoming.get(when, Decimal(0)) + row.amount
+    pending = sum(upcoming.values(), Decimal(0))
+    # Долг удержат из ближайших выплат (campaign_manager, pay_due_cashback).
+    left = debt
+    payouts = []
+    for when in sorted(upcoming):
+        held = min(left, upcoming[when])
+        left -= held
+        if upcoming[when] > held:
+            payouts.append(UpcomingPayout(payout_date=when, amount=upcoming[when] - held))
     return CashbackBalance(
         user_id=user_id,
-        pending_amount=sum(upcoming.values(), Decimal(0)),
-        upcoming_payouts=[
-            UpcomingPayout(payout_date=when, amount=upcoming[when]) for when in sorted(upcoming)
-        ],
+        pending_amount=pending,
+        refund_debt=debt,
+        upcoming_payouts=payouts,
         paid_amount=paid,
         available_amount=paid,
     )
@@ -954,7 +968,7 @@ _OPEN_OFFERS_SQL = text(
 _PAYOUTS_SQL = text(
     """
     SELECT paid_at >= :this_month AS is_this_month,
-           sum(cashback_amount)   AS amount,
+           sum(COALESCE(paid_amount, cashback_amount)) AS amount,
            count(*)               AS purchases,
            max(paid_at)           AS delivered_at
       FROM cashback_accruals
@@ -962,6 +976,8 @@ _PAYOUTS_SQL = text(
        AND status = 'PAID'
        AND paid_at >= :prev_month
      GROUP BY 1
+    -- всё ушло в счёт возвращённых покупок: выплаты не было
+    HAVING sum(COALESCE(paid_amount, cashback_amount)) > 0
     """
 )
 _NEVER = datetime.min.replace(tzinfo=UTC)

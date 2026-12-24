@@ -20,8 +20,13 @@
             "title": "Pending Amount",
             "type": "string"
           },
+          "refund_debt": {
+            "description": "Кэшбэк за покупки, возвращённые после его выплаты: удержат из следующих.",
+            "title": "Refund Debt",
+            "type": "string"
+          },
           "upcoming_payouts": {
-            "description": "Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой.",
+            "description": "Когда и сколько придёт, ближайшая первой. Вместе — pending_amount за вычетом refund_debt.",
             "items": {
               "$ref": "#/components/schemas/UpcomingPayout"
             },
@@ -37,6 +42,7 @@
         "required": [
           "user_id",
           "pending_amount",
+          "refund_debt",
           "upcoming_payouts",
           "available_amount",
           "paid_amount"
@@ -131,6 +137,11 @@
             "description": "Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.",
             "title": "Payout Date"
           },
+          "refunded_amount": {
+            "description": "Сколько от покупки вернули: cashback_amount уже уменьшен. Вернули всё — status CANCELLED.",
+            "title": "Refunded Amount",
+            "type": "string"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -153,7 +164,8 @@
           "cashback_amount",
           "status",
           "accrued_at",
-          "payout_date"
+          "payout_date",
+          "refunded_amount"
         ],
         "title": "CashbackHistoryItem",
         "type": "object"

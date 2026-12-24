@@ -48,6 +48,9 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
        had been lost, and a SECOND qualifying purchase on the same offer pays
        nothing — exactly one accrual for the recommendation_id, the budget is
        debited once, and the listener removes the leftover key
+   11. The customer returns a third of the purchase, then the rest: the cashback
+       and the campaign's budget shrink in proportion, then to zero, and the
+       mobile API shows the purchase as cancelled with nothing to pay
 """
 
 from __future__ import annotations
@@ -69,7 +72,13 @@ from typing import Any
 import pytest
 
 from tests.auth_tokens import bearer, customer_token, env_value
-from tests.e2e.avro_producer import publish_transactions, transaction_event
+from tests.e2e.avro_producer import (
+    REFUND_SCHEMA,
+    SCHEMA_PATH,
+    publish_transactions,
+    refund_event,
+    transaction_event,
+)
 
 # pytest-timeout registers the marker itself (--strict-markers).
 _TIMEOUT = [pytest.mark.timeout(360)] if importlib.util.find_spec("pytest_timeout") else []
@@ -95,6 +104,7 @@ CLICKHOUSE_DB = os.getenv("E2E_CLICKHOUSE_DB", "cashback")
 KAFKA_BS = os.getenv("E2E_KAFKA_BS", "localhost:9094")
 SCHEMA_REGISTRY_URL = os.getenv("E2E_SCHEMA_REGISTRY_URL", "http://localhost:8081")
 TX_TOPIC = os.getenv("E2E_TX_TOPIC", "transactions.raw")
+REFUNDS_TOPIC = os.getenv("E2E_REFUNDS_TOPIC", "transactions.refunds")
 ACCRUAL_TIMEOUT_S = float(os.getenv("E2E_ACCRUAL_TIMEOUT_S", "30"))
 # recommendation-api polls MLflow for the Production model every
 # MODEL_POLL_INTERVAL_SECONDS (60 in compose): a model promoted right
@@ -583,6 +593,42 @@ async def test_full_cashback_cycle():
             )
             assert cur.fetchone()[0] == 1
             assert _budget_spent() == expected
+
+            # ----------------------------------------------------------
+            # Step 11 — the purchase is returned, in two parts
+            # ----------------------------------------------------------
+            for returned, left in (
+                (PURCHASE_AMOUNT / 3, (expected * 2 / 3).quantize(Decimal("0.01"))),
+                (PURCHASE_AMOUNT * 2 / 3, Decimal("0.00")),
+            ):
+                refund = refund_event(
+                    transaction_id=purchase["transaction_id"],
+                    user_id=user_id,
+                    amount=f"{returned:.2f}",
+                )
+                await asyncio.to_thread(
+                    publish_transactions,
+                    KAFKA_BS,
+                    SCHEMA_REGISTRY_URL,
+                    REFUNDS_TOPIC,
+                    [refund],
+                    schema_path=SCHEMA_PATH.with_name(REFUND_SCHEMA),
+                )
+                assert await _wait_for(
+                    lambda: _budget_spent() == left, ACCRUAL_TIMEOUT_S
+                ), f"after a refund of {returned} the budget is {_budget_spent()}, not {left}"
+                assert Decimal(_accrual_of(purchase)[3]) == left
+
+            history = await http.get(
+                f"{MOBILE_API}/v1/mobile/cashback/history/{user_id}", headers=customer
+            )
+            assert history.status_code == 200, history.text
+            [entry] = history.json()["items"]
+            assert (entry["status"], entry["payout_date"]) == ("CANCELLED", None), entry
+            balance = await http.get(
+                f"{MOBILE_API}/v1/mobile/cashback/balance/{user_id}", headers=customer
+            )
+            assert Decimal(balance.json()["pending_amount"]) == 0, balance.text
         finally:
             # A leftover ACTIVE test campaign would take over every popular
             # MCC in the stack's recommendations — complete it.

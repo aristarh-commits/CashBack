@@ -61,6 +61,7 @@ config:
   airflowPostgresUser: airflow
   # Topics must exist unless the broker creates them (README → Kafka topics).
   kafkaTopicTransactions: transactions.raw
+  kafkaTopicRefunds: transactions.refunds   # created by the listener unless it exists
   kafkaTopicAccruals: cashback.accrued
   kafkaTopicRecommendations: recommendations.created
   kafkaTopicOfferAccepted: offer.accepted

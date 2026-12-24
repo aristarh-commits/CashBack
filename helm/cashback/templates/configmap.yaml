@@ -16,6 +16,7 @@ data:
   KAFKA_TOPIC_TRANSACTIONS:  {{ .Values.config.kafkaTopicTransactions | quote }}
   # transaction_listener's name for the same topic
   TRANSACTIONS_TOPIC:        {{ .Values.config.kafkaTopicTransactions | quote }}
+  REFUNDS_TOPIC:             {{ .Values.config.kafkaTopicRefunds | quote }}
   ACCRUALS_TOPIC:            {{ .Values.config.kafkaTopicAccruals | quote }}
   RECOMMENDATIONS_TOPIC:     {{ .Values.config.kafkaTopicRecommendations | quote }}
   OFFER_ACCEPTED_TOPIC:      {{ .Values.config.kafkaTopicOfferAccepted | quote }}

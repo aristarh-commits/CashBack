@@ -86,6 +86,10 @@ class CashbackHistoryItem(BaseModel):
     payout_date: date | None = Field(
         description="Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк."
     )
+    refunded_amount: Decimal = Field(
+        description="Сколько от покупки вернули: cashback_amount уже уменьшен. "
+        "Вернули всё — status CANCELLED."
+    )
 
 
 class CashbackHistoryResponse(BaseModel):
@@ -142,8 +146,12 @@ class UpcomingPayout(BaseModel):
 class CashbackBalance(BaseModel):
     user_id: uuid.UUID
     pending_amount: Decimal
+    refund_debt: Decimal = Field(
+        description="Кэшбэк за покупки, возвращённые после его выплаты: удержат из следующих."
+    )
     upcoming_payouts: list[UpcomingPayout] = Field(
-        description="Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой."
+        description="Когда и сколько придёт, ближайшая первой. "
+        "Вместе — pending_amount за вычетом refund_debt."
     )
     available_amount: Decimal
     paid_amount: Decimal
