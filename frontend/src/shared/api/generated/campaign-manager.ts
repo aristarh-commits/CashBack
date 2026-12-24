@@ -1685,13 +1685,15 @@ export interface components {
         };
         /**
          * OperationsOverview
-         * @description ``total`` — сколько всего; ``items`` — первые, самые старые.
+         * @description ``total`` — сколько всего; ``items`` — первые, самые старые (у долгов —
+         *     те, которые больше всего не с чего удержать).
          */
         OperationsOverview: {
             dead_letters: components["schemas"]["DeadLetters"];
             /** Jobs */
             jobs: components["schemas"]["NightlyJob"][];
             quarantine: components["schemas"]["Quarantine"];
+            refund_debts: components["schemas"]["RefundDebts"];
             /** Requests */
             requests: components["schemas"]["OperationRequest"][];
             unpaid: components["schemas"]["UnpaidFindings"];
@@ -1746,6 +1748,36 @@ export interface components {
         RefreshRequest: {
             /** Refresh Token */
             refresh_token: string;
+        };
+        /**
+         * RefundDebt
+         * @description Клиенту выплатили кэшбэк, а потом он вернул покупку.
+         */
+        RefundDebt: {
+            /** Covered */
+            covered: string;
+            /** External Id */
+            external_id: string;
+            /** Last Refund At */
+            last_refund_at?: string | null;
+            /** Owed */
+            owed: string;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
+        /** RefundDebts */
+        RefundDebts: {
+            /** Covered */
+            covered: string;
+            /** Items */
+            items: components["schemas"]["RefundDebt"][];
+            /** Owed */
+            owed: string;
+            /** Total */
+            total: number;
         };
         /** RolePermissionsUpdate */
         RolePermissionsUpdate: {

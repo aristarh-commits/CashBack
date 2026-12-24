@@ -574,6 +574,12 @@ OPS_ITEMS = {
          "reasons": [{"text": "неизвестная категория 0000", "count": 12}], "pending": None},
     ],
 }
+OPS_DEBTS = [
+    {"user_id": str(uuid.uuid4()), "external_id": "client-owes-more", "owed": "1200.00",
+     "covered": "200.00", "last_refund_at": _AT},
+    {"user_id": str(uuid.uuid4()), "external_id": "client-covered", "owed": "45.50",
+     "covered": "45.50", "last_refund_at": _AT},
+]
 OPS_KEY = {"unpaid": "transaction_id", "dead_letter": "letter_id", "quarantine": "file"}
 OPS_REQUESTS = []
 OPS_CLOSED = {"unpaid": [], "dead_letter": [], "quarantine": []}  # их закрытие можно отменить
@@ -593,6 +599,9 @@ def operations_overview():
         "dead_letters": {"total": len(letters), "items": letters},
         "quarantine": {"total": len(files), "items": files,
                        "entries": sum(f["entries"] for f in files)},
+        "refund_debts": {"total": len(OPS_DEBTS), "items": OPS_DEBTS,
+                         **{k: f"{sum(float(d[k]) for d in OPS_DEBTS):.2f}"
+                            for k in ("owed", "covered")}},
         "requests": OPS_REQUESTS[::-1],
     }
 

@@ -722,6 +722,25 @@ class Quarantine(BaseModel):
     items: list[QuarantineFile]
 
 
+class RefundDebt(BaseModel):
+    """Клиенту выплатили кэшбэк, а потом он вернул покупку."""
+
+    user_id: uuid.UUID
+    external_id: str
+    owed: Decimal
+    # Сколько из долга удержат выплаты уже начисленного кэшбэка; остальное
+    # ждёт новых покупок клиента.
+    covered: Decimal
+    last_refund_at: datetime | None = None
+
+
+class RefundDebts(BaseModel):
+    total: int
+    owed: Decimal
+    covered: Decimal
+    items: list[RefundDebt]
+
+
 class OperationRequest(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -742,12 +761,14 @@ class OperationRequest(BaseModel):
 
 
 class OperationsOverview(BaseModel):
-    """``total`` — сколько всего; ``items`` — первые, самые старые."""
+    """``total`` — сколько всего; ``items`` — первые, самые старые (у долгов —
+    те, которые больше всего не с чего удержать)."""
 
     jobs: list[NightlyJob]
     unpaid: UnpaidFindings
     dead_letters: DeadLetters
     quarantine: Quarantine
+    refund_debts: RefundDebts
     requests: list[OperationRequest]
 
 
