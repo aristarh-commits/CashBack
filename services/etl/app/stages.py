@@ -1,0 +1,36 @@
+"""Отметки «этап ночного запуска удался» — по ним алерт видит, что его не было.
+
+Отметку ставит сам этап, последним действием. Поэтому алерту (``EtlStageOverdue``)
+всё равно, что случилось: этап упал, до него не дошла очередь или Airflow стоит.
+
+* ``load`` — покупки в ClickHouse, offset'ы зафиксированы;
+* ``features`` — RFM-признаки и ``users.rfm_score``;
+* ``reconcile`` — ночная сверка;
+* ``quarantine`` — число отложенных записей для алерта;
+* ``cleanup`` — старые файлы staging.
+"""
+
+from __future__ import annotations
+
+from app.rfm_score import libpq_dsn
+
+# Строки таблицы создаёт миграция 018: новому этапу нужна новая миграция.
+STAGES = ("load", "features", "reconcile", "quarantine", "cleanup")
+
+SUCCEEDED_SQL = """
+INSERT INTO etl_stage_success (stage) VALUES (%s)
+ON CONFLICT (stage) DO UPDATE SET succeeded_at = now()
+"""
+
+
+def succeeded(stage: str, postgres_dsn: str) -> None:
+    import psycopg2
+
+    if stage not in STAGES:
+        raise ValueError(f"unknown ETL stage {stage!r}")
+    conn = psycopg2.connect(libpq_dsn(postgres_dsn), connect_timeout=10)
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(SUCCEEDED_SQL, (stage,))
+    finally:
+        conn.close()

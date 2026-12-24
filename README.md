@@ -144,7 +144,7 @@ make train-models            # SVD++ -> LightGBM -> MLflow Production
 | http://localhost:8001/docs             | Recommendation API — Swagger                       |
 | http://localhost:8002/docs             | Campaign Manager API — Swagger                     |
 | http://localhost:8003/docs             | Mobile BFF — Swagger                               |
-| http://localhost:8080                  | Airflow UI (`admin` / `admin`)                     |
+| http://localhost:8080                  | Airflow UI (`admin` / `AIRFLOW_ADMIN_PASSWORD` из `.env`) |
 | http://localhost:5000                  | MLflow Tracking + Model Registry                   |
 | http://localhost:8085                  | Kafka UI (топики + сообщения)                      |
 | http://localhost:8090                  | Adminer (Postgres + ClickHouse)                    |
@@ -425,7 +425,7 @@ make down-obs
 
 | Компонент | URL | Что смотреть |
 |-----------|-----|--------------|
-| Prometheus | http://localhost:9090 | вкладка **Alerts** — 11 правил (lag, p95, бюджет, outbox, сверка, DLQ, карантин ETL, выплата, PSI, up) |
+| Prometheus | http://localhost:9090 | вкладка **Alerts** — 12 правил (lag, p95, бюджет, outbox, сверка, DLQ, карантин и запуск ETL, выплата, PSI, up) |
 | Alertmanager | http://localhost:9093 | маршрутизация; сработавшие алерты дублируются в `docker logs cashback-alert-logger` |
 | Grafana | http://localhost:3001 (`admin` / `GRAFANA_ADMIN_PASSWORD` из `.env`) | provisioned-дашборд **CashBack Overview**: RPS, p95, consumer lag, освоение бюджетов, исходы начислений, PSI |
 
@@ -440,6 +440,7 @@ make down-obs
 | `UnpaidPurchasesFound` | ночная сверка нашла покупки без положенного кэшбэка | разобрать `unpaid_purchases_open`, см. [«Ночная сверка»](#ночная-сверка) |
 | `PurchasesDeadLettered` | за час сервис начислений отложил сообщения в DLQ | разобрать `app.dlq list`, см. [«Отложенные покупки»](#отложенные-покупки) |
 | `EtlRecordsSetAside` | в карантине ETL есть записи, кроме повторных доставок | разобрать `app.quarantine list`, см. [«Отложенные покупки»](#отложенные-покупки) |
+| `EtlStageOverdue` | этап ночного ETL не проходил больше 26 часов | запуск упал или его не было, см. [«Ночной запуск ETL»](#ночной-запуск-etl) |
 | `BudgetLedgerMismatch` | `budget_spent` ≠ сумме начислений кампании | начисления или бюджет правили в обход движка |
 | `CashbackPayoutFailing` | выплата упала больше одного раза за 3 часа | созревшие начисления остаются в ожидании, см. [«Выплата»](#выплата) |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |
@@ -632,6 +633,34 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
   Push, e-mail и SMS о выплате не отправляются.
 * Пауза кампании и отзыв согласия начисленное не отменяют; возврата покупки в
   проекте нет.
+
+### Ночной запуск ETL
+
+DAG `cashback_daily_etl` идёт раз в сутки, в 02:00 UTC. Каждый этап, закончившись,
+отмечает время в таблице `etl_stage_success`. Алерт `EtlStageOverdue` срабатывает,
+когда отметке больше 26 часов: этап упал, до него не дошла очередь или запуска не
+было вовсе. Пока ETL не запустился ни разу, отсчёт идёт от миграции 018.
+
+| Этап | Что отстаёт, пока он не прошёл |
+|------|--------------------------------|
+| `load` | новых покупок нет в ClickHouse: отстают аналитика, признаки и сверка |
+| `features` | RFM-признаки модели и `users.rfm_score`, по которому кампании отбирают клиентов |
+| `reconcile` | покупки без кэшбэка не ищутся, `UnpaidPurchasesFound` молчит |
+| `quarantine` | число отложенных записей старое, `EtlRecordsSetAside` может молчать |
+| `cleanup` | старые файлы не удаляются, том ETL заполняется |
+
+Если не прошёл `load`, просрочены будут и следующие за ним этапы — начинайте с него.
+
+1. Найдите упавшую задачу и причину в Airflow (http://localhost:8080). Запусков
+   нет — проверьте, что scheduler работает, а DAG не на паузе.
+2. Устраните причину и запустите заново: `make trigger-etl`. Непрочитанное ETL
+   возьмёт из Kafka, повторно ничего не загрузится.
+3. Не откладывайте: Kafka хранит `transactions.raw` ограниченное время (в demo —
+   7 дней), и более старые покупки ETL уже не прочитает.
+
+Алерт гаснет в течение 15 минут после успешного запуска. Красный прогон с одной
+упавшей задачей `check_quarantine` просрочкой не считается: покупки загружены, об
+отложенных сообщает `EtlRecordsSetAside`.
 
 ### Ночная сверка
 

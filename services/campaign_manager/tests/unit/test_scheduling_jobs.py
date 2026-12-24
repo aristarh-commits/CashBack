@@ -37,6 +37,7 @@ JOBS = {
     "export-online-ctr",
     "export-unpaid-purchases",
     "export-etl-quarantine",
+    "export-etl-stages",
     "check-budget-ledger",
     "pay-due-cashback",
     "republish-ml-limits",
@@ -90,6 +91,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     monkeypatch.setattr(scheduling, "export_online_ctr", _record("ctr"))
     monkeypatch.setattr(scheduling, "export_unpaid_purchases", _record("unpaid"))
     monkeypatch.setattr(scheduling, "export_etl_quarantine", _record("etl"))
+    monkeypatch.setattr(scheduling, "export_etl_stages", _record("stages"))
     monkeypatch.setattr(scheduling, "check_budget_ledger", _record("ledger"))
     monkeypatch.setattr(scheduling, "pay_due_cashback", _pay)
     monkeypatch.setattr(scheduling, "republish_ml_limits_snapshot", _record("republish"))
@@ -99,7 +101,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     sched.start()  # все задачи стартуют сразу
     try:
         for _ in range(50):
-            if len(ran) == 7:
+            if len(ran) == 8:
                 break
             await asyncio.sleep(0.02)
     finally:
@@ -112,6 +114,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
         "ledger",
         "pay in Asia/Omsk",
         "republish",
+        "stages",
         "unpaid",
     ]
     assert _failures("complete-expired-campaigns") == before["complete-expired-campaigns"] + 1

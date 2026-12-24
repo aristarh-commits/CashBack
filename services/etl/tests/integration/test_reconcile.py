@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import psycopg2
 import pytest
 import structlog
-from app import quarantine, reconcile
+from app import quarantine, reconcile, stages
 
 from tests.integration.test_real_pipeline import POSTGRES, ch, needs_clickhouse  # noqa: F401
 
@@ -225,6 +225,20 @@ def test_quarantine_numbers_follow_the_files(world, tmp_path, monkeypatch, capsy
         structlog.reset_defaults()  # main() направляет журнал в stderr
     assert numbers() == {"dead_letter": 0, "rejected": 0, "ch_rejected": 0}
     assert "Алерт" not in capsys.readouterr().out
+
+
+def test_a_stage_notes_its_last_success(world):
+    def noted() -> dict[str, bool]:
+        return dict(
+            world.sql(
+                "SELECT stage, succeeded_at > now() - interval '1 day' FROM etl_stage_success"
+            )
+        )
+
+    assert set(noted()) == set(stages.STAGES)  # строки создала миграция
+    world.sql("UPDATE etl_stage_success SET succeeded_at = now() - interval '3 days'")
+    stages.succeeded("load", world.dsn)
+    assert noted() == {stage: stage == "load" for stage in stages.STAGES}
 
 
 def test_finds_exactly_the_purchases_the_engine_would_pay(world):

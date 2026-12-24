@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import socket
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -663,6 +664,29 @@ async def test_etl_quarantine_metric_follows_the_table(stack):
     await _sql(e, "UPDATE etl_quarantine_open SET entries = 0")
     assert await scheduling.export_etl_quarantine(e) == 0
     assert _open("rejected") == 0  # алерт гаснет
+
+
+async def test_etl_stage_metric_is_the_time_of_the_last_success(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _at(stage: str) -> float | None:
+        return REGISTRY.get_sample_value(
+            "etl_stage_last_success_timestamp_seconds", {"stage": stage}
+        )
+
+    e = stack.engine
+    # ETL ещё не запускался: отсчёт идёт от миграции, а не с пустого места.
+    assert await scheduling.export_etl_stages(e) == 5
+    assert time.time() - 3600 < _at("load") <= time.time() + 60
+
+    await _sql(
+        e,
+        "UPDATE etl_stage_success SET succeeded_at = '2026-05-20 02:10:00+00' WHERE stage = 'load'",
+    )
+    await scheduling.export_etl_stages(e)
+    assert _at("load") == datetime(2026, 5, 20, 2, 10, tzinfo=UTC).timestamp()
+    assert _at("reconcile") > _at("load")
 
 
 async def _payouts(engine, uid) -> list[tuple]:

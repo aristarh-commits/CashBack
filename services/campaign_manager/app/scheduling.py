@@ -7,6 +7,8 @@
   (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
 * ``export-etl-quarantine`` — records the ETL set aside and nobody dealt with
   yet (``etl_quarantine_open``, written by the ETL);
+* ``export-etl-stages`` — when every stage of the nightly ETL last succeeded
+  (``etl_stage_success``, written by the ETL);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
 * ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
@@ -85,6 +87,12 @@ ETL_QUARANTINE = Gauge(
     "etl_quarantine_open",
     "Records the ETL could not load and nobody has dealt with yet",
     ["kind"],
+)
+# Ночной запуск ETL: отметка стареет, если этап упал или запуска не было.
+ETL_STAGE_SUCCESS = Gauge(
+    "etl_stage_last_success_timestamp_seconds",
+    "When the stage of the nightly ETL last succeeded",
+    ["stage"],
 )
 # Только разошедшиеся кампании: нет серий — журнал и бюджеты сходятся.
 LEDGER_DRIFT = Gauge(
@@ -216,6 +224,14 @@ async def export_etl_quarantine(db_engine: Any) -> int:
     return sum(row.entries for row in rows)
 
 
+async def export_etl_stages(db_engine: Any) -> int:
+    async with db_engine.connect() as conn:
+        rows = (await conn.execute(text("SELECT stage, succeeded_at FROM etl_stage_success"))).all()
+    for row in rows:
+        ETL_STAGE_SUCCESS.labels(stage=row.stage).set(row.succeeded_at.timestamp())
+    return len(rows)
+
+
 # Один запрос — один снимок: начисление и budget_spent меняются одной
 # транзакцией, поэтому начисления «в полёте» расхождения не дают.
 LEDGER_DRIFT_SQL = text(
@@ -334,6 +350,7 @@ class CampaignScheduler:
             ("export-online-ctr", lambda: export_online_ctr(self._db), every),
             ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),
             ("export-etl-quarantine", lambda: export_etl_quarantine(self._db), every),
+            ("export-etl-stages", lambda: export_etl_stages(self._db), every),
             (
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),

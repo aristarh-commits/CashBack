@@ -28,6 +28,10 @@ what should have been paid and was not goes to ``unpaid_purchases`` (Postgres).
 Findings do not fail the run — campaign_manager exports their number and
 Prometheus alerts on it.
 
+Every stage ends by noting that it succeeded (``etl_stage_success``, Postgres).
+Prometheus alerts when a note is older than a nightly run allows, whether the
+stage failed, was never reached or the whole run did not start.
+
 ``clean_staging`` deletes old files that are loaded or resolved. It waits for
 nothing: a volume that is already full must not keep it from running.
 """
@@ -58,7 +62,7 @@ DEFAULT_ARGS: dict[str, Any] = {
 
 
 def _alert_on_failure(context: dict[str, Any]) -> None:
-    """Failure callback — log + push placeholder to monitoring."""
+    """Failure callback: a log line. People hear from Prometheus (app/stages.py)."""
     ti = context.get("task_instance")
     log.error(
         "etl_task_failed | task=%s dag=%s exec=%s log_url=%s",
@@ -67,7 +71,6 @@ def _alert_on_failure(context: dict[str, Any]) -> None:
         context.get("execution_date"),
         getattr(ti, "log_url", None),
     )
-    # Hook for slack/PagerDuty/whatever — left intentionally minimal.
 
 
 @dag(
@@ -268,6 +271,7 @@ def cashback_daily_etl() -> None:
     @task(on_failure_callback=_alert_on_failure)
     def update_rfm_scores(_users: int) -> int:
         import clickhouse_connect
+        from app import stages
         from app.rfm_score import update_users
         from app.settings import get_settings
 
@@ -281,13 +285,14 @@ def cashback_daily_etl() -> None:
         )
         changed = update_users(ch, cfg.postgres_dsn)
         log.info("rfm_scores_changed=%d", changed)
+        stages.succeeded("features", cfg.postgres_dsn)
         return changed
 
     # ---------- 5c) purchases that should have been paid --------------
     @task(on_failure_callback=_alert_on_failure)
     def find_unpaid_purchases(_loaded: dict) -> dict:
         import clickhouse_connect
-        from app import reconcile
+        from app import reconcile, stages
         from app.settings import get_settings
 
         cfg = get_settings()
@@ -298,12 +303,14 @@ def cashback_daily_etl() -> None:
             password=cfg.clickhouse_password,
             database=cfg.clickhouse_db,
         )
-        return reconcile.find_unpaid_purchases(
+        summary = reconcile.find_unpaid_purchases(
             ch,
             cfg.postgres_dsn,
             lookback=timedelta(days=cfg.reconcile_lookback_days),
             settle=timedelta(minutes=cfg.reconcile_settle_minutes),
         )
+        stages.succeeded("reconcile", cfg.postgres_dsn)
+        return summary
 
     # ---------- 6) commit Kafka offsets -------------------------------
     @task(on_failure_callback=_alert_on_failure)
@@ -321,6 +328,15 @@ def cashback_daily_etl() -> None:
         manifest.committed_at = datetime.now(UTC).isoformat(timespec="seconds")
         manifest.write(Path(manifest_path))
         return {str(p): o for p, o in committed.items()}
+
+    # ---------- 6b) the purchases are in ------------------------------
+    @task(on_failure_callback=_alert_on_failure)
+    def note_load(_committed: dict) -> None:
+        """Not a line in the commit task: that one must not depend on Postgres."""
+        from app import stages
+        from app.settings import get_settings
+
+        stages.succeeded("load", get_settings().postgres_dsn)
 
     # ---------- 7) surface what was set aside -------------------------
     @task(on_failure_callback=_alert_on_failure)
@@ -351,24 +367,27 @@ def cashback_daily_etl() -> None:
     # ---------- 8) let Prometheus know what waits for a person --------
     @task(on_failure_callback=_alert_on_failure)
     def report_quarantine(_committed: dict) -> dict:
-        from app import quarantine
+        from app import quarantine, stages
         from app.settings import get_settings
 
         cfg = get_settings()
         counts = quarantine.report(Path(cfg.staging_dir), cfg.postgres_dsn)
         log.info("quarantine_open=%s", counts)
+        stages.succeeded("quarantine", cfg.postgres_dsn)
         return counts
 
     # ---------- 9) old files ------------------------------------------
     @task(on_failure_callback=_alert_on_failure)
     def clean_staging() -> dict:
-        from app import staging_cleanup
+        from app import stages, staging_cleanup
         from app.settings import get_settings
 
         cfg = get_settings()
-        return staging_cleanup.clean(
+        summary = staging_cleanup.clean(
             Path(cfg.staging_dir), keep=timedelta(days=cfg.staging_retention_days)
         )
+        stages.succeeded("cleanup", cfg.postgres_dsn)
+        return summary
 
     # ---------- DAG wiring -------------------------------------------
     lag = check_kafka_lag()
@@ -378,6 +397,7 @@ def cashback_daily_etl() -> None:
     update_rfm_scores(compute_rfm_features(loaded))
     find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
+    note_load(committed)
     check_quarantine(manifest, loaded, committed)
     report_quarantine(committed)
     clean_staging()
