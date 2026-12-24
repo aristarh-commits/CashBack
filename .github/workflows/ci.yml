@@ -86,6 +86,13 @@ jobs:
       - name: Ruff format check
         run: ruff format --check services scripts tests db_migrations
 
+      # pyproject.toml поправили, а lock нет — иначе это всплыло бы только при
+      # сборке образа, после слияния.
+      - name: Lock files match pyproject.toml
+        run: |
+          pip install "packaging==24.2"
+          python scripts/check_locks.py
+
       - name: Set up Node 24
         if: matrix.python-version == '3.11'
         uses: actions/setup-node@v4

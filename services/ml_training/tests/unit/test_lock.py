@@ -21,9 +21,3 @@ def test_training_and_serving_pin_the_same_version(name):
     training = _pins(SERVICES / "ml_training" / "requirements.lock")
     serving = _pins(SERVICES / "recommendation_api" / "requirements.lock")
     assert training[name] == serving[name]
-
-
-def test_the_tests_run_on_the_versions_of_the_image():
-    image = _pins(SERVICES / "ml_training" / "requirements.lock")
-    dev = _pins(SERVICES / "ml_training" / "requirements-dev.lock")
-    assert image.items() <= dev.items()

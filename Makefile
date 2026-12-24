@@ -179,13 +179,13 @@ seed-history: ## Backfill 90 days of history at 1000 events/sec.
 	$(COMPOSE_CMD) exec tx-simulator python -m app.simulator backfill --days 90 --rate 1000
 
 stream-on: ## Start the live stream (50 tx/sec) in the simulator container.
-	$(COMPOSE_CMD) exec -d tx-simulator bash -lc \
+	$(COMPOSE_CMD) exec -d tx-simulator bash -c \
 		'mkdir -p /tmp && nohup python -m app.simulator stream --rate 50 \
 		 >/tmp/stream.log 2>&1 & echo $$! >/tmp/stream.pid'
 	@echo "stream started — tail logs with: docker exec cashback-tx-simulator tail -f /tmp/stream.log"
 
 stream-off: ## Stop the live stream.
-	$(COMPOSE_CMD) exec tx-simulator bash -lc \
+	$(COMPOSE_CMD) exec tx-simulator bash -c \
 		'if [ -f /tmp/stream.pid ]; then \
 			kill -TERM $$(cat /tmp/stream.pid) 2>/dev/null || true; \
 			rm -f /tmp/stream.pid; \
