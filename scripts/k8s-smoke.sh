@@ -423,6 +423,29 @@ PY
     ) || die "отметки этапов ETL не прочитаны"
     [ -z "$overdue" ] || die "этапы ETL не отметили успех: $overdue"
 
+    # Возвраты сквозного теста дошли до ClickHouse: по ним считаются признаки.
+    python3 - <<'PY' || die "возвраты не попали в признаки"
+import os
+import urllib.request
+
+import psycopg2
+
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute("SELECT count(*) FROM purchase_refunds")
+[recorded] = cur.fetchone()
+request = urllib.request.Request(
+    os.environ["DEMO_CH_URL"] + "/?database=cashback",
+    data=b"SELECT count() FROM purchase_refunds FINAL",
+    headers={
+        "X-ClickHouse-User": os.environ["DEMO_CH_USER"],
+        "X-ClickHouse-Key": os.environ["DEMO_CH_PASS"],
+    },
+)
+loaded = int(urllib.request.urlopen(request, timeout=30).read())
+print(f"возвраты: {recorded} в Postgres, {loaded} в ClickHouse")
+raise SystemExit(not recorded or recorded != loaded)
+PY
+
     # Ночная сверка — задача этого же DAG'а. Остальные демо-данные начислены по
     # правилам движка: находка — только потерянное начисление, его и платим.
     log "ночная сверка: находка $lost и её оплата со страницы «Операции»"

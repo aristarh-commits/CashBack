@@ -385,9 +385,13 @@ The source of the purchases publishes returns to `transactions.refunds`
   non-positive amount and unreadable fields go to the DLQ. More than the purchase
   counts as all of it.
 
-Not done: the offer of a returned purchase is not given back; ClickHouse, RFM and
-the model still see the purchase; a debt of a customer who gets no more cashback
-is never collected.
+* **Features count what the customer kept.** `transactions_raw` stays append-only:
+  the nightly ETL copies `purchase_refunds` to ClickHouse, and the `purchases_net`
+  view subtracts them. RFM scores and the model's features are computed from the
+  view, so buying and returning does not make a better customer.
+
+Not done: the offer of a returned purchase is not given back; a debt of a customer
+who gets no more cashback is never collected.
 
 Rollout: 021 → transaction_listener, campaign_manager, mobile_api, ETL. Old
 versions run on the new schema and do not see refunds; the new listener without

@@ -29,7 +29,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
-from app import feature_eng, quarantine, reconcile, rfm_score, stages
+from app import feature_eng, quarantine, reconcile, refunds, rfm_score, stages
 from app import settings as settings_mod
 from app.ch_loader import ClickHouseLoader, SchemaMismatchError
 from app.kafka_consumer import ExtractManifest, StagingWriter
@@ -429,6 +429,7 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
         staging_dir=str(tmp_path),
     )
     monkeypatch.setattr(settings_mod, "get_settings", lambda: cfg)
+    monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {})
