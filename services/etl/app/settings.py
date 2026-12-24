@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
 
     # Storage
     staging_dir: str = "/data/staging"
+    # Loaded batches and resolved quarantine older than this are deleted
+    # (app/staging_cleanup.py); what is still in quarantine never is.
+    staging_retention_days: int = Field(default=30, ge=1)
     feature_ttl_seconds: int = 3600
     rfm_window_days: int = 90
 

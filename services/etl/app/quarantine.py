@@ -19,7 +19,8 @@ MCC добавлен в справочник, ошибка в коде испр�
 причиной; если испорчена сама запись, её закрывают командой ``close``, а
 источник присылает исправленную.
 
-Разобранные записи не удаляются, а переезжают в ``resolved_*.jsonl`` рядом.
+Разобранные записи переезжают в ``resolved_*.jsonl`` рядом; их удаляет очистка
+staging (``app.staging_cleanup``) через ``STAGING_RETENTION_DAYS``.
 Признаки RFM и ночная сверка увидят загруженное в следующем запуске DAG'а.
 
 Код возврата: 0 — всё, о чём просили, сделано; 1 — что-то осталось.
@@ -46,12 +47,19 @@ import structlog
 from app.ch_loader import ClickHouseLoader
 from app.jsonl import write_jsonl
 from app.kafka_consumer import StagingWriter, TransactionConsumer, UndecodableMessageError
+from app.rfm_score import libpq_dsn
 from app.settings import Settings, get_settings
 from app.validator import DataValidator, cleanse
 
-PREFIXES = ("dead_letter_", "rejected_", "ch_rejected_")
+KINDS = ("dead_letter", "rejected", "ch_rejected")
+PREFIXES = tuple(f"{kind}_" for kind in KINDS)
 DUPLICATE_RULE = "R5_deduplication"
 REASONS_SHOWN = 5
+
+REPORT_SQL = """
+INSERT INTO etl_quarantine_open (kind, entries) VALUES %s
+ON CONFLICT (kind) DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()
+"""
 
 Decode = Callable[[dict], dict]
 
@@ -67,8 +75,37 @@ def read(path: Path) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+def is_duplicate(entry: dict) -> bool:
+    """Повторная доставка: сама покупка уже загружена, разбирать нечего."""
+    return entry.get("rule") == DUPLICATE_RULE
+
+
+def count_open(staging_dir: Path) -> dict[str, int]:
+    """Сколько записей ждут разбора, по видам файлов; повторы не в счёт."""
+    counts = dict.fromkeys(KINDS, 0)
+    for path in files(staging_dir):
+        kind = next(k for k in KINDS if path.name.startswith(f"{k}_"))
+        counts[kind] += sum(not is_duplicate(entry) for entry in read(path))
+    return counts
+
+
+def report(staging_dir: Path, postgres_dsn: str) -> dict[str, int]:
+    """Записать ``count_open`` в Postgres: оттуда его берёт алерт (миграция 017)."""
+    import psycopg2
+    from psycopg2.extras import execute_values
+
+    counts = count_open(staging_dir)
+    conn = psycopg2.connect(libpq_dsn(postgres_dsn), connect_timeout=10)
+    try:
+        with conn, conn.cursor() as cur:
+            execute_values(cur, REPORT_SQL, list(counts.items()))
+    finally:
+        conn.close()
+    return counts
+
+
 def reason(entry: dict) -> str:
-    if entry.get("rule") == DUPLICATE_RULE:
+    if is_duplicate(entry):
         # Причина содержит transaction_id — у каждой записи своя.
         return f"{DUPLICATE_RULE}: повторная доставка, replay её закроет"
     text = f"{entry['rule']}: {entry['reason']}" if "rule" in entry else str(entry.get("error"))
@@ -281,8 +318,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "list":
         return show(staging_dir)
     if args.command == "close":
-        return close(staging_dir, args.files, args.reason)
-    return replay(staging_dir, None if args.all else args.files, build_replayer(cfg))
+        code = close(staging_dir, args.files, args.reason)
+    else:
+        code = replay(staging_dir, None if args.all else args.files, build_replayer(cfg))
+    try:
+        report(staging_dir, cfg.postgres_dsn)
+    except Exception as exc:  # noqa: BLE001 — записи разобраны, отстал только алерт
+        print(f"Алерт обновит следующий запуск DAG'а: {type(exc).__name__}: {exc}")
+    return code
 
 
 if __name__ == "__main__":

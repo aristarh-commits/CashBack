@@ -17,21 +17,27 @@ dropped silently:
 * records the validator rejects -> ``rejected_*.jsonl`` with rule + reason;
 * rows ClickHouse still rejects -> ``ch_rejected_*.jsonl`` (load).
 
-All of them sit next to the staged batch. ``check_quarantine`` runs after the
-commit and fails the run when messages or rows were dead-lettered /
-quarantined, so they show up as a red run with an alert, not a green one.
+All of them sit next to the staged batch. After the commit
+``report_quarantine`` writes how many wait for a person to
+``etl_quarantine_open`` (Postgres): campaign_manager exports the numbers and
+Prometheus alerts on them. ``check_quarantine`` also fails the run when messages
+or rows were dead-lettered / quarantined, so it does not look like a clean one.
 
 ``find_unpaid_purchases`` reconciles the loaded purchases with the accruals:
 what should have been paid and was not goes to ``unpaid_purchases`` (Postgres).
 Findings do not fail the run — campaign_manager exports their number and
 Prometheus alerts on it.
+
+``clean_staging`` deletes old files that are loaded or resolved. It waits for
+nothing: a volume that is already full must not keep it from running.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from airflow.decorators import dag, task
@@ -144,7 +150,6 @@ def cashback_daily_etl() -> None:
     def validate_and_cleanse(manifest_path: str) -> list[str]:
         """Write ``*.clean.parquet`` (valid records) and ``rejected_*.jsonl`` per batch."""
         from collections import Counter
-        from pathlib import Path
 
         import clickhouse_connect
         import pyarrow as pa
@@ -313,6 +318,8 @@ def cashback_daily_etl() -> None:
         cfg = get_settings()
         manifest = ExtractManifest.read(manifest_path)
         committed = asyncio.run(commit_offsets(manifest, cfg.kafka_bootstrap_servers))
+        manifest.committed_at = datetime.now(UTC).isoformat(timespec="seconds")
+        manifest.write(Path(manifest_path))
         return {str(p): o for p, o in committed.items()}
 
     # ---------- 7) surface what was set aside -------------------------
@@ -341,6 +348,28 @@ def cashback_daily_etl() -> None:
             )
         return summary
 
+    # ---------- 8) let Prometheus know what waits for a person --------
+    @task(on_failure_callback=_alert_on_failure)
+    def report_quarantine(_committed: dict) -> dict:
+        from app import quarantine
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        counts = quarantine.report(Path(cfg.staging_dir), cfg.postgres_dsn)
+        log.info("quarantine_open=%s", counts)
+        return counts
+
+    # ---------- 9) old files ------------------------------------------
+    @task(on_failure_callback=_alert_on_failure)
+    def clean_staging() -> dict:
+        from app import staging_cleanup
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        return staging_cleanup.clean(
+            Path(cfg.staging_dir), keep=timedelta(days=cfg.staging_retention_days)
+        )
+
     # ---------- DAG wiring -------------------------------------------
     lag = check_kafka_lag()
     manifest = extract_transactions(lag)
@@ -350,6 +379,8 @@ def cashback_daily_etl() -> None:
     find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
     check_quarantine(manifest, loaded, committed)
+    report_quarantine(committed)
+    clean_staging()
 
 
 dag = cashback_daily_etl()

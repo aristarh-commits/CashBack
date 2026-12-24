@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -17,7 +18,8 @@ from urllib.parse import urlsplit
 
 import psycopg2
 import pytest
-from app import reconcile
+import structlog
+from app import quarantine, reconcile
 
 from tests.integration.test_real_pipeline import POSTGRES, ch, needs_clickhouse  # noqa: F401
 
@@ -199,6 +201,30 @@ def world(migrated_template, ch):  # noqa: F811
         pg.close()
         with admin.cursor() as cur:
             cur.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_quarantine_numbers_follow_the_files(world, tmp_path, monkeypatch, capsys):
+    """Отчёт DAG'а и команды: в Postgres — то, что сейчас ждёт разбора."""
+    day = tmp_path / "dt=2026-05-19"
+    day.mkdir()
+    entry = json.dumps({"rule": "R3_mcc_iso18245", "reason": "r", "record": {}}) + "\n"
+    (day / "rejected_a.jsonl").write_text(entry * 2, encoding="utf-8")
+    monkeypatch.setenv("STAGING_DIR", str(tmp_path))
+    monkeypatch.setenv("POSTGRES_DSN", world.dsn)
+
+    def numbers() -> dict[str, int]:
+        return dict(world.sql("SELECT kind, entries FROM etl_quarantine_open"))
+
+    quarantine.report(tmp_path, world.dsn)
+    assert numbers() == {"dead_letter": 0, "rejected": 2, "ch_rejected": 0}
+
+    close = ["close", "dt=2026-05-19/rejected_a.jsonl", "--reason", "источник пришлёт заново"]
+    try:
+        assert quarantine.main(close) == 0
+    finally:
+        structlog.reset_defaults()  # main() направляет журнал в stderr
+    assert numbers() == {"dead_letter": 0, "rejected": 0, "ch_rejected": 0}
+    assert "Алерт" not in capsys.readouterr().out
 
 
 def test_finds_exactly_the_purchases_the_engine_would_pay(world):

@@ -5,6 +5,8 @@
 * ``export-budget-metrics`` / ``export-online-ctr`` — Prometheus gauges;
 * ``export-unpaid-purchases`` — open findings of the nightly reconciliation
   (``unpaid_purchases_open``, written by the ETL's ``find_unpaid_purchases``);
+* ``export-etl-quarantine`` — records the ETL set aside and nobody dealt with
+  yet (``etl_quarantine_open``, written by the ETL);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
 * ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
@@ -77,6 +79,12 @@ ML_ONLINE_CTR = Gauge(
 UNPAID_PURCHASES = Gauge(
     "unpaid_purchases_open",
     "Purchases that should have earned cashback but have no accrual (nightly reconciliation)",
+)
+# Отложенное ETL: чего нет в аналитике, признаках модели и ночной сверке.
+ETL_QUARANTINE = Gauge(
+    "etl_quarantine_open",
+    "Records the ETL could not load and nobody has dealt with yet",
+    ["kind"],
 )
 # Только разошедшиеся кампании: нет серий — журнал и бюджеты сходятся.
 LEDGER_DRIFT = Gauge(
@@ -200,6 +208,14 @@ async def export_unpaid_purchases(db_engine: Any) -> int:
     return n
 
 
+async def export_etl_quarantine(db_engine: Any) -> int:
+    async with db_engine.connect() as conn:
+        rows = (await conn.execute(text("SELECT kind, entries FROM etl_quarantine_open"))).all()
+    for row in rows:
+        ETL_QUARANTINE.labels(kind=row.kind).set(row.entries)
+    return sum(row.entries for row in rows)
+
+
 # Один запрос — один снимок: начисление и budget_spent меняются одной
 # транзакцией, поэтому начисления «в полёте» расхождения не дают.
 LEDGER_DRIFT_SQL = text(
@@ -317,6 +333,7 @@ class CampaignScheduler:
             ("export-budget-metrics", lambda: export_budget_metrics(self._db), every),
             ("export-online-ctr", lambda: export_online_ctr(self._db), every),
             ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),
+            ("export-etl-quarantine", lambda: export_etl_quarantine(self._db), every),
             (
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),

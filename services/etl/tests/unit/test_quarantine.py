@@ -221,6 +221,16 @@ def test_list_groups_reasons_oldest_file_first(tmp_path, capsys):
     assert out[-1] == "Записей в карантине: 12"
 
 
+def test_repeated_deliveries_do_not_count_as_open(tmp_path):
+    duplicate = {"rule": quarantine.DUPLICATE_RULE, "reason": "duplicate", "record": _record()}
+    _file(tmp_path, "rejected_a.jsonl", _rejected(_record()), duplicate, duplicate)
+    _file(tmp_path, "rejected_b.jsonl", _rejected(_record()), day="dt=2026-12-21")
+    _file(tmp_path, "ch_rejected_a.jsonl", {"code": 6, "error": "e", "record": _record()})
+    _file(tmp_path, "resolved_rejected_a.jsonl", _rejected(_record()))
+
+    assert quarantine.count_open(tmp_path) == {"dead_letter": 0, "rejected": 2, "ch_rejected": 1}
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -240,9 +250,13 @@ def test_ambiguous_commands_are_refused(argv):
 
 def test_main_lists_and_closes_without_any_service(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("STAGING_DIR", str(tmp_path))
+    monkeypatch.setenv("POSTGRES_DSN", "postgresql://cashback@127.0.0.1:1/cashback")
     path = _file(tmp_path, "rejected_a.jsonl", _rejected(_record()))
     assert quarantine.main(["list"]) == 0
     assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор"]) == 0
     assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор"]) == 1
     assert json.loads(path.with_name(f"resolved_{path.name}").read_text())["resolved_at"]
-    assert "Записей в карантине: 1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Записей в карантине: 1" in out
+    # Записи разобраны, хотя Postgres недоступен: отстал только алерт.
+    assert "Алерт обновит следующий запуск DAG'а: OperationalError" in out
