@@ -224,6 +224,7 @@
               "discriminator": {
                 "mapping": {
                   "cashback_paid": "#/components/schemas/PayoutNotification",
+                  "cashback_refund": "#/components/schemas/RefundNotification",
                   "offer": "#/components/schemas/OfferNotification"
                 },
                 "propertyName": "type"
@@ -234,6 +235,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/PayoutNotification"
+                },
+                {
+                  "$ref": "#/components/schemas/RefundNotification"
                 }
               ]
             },
@@ -508,6 +512,76 @@
           "delivered_at"
         ],
         "title": "PayoutNotification",
+        "type": "object"
+      },
+      "RefundNotification": {
+        "description": "Покупку вернули, и кэшбэк за неё уменьшен: одно сообщение на покупку.\n\nЕщё один частичный возврат меняет суммы и сдвигает ``delivered_at``; само\nсообщение (``transaction_id``) — прежнее.",
+        "properties": {
+          "cancelled_cashback": {
+            "description": "Сколько кэшбэка из-за этого отменено.",
+            "title": "Cancelled Cashback",
+            "type": "string"
+          },
+          "cashback_amount": {
+            "description": "Сколько кэшбэка за покупку осталось.",
+            "title": "Cashback Amount",
+            "type": "string"
+          },
+          "category_name": {
+            "title": "Category Name",
+            "type": "string"
+          },
+          "currency": {
+            "default": "RUB",
+            "title": "Currency",
+            "type": "string"
+          },
+          "delivered_at": {
+            "format": "date-time",
+            "title": "Delivered At",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "refunded_amount": {
+            "description": "Сколько от покупки вернули.",
+            "title": "Refunded Amount",
+            "type": "string"
+          },
+          "to_withhold": {
+            "description": "Лишнее из уже выплаченного за покупку: удерживают из следующих выплат. Сколько осталось удержать всего — refund_debt баланса.",
+            "title": "To Withhold",
+            "type": "string"
+          },
+          "transaction_amount": {
+            "title": "Transaction Amount",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "cashback_refund",
+            "default": "cashback_refund",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "mcc_code",
+          "category_name",
+          "transaction_amount",
+          "refunded_amount",
+          "cancelled_cashback",
+          "cashback_amount",
+          "to_withhold",
+          "delivered_at"
+        ],
+        "title": "RefundNotification",
         "type": "object"
       },
       "RespondAction": {

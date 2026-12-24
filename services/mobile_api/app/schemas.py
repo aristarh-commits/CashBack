@@ -130,7 +130,31 @@ class PayoutNotification(BaseModel):
     delivered_at: datetime
 
 
-MobileNotification = Annotated[OfferNotification | PayoutNotification, Field(discriminator="type")]
+class RefundNotification(BaseModel):
+    """Покупку вернули, и кэшбэк за неё уменьшен: одно сообщение на покупку.
+
+    Ещё один частичный возврат меняет суммы и сдвигает ``delivered_at``; само
+    сообщение (``transaction_id``) — прежнее."""
+
+    type: Literal["cashback_refund"] = "cashback_refund"
+    transaction_id: str
+    mcc_code: str
+    category_name: str
+    transaction_amount: Decimal
+    refunded_amount: Decimal = Field(description="Сколько от покупки вернули.")
+    cancelled_cashback: Decimal = Field(description="Сколько кэшбэка из-за этого отменено.")
+    cashback_amount: Decimal = Field(description="Сколько кэшбэка за покупку осталось.")
+    to_withhold: Decimal = Field(
+        description="Лишнее из уже выплаченного за покупку: удерживают из следующих выплат. "
+        "Сколько осталось удержать всего — refund_debt баланса."
+    )
+    currency: str = "RUB"
+    delivered_at: datetime
+
+
+MobileNotification = Annotated[
+    OfferNotification | PayoutNotification | RefundNotification, Field(discriminator="type")
+]
 
 
 class MobileNotificationsResponse(BaseModel):

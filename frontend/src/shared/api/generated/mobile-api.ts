@@ -321,7 +321,7 @@ export interface components {
         /** MobileNotificationsResponse */
         MobileNotificationsResponse: {
             /** Notifications */
-            notifications: (components["schemas"]["OfferNotification"] | components["schemas"]["PayoutNotification"])[];
+            notifications: (components["schemas"]["OfferNotification"] | components["schemas"]["PayoutNotification"] | components["schemas"]["RefundNotification"])[];
             /**
              * User Id
              * Format: uuid
@@ -444,6 +444,58 @@ export interface components {
              * @enum {string}
              */
             type: "cashback_paid";
+        };
+        /**
+         * RefundNotification
+         * @description Покупку вернули, и кэшбэк за неё уменьшен: одно сообщение на покупку.
+         *
+         *     Ещё один частичный возврат меняет суммы и сдвигает ``delivered_at``; само
+         *     сообщение (``transaction_id``) — прежнее.
+         */
+        RefundNotification: {
+            /**
+             * Cancelled Cashback
+             * @description Сколько кэшбэка из-за этого отменено.
+             */
+            cancelled_cashback: string;
+            /**
+             * Cashback Amount
+             * @description Сколько кэшбэка за покупку осталось.
+             */
+            cashback_amount: string;
+            /** Category Name */
+            category_name: string;
+            /**
+             * Currency
+             * @default RUB
+             */
+            currency: string;
+            /**
+             * Delivered At
+             * Format: date-time
+             */
+            delivered_at: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Refunded Amount
+             * @description Сколько от покупки вернули.
+             */
+            refunded_amount: string;
+            /**
+             * To Withhold
+             * @description Лишнее из уже выплаченного за покупку: удерживают из следующих выплат. Сколько осталось удержать всего — refund_debt баланса.
+             */
+            to_withhold: string;
+            /** Transaction Amount */
+            transaction_amount: string;
+            /** Transaction Id */
+            transaction_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "cashback_refund";
         };
         /**
          * RespondAction

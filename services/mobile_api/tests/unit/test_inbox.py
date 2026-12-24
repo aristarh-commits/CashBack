@@ -2,8 +2,8 @@
 
 Пишет их transaction_listener (InAppAdapter), читает mobile_api: формат
 ключа и полей записи сверяется с исходником писателя — разъедутся, упадёт
-этот тест. Сообщения о выплате берутся из журнала начислений. Обе выборки — на
-настоящем Postgres (tests/integration/test_offer_lifecycle.py).
+этот тест. Сообщения о выплате и о возврате берутся из журнала начислений. Все
+выборки — на настоящем Postgres (tests/integration/test_offer_lifecycle.py).
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ async def _get(client, uid):
     )
 
 
-async def test_queue_without_offers_asks_only_for_own_payouts(inbox):
+async def test_queue_without_offers_asks_only_for_own_ledger(inbox):
     built, client = inbox
     me = uuid.uuid4()
     built.app.state.redis = _Redis(items=["{broken", json.dumps({"mcc_code": "5411"})])
@@ -91,9 +91,10 @@ async def test_queue_without_offers_asks_only_for_own_payouts(inbox):
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"user_id": str(me), "notifications": []}
     assert built.app.state.redis.calls == [(f"in_app_queue:{me}", 0, 49)]
-    [(sql, params)] = built.db.calls
-    assert "FROM cashback_accruals WHERE user_id = :uid" in sql
-    assert params["uid"] == me
+    [(payouts, params), (refunds, refund_params)] = built.db.calls
+    assert "FROM cashback_accruals WHERE user_id = :uid" in payouts
+    assert "WHERE a.user_id = :uid AND a.refunded_cashback > 0" in refunds
+    assert params["uid"] == refund_params["uid"] == me
 
 
 @pytest.mark.parametrize(
