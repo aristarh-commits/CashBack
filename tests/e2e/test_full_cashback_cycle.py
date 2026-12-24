@@ -50,7 +50,8 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
        debited once, and the listener removes the leftover key
    11. The customer returns a third of the purchase, then the rest: the cashback
        and the campaign's budget shrink in proportion, then to zero, and the
-       mobile API shows the purchase as cancelled with nothing to pay
+       mobile API shows the purchase as cancelled with nothing to pay and says
+       why in one inbox message
 """
 
 from __future__ import annotations
@@ -640,6 +641,15 @@ async def test_full_cashback_cycle():
                 f"{MOBILE_API}/v1/mobile/cashback/balance/{user_id}", headers=customer
             )
             assert Decimal(balance.json()["pending_amount"]) == 0, balance.text
+            # Both parts are explained by one message.
+            inbox = await http.get(
+                f"{MOBILE_API}/v1/mobile/notifications/{user_id}", headers=customer
+            )
+            assert inbox.status_code == 200, inbox.text
+            [message] = [n for n in inbox.json()["notifications"] if n["type"] == "cashback_refund"]
+            assert message["transaction_id"] == purchase["transaction_id"]
+            assert Decimal(message["cancelled_cashback"]) == expected, message
+            assert Decimal(message["to_withhold"]) == 0, message
         finally:
             # A leftover ACTIVE test campaign would take over every popular
             # MCC in the stack's recommendations — complete it.

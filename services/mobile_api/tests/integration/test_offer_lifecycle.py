@@ -24,6 +24,7 @@ import os
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -801,6 +802,94 @@ async def test_returned_purchases_in_the_balance_the_history_and_the_inbox(stack
     await _sql(stack, "UPDATE cashback_accruals SET paid_amount = 0 WHERE paid_at IS NOT NULL", {})
     async with _client(stack, uid) as ac:
         assert (await ac.get(f"/v1/mobile/notifications/{uid}")).json()["notifications"] == []
+
+
+async def test_inbox_explains_why_there_is_less_cashback(stack):
+    """Одно сообщение на возвращённую покупку: сколько вернули, сколько кэшбэка
+    отменено и сколько удержат, если он уже выплачен."""
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    this_month = _month_start(now)
+    prev_month = _month_start(this_month - MINUTE)
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812")
+
+    async def returned(user, left, cancelled, refunds, *, accrued=prev_month, paid=None):
+        """Состояние журнала после AccrualEngine.refund; refunds — (сумма, когда)."""
+        kw = {"status": "PAID", "paid_at": prev_month + MINUTE} if paid else {}
+        tx = await _accrual(stack, user, cid, left, bought=prev_month, accrued=accrued, **kw)
+        await _sql(
+            stack,
+            """
+            UPDATE cashback_accruals
+               SET refunded_cashback = CAST(:cancelled AS numeric),
+                   refunded_amount = CAST(:amount AS numeric),
+                   paid_amount = CAST(:paid AS numeric)
+             WHERE transaction_id = :tx""",
+            {
+                "tx": tx,
+                "cancelled": cancelled,
+                "amount": str(sum(amount for amount, _ in refunds)),
+                "paid": paid,
+            },
+        )
+        for amount, at in refunds:
+            await _sql(
+                stack,
+                "INSERT INTO purchase_refunds (refund_id, transaction_id, user_id, amount, "
+                "refunded_at, recorded_at) VALUES (:id, :tx, :u, :amount, :at, :at)",
+                {"id": f"rf-{uuid.uuid4()}", "tx": tx, "u": user, "amount": amount, "at": at},
+            )
+        return tx
+
+    partly = await returned(
+        uid,
+        "30.00",
+        "20.00",
+        [(100, this_month + MINUTE), (300, this_month + 3 * MINUTE)],
+        paid="50.00",
+    )
+    whole = await returned(uid, "0.00", "50.00", [(1000, this_month + 2 * MINUTE)])
+    # Возврат пришёл раньше покупки: сообщать начинаем с начислением.
+    early = await returned(
+        uid, "25.00", "25.00", [(500, prev_month - MINUTE)], accrued=this_month - MINUTE
+    )
+    await returned(
+        uid, "0.00", "9.00", [(1000, prev_month - MINUTE)], accrued=prev_month - 2 * MINUTE
+    )  # позапрошлый месяц
+    await returned(other, "0.00", "50.00", [(1000, this_month)])
+    await _accrual(stack, uid, cid, "5.00", bought=now, accrued=now)
+
+    async with _client(stack, uid) as ac:
+        messages = (await ac.get(f"/v1/mobile/notifications/{uid}")).json()["notifications"]
+
+    refunds = [m for m in messages if m["type"] == "cashback_refund"]
+    assert [m["transaction_id"] for m in refunds] == [partly, whole, early]  # новые первыми
+    assert refunds[0] == {
+        "type": "cashback_refund",
+        "transaction_id": partly,
+        "mcc_code": "5812",
+        "category_name": refunds[1]["category_name"],
+        "transaction_amount": "1000.00",
+        "refunded_amount": "400.00",
+        "cancelled_cashback": "20.00",
+        "cashback_amount": "30.00",
+        "to_withhold": "20.00",
+        "currency": "RUB",
+        "delivered_at": (this_month + 3 * MINUTE)
+        .astimezone(ZoneInfo("UTC"))
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+    assert refunds[0]["category_name"] not in ("", "5812")
+    assert [(m["cashback_amount"], m["cancelled_cashback"]) for m in refunds[1:]] == [
+        ("0.00", "50.00"),
+        ("25.00", "25.00"),
+    ]
+    assert [Decimal(m["to_withhold"]) for m in refunds[1:]] == [0, 0]
+    assert datetime.fromisoformat(refunds[2]["delivered_at"]) == this_month - MINUTE
+    # Сообщение о выплате — прежнее: о полученном тогда.
+    [payout] = [m for m in messages if m["type"] == "cashback_paid"]
+    assert payout["amount"] == "50.00"
 
 
 async def test_acceptance_is_credited_to_the_experiment_that_showed_the_offer(stack):

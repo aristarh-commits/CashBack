@@ -53,6 +53,7 @@ from app.schemas import (
     MobileRecommendationsResponse,
     OfferNotification,
     PayoutNotification,
+    RefundNotification,
     RespondAction,
     RespondRequest,
     RespondResponse,
@@ -961,7 +962,8 @@ async def cashback_balance(
 # Выплата кэшбэка в очередь не попадает: сообщение о ней собирается из журнала
 # начислений при чтении. Поэтому оно не теряется со сбросом Redis, не приходит
 # дважды и всегда равно тому, что выплачено. Видны выплаты текущего и прошлого
-# месяца — по одной на месяц.
+# месяца — по одной на месяц. Так же, из журнала, собирается сообщение о возврате
+# покупки: почему кэшбэка стало меньше.
 IN_APP_QUEUE_FMT = "in_app_queue:{user_id}"
 IN_APP_QUEUE_READ = 50
 
@@ -995,6 +997,27 @@ _PAYOUTS_SQL = text(
      GROUP BY 1
     -- всё ушло в счёт возвращённых покупок: выплаты не было
     HAVING sum(COALESCE(paid_amount, cashback_amount)) > 0
+    """
+)
+# Покупку могли вернуть и до начисления (возврат пришёл раньше): сообщение
+# появляется вместе с уже уменьшенным начислением.
+_REFUNDS_SQL = text(
+    f"""
+    SELECT a.transaction_id, a.mcc_code, a.transaction_amount, a.refunded_amount,
+           a.refunded_cashback, a.cashback_amount,
+           GREATEST(a.paid_amount - a.cashback_amount, 0) AS to_withhold,
+           GREATEST(a.accrued_at, back.recorded_at)       AS delivered_at
+      FROM cashback_accruals a
+     CROSS JOIN LATERAL (
+            SELECT max(p.recorded_at) AS recorded_at
+              FROM purchase_refunds p
+             WHERE p.transaction_id = a.transaction_id AND p.user_id = a.user_id
+     ) back
+     WHERE a.user_id = :uid
+       AND a.refunded_cashback > 0
+       AND GREATEST(a.accrued_at, back.recorded_at) >= :prev_month
+     ORDER BY delivered_at DESC
+     LIMIT {IN_APP_QUEUE_READ}
     """
 )
 _NEVER = datetime.min.replace(tzinfo=UTC)
@@ -1062,6 +1085,9 @@ async def notifications_inbox(
                 {"uid": user_id, "this_month": this_month, "prev_month": prev_month},
             )
         ).fetchall()
+        refunds = (
+            await conn.execute(_REFUNDS_SQL, {"uid": user_id, "prev_month": prev_month})
+        ).fetchall()
         rows = []
         if entries:
             rows = (
@@ -1072,7 +1098,7 @@ async def notifications_inbox(
             ).fetchall()
     open_offers = {row.recommendation_id: row for row in rows}
 
-    notifications: list[OfferNotification | PayoutNotification] = [
+    notifications: list[OfferNotification | PayoutNotification | RefundNotification] = [
         PayoutNotification(
             payout_month=f"{this_month if row.is_this_month else prev_month:%Y-%m}",
             amount=row.amount,
@@ -1080,6 +1106,20 @@ async def notifications_inbox(
             delivered_at=row.delivered_at,
         )
         for row in payouts
+    ]
+    notifications += [
+        RefundNotification(
+            transaction_id=row.transaction_id,
+            mcc_code=row.mcc_code,
+            category_name=lookup(row.mcc_code).name,
+            transaction_amount=row.transaction_amount,
+            refunded_amount=row.refunded_amount,
+            cancelled_cashback=row.refunded_cashback,
+            cashback_amount=row.cashback_amount,
+            to_withhold=row.to_withhold,
+            delivered_at=row.delivered_at,
+        )
+        for row in refunds
     ]
     for rid, entry in entries:
         row = open_offers.get(rid)
