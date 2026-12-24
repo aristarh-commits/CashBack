@@ -301,6 +301,8 @@ class CashbackAccrual(Base):
         DateTime(timezone=True), nullable=True
     )
     paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Миграция 021: сколько от покупки вернули; cashback_amount уже уменьшен.
+    refunded_amount: Mapped[Decimal] = mapped_column(Numeric(15, 2), server_default="0")
 
     __table_args__ = (
         UniqueConstraint("transaction_id", "campaign_id", name="uq_accrual_transaction_campaign"),

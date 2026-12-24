@@ -1,4 +1,4 @@
-"""Purchases the listener set aside in the DLQ: show, process again, close.
+"""Purchases and refunds the listener set aside in the DLQ: show, process again, close.
 
     python -m app.dlq list
     python -m app.dlq replay ID [ID ...]
@@ -35,7 +35,13 @@ from sqlalchemy import text
 
 from app.accrual.engine import AccrualEngine
 from app.config import Settings, get_settings
-from app.listener import PermanentMessageError, TransactionListener, is_outage
+from app.listener import (
+    REFUND_FIELDS,
+    REQUIRED_FIELDS,
+    PermanentMessageError,
+    TransactionListener,
+    is_outage,
+)
 from app.main import build_clients
 
 # No record for this long although the end is not reached: the broker is gone.
@@ -130,6 +136,11 @@ class DeadLetters:
                 },
             )
 
+    @staticmethod
+    def _source(record: Any) -> str:
+        """The topic the message came from: it tells a purchase from a refund."""
+        return dict(record.headers).get("dlq.source.topic", b"").decode("utf-8", "replace")
+
     # ------------------------------------------------------------------
     async def show(self, records: Sequence[Any]) -> int:
         readable = True
@@ -153,7 +164,7 @@ class DeadLetters:
                 readable = False
                 print(f"    содержимое не прочитать: {type(exc).__name__}: {exc}")
                 continue
-            fields = ("transaction_id", "user_id", "mcc_code", "amount", "transaction_date")
+            fields = REFUND_FIELDS if "refund_id" in event else REQUIRED_FIELDS
             print("    " + "  ".join(f"{name}={event.get(name)}" for name in fields))
         print(f"Отложенных сообщений: {len(records)}")
         return 0
@@ -176,7 +187,7 @@ class DeadLetters:
         done = 0
         for record in chosen:
             try:
-                outcome = await self._listener.process(record.value)
+                outcome = await self._listener.process(self._source(record), record.value)
                 await self._close(record, outcome)
             except Exception as exc:  # noqa: BLE001
                 failed += 1

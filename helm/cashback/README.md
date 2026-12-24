@@ -62,8 +62,9 @@ the API and the event stream through the ingress. CI runs the same script
 Create them up front unless the broker auto-creates topics:
 `transactions.raw` (partitions = the most listener replicas you want; the
 listener's HPA goes up to 8), `cashback.accrued`, `recommendations.created`
-and `offer.accepted`. The listener creates its dead-letter topic
-`transactions.accrual.dlq` itself.
+and `offer.accepted`. The listener itself creates `transactions.refunds` (the
+returns of purchases, published by the source of the purchases) and its
+dead-letter topic `transactions.accrual.dlq`.
 
 ## Install
 

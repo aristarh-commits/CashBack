@@ -1,6 +1,7 @@
 """AccrualEngine — atomic, single-use cashback accrual (stage C: B45, B21, B22, B25, B26).
 
-One PG transaction per accrual:
+One PG transaction per accrual, serialised with the refunds of the same purchase
+(an advisory lock on ``transaction_id``):
 
     1. ``SELECT … FROM recommendations … FOR UPDATE`` — the accepted offer.
        It must exist and belong to (user, campaign, MCC); an offer that
@@ -16,7 +17,10 @@ One PG transaction per accrual:
        009) — the one definition of "who gets which campaign": status,
        archive, date window, category + its minimum, segments, the latest
        consent, RFM, budget left, daily limit left.
-    4. ``calculate_cashback(campaign, mcc, amount)``; 0 → skip.
+    4. ``calculate_cashback(campaign, mcc, amount)``; 0 → skip. What has been
+       returned of the purchase already (``purchase_refunds``) reduces it in
+       proportion; a purchase returned in full is ``refunded``: nothing is
+       accrued and the offer stays for the next purchase.
     5. daily limit and budget — no partial payout.
     6. INSERT the accrual with its ``recommendation_id``; a conflict on
        transaction_id or on recommendation_id → ``duplicate``, the budget is
@@ -34,6 +38,14 @@ After the commit (best effort — the ledger is already right):
     9. ``on_event()`` wakes the relay — without it the event waits for the
        relay's next poll.
 
+A refund (:meth:`AccrualEngine.refund`) is recorded once per ``refund_id``, whether
+or not the purchase has an accrual. If it has, the cashback becomes
+``original × (amount − returned) / amount`` — always from the original, so that
+several partial refunds do not add up their roundings — and the difference goes
+back to the budget of the campaign. Of an accrual that is paid already,
+``paid_amount`` keeps what the customer got: campaign_manager holds the
+difference back from the next payouts.
+
 Infrastructure errors (Postgres / Redis down, deadlock, timeout …) are
 raised to the caller: the listener does not commit the Kafka offset and
 retries, which is safe because a replay ends in ``duplicate``.
@@ -45,7 +57,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Optional
 
 import structlog
@@ -74,7 +86,75 @@ class AccrualResult:
         return self.accrual_id is not None
 
 
+KOPECK = Decimal("0.01")
+
+
+def after_refund(cashback: Decimal, amount: Decimal, refunded: Decimal) -> Decimal:
+    """What is left of ``cashback`` for ``amount`` once ``refunded`` of it is returned."""
+    if refunded <= 0:
+        return cashback
+    if refunded >= amount:
+        return Decimal("0")
+    return (cashback * (amount - refunded) / amount).quantize(KOPECK, ROUND_HALF_UP)
+
+
 # ---------------------------------------------------------------------------
+# An accrual and a refund of one purchase may meet: without the lock neither
+# would see the other's row, and the cashback of a returned purchase would stay.
+_LOCK_PURCHASE_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended(:tid, 0))")
+
+_REFUNDED_SQL = text(
+    """
+    SELECT COALESCE(sum(amount), 0) AS refunded
+      FROM purchase_refunds
+     WHERE transaction_id = :tid AND user_id = :uid
+    """
+)
+
+_INSERT_REFUND_SQL = text(
+    """
+    INSERT INTO purchase_refunds (refund_id, transaction_id, user_id, amount, refunded_at)
+    VALUES (:refund_id, :tid, :uid, :amount, :refunded_at)
+    ON CONFLICT (refund_id) DO NOTHING
+    RETURNING refund_id
+    """
+)
+
+# More than one row only for accruals older than migration 009.
+_ACCRUED_FOR_SQL = text(
+    """
+    SELECT accrual_id::text AS accrual_id,
+           campaign_id::text AS campaign_id,
+           user_id::text    AS user_id
+      FROM cashback_accruals
+     WHERE transaction_id = :tid
+     ORDER BY campaign_id
+    """
+)
+
+# The payout job may be paying this row: its status and amounts are read once
+# the lock is ours.
+_LOCK_ACCRUAL_SQL = text(
+    """
+    SELECT transaction_amount, cashback_amount, refunded_cashback
+      FROM cashback_accruals
+     WHERE accrual_id = :accrual_id
+       FOR UPDATE
+    """
+)
+
+_REDUCE_ACCRUAL_SQL = text(
+    """
+    UPDATE cashback_accruals
+       SET refunded_amount   = :refunded_amount,
+           refunded_cashback = refunded_cashback + :returned,
+           paid_amount       = CASE WHEN status = 'PAID'
+                                    THEN COALESCE(paid_amount, cashback_amount) END,
+           cashback_amount   = cashback_amount - :returned
+     WHERE accrual_id = :accrual_id
+    """
+)
+
 _LOCK_OFFER_SQL = text(
     """
     SELECT user_id::text         AS user_id,
@@ -130,11 +210,11 @@ _INSERT_ACCRUAL_SQL = text(
     INSERT INTO cashback_accruals (
         accrual_id, user_id, campaign_id, recommendation_id, transaction_id,
         mcc_code, transaction_amount, cashback_amount, status, accrued_at,
-        transaction_at
+        transaction_at, refunded_amount, refunded_cashback
     ) VALUES (
         :accrual_id, :user_id, :campaign_id, :recommendation_id, :transaction_id,
         :mcc_code, :transaction_amount, :cashback_amount, 'PENDING', :accrued_at,
-        :transaction_at
+        :transaction_at, :refunded_amount, :refunded_cashback
     )
     ON CONFLICT DO NOTHING
     RETURNING accrual_id::text
@@ -262,6 +342,8 @@ class AccrualEngine:
         accrued_at = datetime.now(UTC)
 
         async with self._db.begin() as conn:
+            await conn.execute(_LOCK_PURCHASE_SQL, {"tid": transaction_id})
+
             # ---- 1) the accepted offer, locked --------------------------
             offer = (
                 await conn.execute(
@@ -348,6 +430,13 @@ class AccrualEngine:
         transaction_at: datetime,
     ) -> tuple[AccrualResult, bool]:
         """Steps 2–7 under the offer lock → (result, offer consumed?)."""
+        refunded = Decimal(
+            (await conn.execute(_REFUNDED_SQL, {"tid": transaction_id, "uid": user_id})).scalar()
+            or 0
+        )
+        if 0 < refunded >= amount:
+            return self._skip("refunded", refunded=str(refunded)), False
+
         # ---- 2) lock the campaign row: budget + daily limit -----------
         await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": campaign_id})
 
@@ -368,7 +457,7 @@ class AccrualEngine:
             return self._skip("not_eligible", campaign_id=campaign_id), False
 
         # ---- 4) cashback (category + its minimum, rate tiers) -----------
-        cashback = Decimal(
+        full = Decimal(
             (
                 await conn.execute(
                     _CASHBACK_SQL,
@@ -381,6 +470,7 @@ class AccrualEngine:
             ).scalar()
             or 0
         )
+        cashback = after_refund(full, amount, refunded)
         if cashback <= 0:
             return self._skip("zero_cashback"), False
 
@@ -416,6 +506,8 @@ class AccrualEngine:
                     "accrued_at": accrued_at,
                     # Its month decides when campaign_manager pays (015).
                     "transaction_at": transaction_at,
+                    "refunded_amount": refunded,
+                    "refunded_cashback": full - cashback,
                 },
             )
         ).first()
@@ -453,6 +545,81 @@ class AccrualEngine:
             },
         )
         return AccrualResult(accrual_id=accrual_id, cashback_amount=cashback), True
+
+    # ------------------------------------------------------------------
+    async def refund(
+        self,
+        *,
+        refund_id: str,
+        transaction_id: str,
+        user_id: str,
+        amount: Decimal,
+        refunded_at: datetime,
+    ) -> str:
+        """Record a refund and take back the cashback of what was returned.
+
+        ``refund_applied`` — an accrual was reduced; ``refund_recorded`` —
+        there is none (yet): ``accrue`` will take the refund into account;
+        ``refund_duplicate`` — this refund is known; ``refund_mismatch`` — the
+        purchase belongs to another customer, nothing is recorded.
+        """
+        returned_total = Decimal("0")
+        async with self._db.begin() as conn:
+            await conn.execute(_LOCK_PURCHASE_SQL, {"tid": transaction_id})
+            accruals = (await conn.execute(_ACCRUED_FOR_SQL, {"tid": transaction_id})).all()
+            if any(not _same_uuid(row.user_id, user_id) for row in accruals):
+                return "refund_mismatch"
+            recorded = (
+                await conn.execute(
+                    _INSERT_REFUND_SQL,
+                    {
+                        "refund_id": refund_id,
+                        "tid": transaction_id,
+                        "uid": user_id,
+                        "amount": amount,
+                        "refunded_at": refunded_at,
+                    },
+                )
+            ).first()
+            if recorded is None:
+                return "refund_duplicate"
+            if not accruals:
+                return "refund_recorded"
+            refunded = Decimal(
+                (
+                    await conn.execute(_REFUNDED_SQL, {"tid": transaction_id, "uid": user_id})
+                ).scalar()
+            )
+            for row in accruals:
+                # The campaign first, as accrue() does.
+                await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": row.campaign_id})
+                accrual = (
+                    await conn.execute(_LOCK_ACCRUAL_SQL, {"accrual_id": row.accrual_id})
+                ).first()
+                original = accrual.cashback_amount + accrual.refunded_cashback
+                left = after_refund(original, accrual.transaction_amount, refunded)
+                returned = accrual.cashback_amount - left
+                await conn.execute(
+                    _REDUCE_ACCRUAL_SQL,
+                    {
+                        "accrual_id": row.accrual_id,
+                        # More than the purchase cannot be returned.
+                        "refunded_amount": min(refunded, accrual.transaction_amount),
+                        "returned": returned,
+                    },
+                )
+                await conn.execute(
+                    _UPDATE_BUDGET_SQL, {"amount": -returned, "cid": row.campaign_id}
+                )
+                returned_total += returned
+        log.info(
+            "refund_applied",
+            refund_id=refund_id,
+            transaction_id=transaction_id,
+            refunded=str(refunded),
+            cashback_returned=str(returned_total),
+        )
+        return "refund_applied"
 
     @staticmethod
     async def _paid(conn: Any, recommendation_id: str, transaction_id: str) -> list[Any]:

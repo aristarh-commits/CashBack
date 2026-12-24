@@ -20,9 +20,11 @@ class FakeListener:
     def __init__(self, results: dict[bytes, Any]) -> None:
         self.results = results
         self.processed: list[bytes] = []
+        self.topics: list[str] = []
 
-    async def process(self, value: bytes) -> str:
+    async def process(self, topic: str, value: bytes) -> str:
         self.processed.append(value)
+        self.topics.append(topic)
         result = self.results[value]
         if isinstance(result, Exception):
             raise result
@@ -32,7 +34,8 @@ class FakeListener:
         result = self.results[value]
         if isinstance(result, Exception):
             raise result
-        return {"transaction_id": value.decode(), "amount": "10.00"}
+        event = {"transaction_id": value.decode(), "amount": "10.00"}
+        return event | ({"refund_id": "rf-1"} if value == b"tx-back" else {})
 
 
 class Letters(dlq.DeadLetters):
@@ -67,6 +70,20 @@ async def test_replay_closes_what_was_processed_and_leaves_what_failed(capsys):
     out = capsys.readouterr().out
     assert "0:2: не обработано — PermanentMessageError: bad date" in out
     assert "Обработано: 2, осталось отложенных: 1" in out
+
+
+async def test_replay_tells_a_refund_from_a_purchase_by_its_topic(capsys):
+    letters = Letters({b"tx-1": "accrued", b"tx-back": "refund_applied"})
+    records = [
+        record(1, b"tx-1", dlq_source_topic="transactions.raw"),
+        record(2, b"tx-back", dlq_source_topic="transactions.refunds"),
+    ]
+    assert await letters.replay(records, None) == 0
+    assert letters.fake.topics == ["transactions.raw", "transactions.refunds"]
+    await letters.show(records)
+    out = capsys.readouterr().out
+    assert "refund_id=rf-1  transaction_id=tx-back" in out
+    assert "transaction_id=tx-1  user_id=" in out
 
 
 async def test_replay_stops_at_an_outage(capsys):

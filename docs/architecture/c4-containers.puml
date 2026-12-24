@@ -52,7 +52,7 @@ System_Boundary(cashback, "CashBack") {
         "features:{user_id}, accepted_offers, anti-fatigue, in-app queue.")
 
     ContainerQueue(kafka, "Kafka", "3.7 KRaft",
-        "Topics: transactions.raw, recommendations.created, cashback.accrued, offer.accepted.")
+        "Topics: transactions.raw, transactions.refunds, recommendations.created, cashback.accrued, offer.accepted.")
 
     Container(mlflow, "MLflow", "2.13",
         "Tracking + Model Registry. ModelWatcher polls каждые 60 с.")
@@ -78,7 +78,7 @@ Rel(campaign_api, clickhouse,   "analytics queries")
 
 Rel(tx_simulator, kafka,        "produce transactions.raw (Avro)")
 Rel(core,         kafka,        "produce transactions.raw")
-Rel(tx_listener,  kafka,        "consume transactions.raw + recommendations.created")
+Rel(tx_listener,  kafka,        "consume transactions.raw, transactions.refunds, recommendations.created")
 Rel(tx_listener,  redis,        "accepted_offers, in_app_queue")
 Rel(tx_listener,  postgres,     "INSERT cashback_accruals + UPDATE budget_spent")
 Rel(tx_listener,  notify,       "deliver via FCM / SMTP / SMS")

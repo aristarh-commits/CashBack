@@ -136,29 +136,58 @@ COMPLETE_EXPIRED_SQL = text(
 # Кэшбэк выплачивают 1-го числа месяца, следующего за месяцем покупки:
 # созрело всё, что куплено до начала текущего месяца (:month_start). Время
 # покупки неизвестно только у начислений до миграции 015 — берём время
-# начисления. SKIP LOCKED: вторая реплика сервиса берёт другие строки, а не
-# ждёт эти же. Статус кампании, согласие и бюджет не проверяются — они решали,
-# начислять ли; начисленное уже должны.
+# начисления. SKIP LOCKED: строку, которую сейчас уменьшает возврат, выплатит
+# следующий запуск. Статус кампании, согласие и бюджет не проверяются — они решали,
+# начислять ли; начисленное уже должны. Полностью возвращённая покупка (кэшбэк
+# стал 0) остаётся PENDING: выплачивать по ней нечего.
+#
+# Покупку могли вернуть после выплаты (миграция 021): переплаченное — долг
+# клиента, сумма paid_amount - cashback_amount по его выплатам. Он удерживается
+# из следующих выплат: held — сколько из этой, paid_amount — сколько осталось.
 PAY_DUE_SQL = text(
     """
     WITH due AS MATERIALIZED (
-        SELECT accrual_id
+        SELECT accrual_id, user_id, cashback_amount
           FROM cashback_accruals
          WHERE status = 'PENDING'
+           AND cashback_amount > 0
            AND COALESCE(transaction_at, accrued_at) < :month_start
          ORDER BY accrued_at
          LIMIT :batch
            FOR UPDATE SKIP LOCKED
+    ), debt AS (
+        SELECT user_id, sum(paid_amount - cashback_amount) AS owed
+          FROM cashback_accruals
+         WHERE paid_amount IS NOT NULL
+           AND user_id IN (SELECT user_id FROM due)
+         GROUP BY user_id
+    ), split AS (
+        SELECT due.accrual_id,
+               GREATEST(0, LEAST(
+                   due.cashback_amount,
+                   COALESCE(debt.owed, 0) - COALESCE(sum(due.cashback_amount) OVER (
+                       PARTITION BY due.user_id ORDER BY due.accrual_id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
+               )) AS held
+          FROM due
+          LEFT JOIN debt USING (user_id)
     ), paid AS (
         UPDATE cashback_accruals a
-           SET status = 'PAID', paid_at = now()
-          FROM due
-         WHERE a.accrual_id = due.accrual_id
-        RETURNING a.cashback_amount
+           SET status = 'PAID', paid_at = now(),
+               paid_amount = CASE WHEN split.held > 0
+                                  THEN a.cashback_amount - split.held END
+          FROM split
+         WHERE a.accrual_id = split.accrual_id
+        RETURNING a.cashback_amount - split.held AS amount, split.held
     )
-    SELECT count(*) AS n, COALESCE(sum(cashback_amount), 0) AS amount FROM paid
+    SELECT count(*) AS n, COALESCE(sum(amount), 0) AS amount,
+           COALESCE(sum(held), 0) AS held
+      FROM paid
     """
 )
+# Выплачивает одна реплика за раз: двое посчитали бы один и тот же долг и
+# удержали его дважды.
+PAYOUT_LOCK_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended('pay-due-cashback', 0))")
 
 
 BUDGET_EXPORT_SQL = text(
@@ -316,18 +345,22 @@ async def pay_due_cashback(
 ) -> tuple[int, Decimal]:
     """Кэшбэк за покупки прошлых месяцев → PAID, пачками; (сколько, сумма).
 
+    Сумма — к выплате, без удержанного за возвращённые покупки.
+
     Сбой посреди журнала не отменяет уже выплаченные пачки, остальное возьмёт
     следующий прогон.
     """
     due_before = month_start(now or datetime.now(UTC), tz)
-    total, amount = 0, Decimal("0")
+    total, amount, held = 0, Decimal("0"), Decimal("0")
     while True:
         async with db_engine.begin() as conn:
+            await conn.execute(PAYOUT_LOCK_SQL)
             row = (
                 await conn.execute(PAY_DUE_SQL, {"month_start": due_before, "batch": batch})
             ).one()
         total += row.n
         amount += row.amount
+        held += row.held
         if row.n < batch:
             break
     if total:
@@ -335,6 +368,7 @@ async def pay_due_cashback(
             "cashback_paid",
             accruals=total,
             amount=str(amount),
+            held_for_refunds=str(held),
             purchased_before=due_before.isoformat(),
         )
     return total, amount

@@ -11,6 +11,7 @@ Usage::
     python -m app.simulator init-users --count 10000
     python -m app.simulator backfill   --days 90 --rate 1000
     python -m app.simulator stream     --rate 50
+    python -m app.simulator refund     TRANSACTION_ID USER_ID AMOUNT
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ logging.basicConfig(
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 SCHEMA_REGISTRY = os.getenv("SCHEMA_REGISTRY_URL", "http://schema-registry:8081")
 TOPIC = os.getenv("KAFKA_TOPIC_TRANSACTIONS", "transactions.raw")
+REFUNDS_TOPIC = os.getenv("KAFKA_TOPIC_REFUNDS", "transactions.refunds")
 AVRO_SCHEMA_PATH = Path(os.getenv("AVRO_SCHEMA_PATH", "/app/schemas/transaction_event.avsc"))
 PROFILES_PATH = Path(os.getenv("PROFILES_PATH", "/data/profiles.avro"))
 POSTGRES_DSN = os.getenv(
@@ -363,6 +365,21 @@ def _load_avro_schema_str() -> str:
     return AVRO_SCHEMA_PATH.read_text(encoding="utf-8")
 
 
+def refund_event(
+    transaction_id: str, user_id: str, amount: Decimal, now: datetime | None = None
+) -> dict[str, Any]:
+    """A RefundEvent of ``refund_event.avsc``: (part of) a purchase is returned."""
+    return {
+        "refund_id": f"rf-{uuid.uuid4().hex}",
+        "transaction_id": transaction_id,
+        "user_id": user_id,
+        "amount": f"{amount:.2f}",
+        "currency": "RUB",
+        "refund_date": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+        "metadata": None,
+    }
+
+
 def ensure_topic(admin: AdminClient | None = None) -> None:
     """Create transactions.raw with the dissertation's table-14 settings."""
     admin = admin or AdminClient({"bootstrap.servers": KAFKA_BOOTSTRAP})
@@ -409,9 +426,9 @@ def make_producer() -> Producer:
     )
 
 
-def make_avro_serializer() -> AvroSerializer:
+def make_avro_serializer(schema: str | None = None) -> AvroSerializer:
     sr = SchemaRegistryClient({"url": SCHEMA_REGISTRY})
-    return AvroSerializer(sr, _load_avro_schema_str())
+    return AvroSerializer(sr, schema or _load_avro_schema_str())
 
 
 def _delivery_report_factory(counter: dict) -> Callable[[Any, Any], None]:
@@ -671,6 +688,31 @@ def stream_cmd(rate: float, seed: int | None, profiles_path: str) -> None:
 
     ok, err = sim.stream_events(gen(), rate=rate)
     logger.info("stream stopped: ok=%d err=%d", ok, err)
+
+
+@cli.command("refund")
+@click.argument("transaction_id")
+@click.argument("user_id")
+@click.argument("amount", type=Decimal)
+def refund_cmd(transaction_id: str, user_id: str, amount: Decimal) -> None:
+    """Return AMOUNT roubles of a purchase: its cashback shrinks in proportion."""
+    event = refund_event(transaction_id, user_id, amount)
+    schema = AVRO_SCHEMA_PATH.with_name("refund_event.avsc").read_text(encoding="utf-8")
+    value = make_avro_serializer(schema)(
+        event, SerializationContext(REFUNDS_TOPIC, MessageField.VALUE)
+    )
+    counter = {"ok": 0, "err": 0}
+    producer = make_producer()
+    producer.produce(
+        topic=REFUNDS_TOPIC,
+        key=user_id.encode("utf-8"),
+        value=value,
+        on_delivery=_delivery_report_factory(counter),
+    )
+    producer.flush(30)
+    if counter["ok"] != 1:
+        raise click.ClickException(f"the refund is not published to {REFUNDS_TOPIC}")
+    click.echo(f"refund {event['refund_id']} of {event['amount']} RUB published")
 
 
 @cli.command("ensure-topic")

@@ -412,6 +412,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       KAFKA_TOPIC_TRANSACTIONS: ${KAFKA_TOPIC_TRANSACTIONS:-transactions.raw}
+      KAFKA_TOPIC_REFUNDS: ${KAFKA_TOPIC_REFUNDS:-transactions.refunds}
       KAFKA_TOPIC_PARTITIONS: "3"
       KAFKA_TOPIC_REPLICATION: "1"
       AVRO_SCHEMA_PATH: /app/schemas/transaction_event.avsc
@@ -596,6 +597,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       TRANSACTIONS_TOPIC: ${KAFKA_TOPIC_TRANSACTIONS:-transactions.raw}
+      REFUNDS_TOPIC: ${KAFKA_TOPIC_REFUNDS:-transactions.refunds}
       ACCRUALS_TOPIC: cashback.accrued
       RECOMMENDATIONS_TOPIC: recommendations.created
       CONSUMER_GROUP_ACCRUAL: cashback-accrual-group

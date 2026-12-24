@@ -222,8 +222,13 @@ export interface components {
             /** Pending Amount */
             pending_amount: string;
             /**
+             * Refund Debt
+             * @description Кэшбэк за покупки, возвращённые после его выплаты: удержат из следующих.
+             */
+            refund_debt: string;
+            /**
              * Upcoming Payouts
-             * @description Из чего состоит pending_amount: когда и сколько придёт, ближайшая первой.
+             * @description Когда и сколько придёт, ближайшая первой. Вместе — pending_amount за вычетом refund_debt.
              */
             upcoming_payouts: components["schemas"]["UpcomingPayout"][];
             /**
@@ -276,6 +281,11 @@ export interface components {
              * @description Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.
              */
             payout_date: string | null;
+            /**
+             * Refunded Amount
+             * @description Сколько от покупки вернули: cashback_amount уже уменьшен. Вернули всё — status CANCELLED.
+             */
+            refunded_amount: string;
             /** Status */
             status: string;
             /** Transaction Amount */

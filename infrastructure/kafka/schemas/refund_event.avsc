@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "RefundEvent",
+  "namespace": "ru.fintech.cashback",
+  "fields": [
+    {"name": "refund_id", "type": "string"},
+    {"name": "transaction_id", "type": "string"},
+    {"name": "user_id", "type": "string"},
+    {"name": "amount", "type": "string"},
+    {"name": "currency", "type": "string", "default": "RUB"},
+    {"name": "refund_date", "type": "string"},
+    {"name": "metadata", "type": ["null","string"], "default": null}
+  ]
+}

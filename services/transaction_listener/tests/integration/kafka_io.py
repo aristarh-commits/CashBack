@@ -44,12 +44,25 @@ def transaction_event(
     }
 
 
+def refund_event(*, transaction_id: str, user_id: str, amount: str) -> dict[str, Any]:
+    return {
+        "refund_id": f"rf-it-{uuid.uuid4().hex}",
+        "transaction_id": transaction_id,
+        "user_id": user_id,
+        "amount": amount,
+        "currency": "RUB",
+        "refund_date": datetime.now(UTC).isoformat(),
+        "metadata": None,
+    }
+
+
 def _publish_avro(
     bootstrap: str,
     registry_url: str,
     topic: str,
     events: Iterable[dict[str, Any]],
     partition: Optional[int],
+    schema: str,
 ) -> None:
     from confluent_kafka import Producer
     from confluent_kafka.schema_registry import SchemaRegistryClient
@@ -57,7 +70,8 @@ def _publish_avro(
     from confluent_kafka.serialization import MessageField, SerializationContext
 
     serializer = AvroSerializer(
-        SchemaRegistryClient({"url": registry_url}), SCHEMA_PATH.read_text(encoding="utf-8")
+        SchemaRegistryClient({"url": registry_url}),
+        SCHEMA_PATH.with_name(schema).read_text(encoding="utf-8"),
     )
     ctx = SerializationContext(topic, MessageField.VALUE)
     producer = Producer({"bootstrap.servers": bootstrap, "compression.type": "zstd"})
@@ -83,8 +97,11 @@ async def publish_avro(
     events: Iterable[dict[str, Any]],
     *,
     partition: Optional[int] = None,
+    schema: str = SCHEMA_PATH.name,
 ) -> None:
-    await asyncio.to_thread(_publish_avro, bootstrap, registry_url, topic, list(events), partition)
+    await asyncio.to_thread(
+        _publish_avro, bootstrap, registry_url, topic, list(events), partition, schema
+    )
 
 
 async def publish_raw(

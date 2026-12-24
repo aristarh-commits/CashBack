@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -279,3 +281,44 @@ def test_topic_config_matches_table_14():
     assert sim.TOPIC_CONFIG["retention.ms"] == "604800000"
     assert sim.TOPIC_CONFIG["compression.type"] == "zstd"
     assert sim.TOPIC_CONFIG["max.message.bytes"] == "1048576"
+
+
+# ---------------------------------------------------------------------------
+# refund
+# ---------------------------------------------------------------------------
+class _Broker:
+    """A producer that delivers (or refuses) on flush."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error, self.sent = error, []
+
+    def produce(self, *, topic, key, value, on_delivery) -> None:
+        self.sent.append((topic, key, value))
+        self._on_delivery = on_delivery
+
+    def flush(self, timeout: float) -> int:
+        self._on_delivery(self.error, None)
+        return 0
+
+
+@pytest.mark.parametrize("error", [None, "broker is down"])
+def test_refund_command_publishes_one_refund(monkeypatch, error):
+    from click.testing import CliRunner
+    from fastavro import parse_schema, validate
+
+    schemas = Path(__file__).resolve().parents[3] / "infrastructure" / "kafka" / "schemas"
+    broker, registered = _Broker(error), []
+    monkeypatch.setattr(sim, "AVRO_SCHEMA_PATH", schemas / "transaction_event.avsc")
+    monkeypatch.setattr(sim, "make_producer", lambda: broker)
+    monkeypatch.setattr(
+        sim, "make_avro_serializer", lambda schema: registered.append(schema) or (lambda e, ctx: e)
+    )
+
+    done = CliRunner().invoke(sim.cli, ["refund", "tx-1", "u-1", "250.5"])
+
+    assert done.exit_code == (1 if error else 0), done.output
+    [(topic, key, event)] = broker.sent
+    assert (topic, key) == ("transactions.refunds", b"u-1")
+    assert (event["transaction_id"], event["amount"]) == ("tx-1", "250.50")
+    [schema] = registered
+    assert validate(event, parse_schema(json.loads(schema)))

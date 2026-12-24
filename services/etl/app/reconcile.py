@@ -11,6 +11,7 @@ Redis) или потерянное сообщение — и клиент мол
   принятия (как ``AccrualEngine.find_offer``); ни он, ни покупка не оплачены;
 * кампания положена клиенту на момент покупки (``eligible_campaigns``),
   ``calculate_cashback`` > 0, дневной лимит и остаток бюджета позволяют;
+* покупку не вернули целиком; за возвращённую частично положена часть кэшбэка;
 * на оффер — одна находка, самая ранняя такая покупка.
 
 Сегмент, согласие, RFM, статус кампании и бюджет известны только нынешние.
@@ -62,10 +63,16 @@ SELECT transaction_id, toString(user_id), toString(mcc_code), toString(amount),
 FINDINGS_SQL = """
 WITH candidate AS (
     SELECT p.transaction_id, o.recommendation_id, p.amount, p.transaction_at,
-           calculate_cashback(e.campaign_id, p.mcc_code, p.amount) AS cashback,
+           round(calculate_cashback(e.campaign_id, p.mcc_code, p.amount)
+                 * (p.amount - back.refunded) / p.amount, 2) AS cashback,
            e.budget_total - e.budget_spent AS remaining,
            e.daily_limit - e.spent_today   AS remaining_today
       FROM (VALUES %s) AS p(transaction_id, user_id, mcc_code, amount, transaction_at)
+     CROSS JOIN LATERAL (
+            SELECT COALESCE(sum(f.amount), 0) AS refunded
+              FROM purchase_refunds f
+             WHERE f.transaction_id = p.transaction_id AND f.user_id = p.user_id
+     ) back
      CROSS JOIN LATERAL (
             SELECT r.recommendation_id, r.campaign_id
               FROM recommendations r
@@ -80,6 +87,7 @@ WITH candidate AS (
      CROSS JOIN LATERAL eligible_campaigns(
             p.user_id, p.mcc_code, p.amount, p.transaction_at) e
      WHERE e.campaign_id = o.campaign_id
+       AND p.amount > back.refunded
        AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
                         WHERE a.recommendation_id = o.recommendation_id
                            OR a.transaction_id = p.transaction_id)

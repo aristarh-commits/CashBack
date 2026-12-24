@@ -107,6 +107,10 @@ class FakeConn:
         if stmt is self.fail_on:
             raise ConnectionResetError("connection lost")
         w = self.world
+        if stmt is mod._LOCK_PURCHASE_SQL:
+            return FakeResult(None)
+        if stmt is mod._REFUNDED_SQL:
+            return FakeResult(Decimal("0"))
         if stmt is mod._LOCK_OFFER_SQL:
             return FakeResult(w.offer)
         if stmt is mod._PAID_SQL:
@@ -216,6 +220,23 @@ async def accrue(engine: AccrualEngine, **over: Any):
 
 
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("amount", "refunded", "left"),
+    [
+        ("1000", "0", "50.00"),
+        ("1000", "250", "37.50"),
+        ("1000", "999.99", "0.00"),
+        ("1000", "1000", "0"),
+        ("1000", "1500", "0"),
+        ("0", "10", "0"),  # nothing to divide by
+        ("300", "100.10", "33.32"),  # 33.31666…
+    ],
+)
+def test_cashback_after_a_refund(amount, refunded, left):
+    got = mod.after_refund(Decimal("50.00"), Decimal(amount), Decimal(refunded))
+    assert got == Decimal(left)
+
+
 async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_offer():
     engine, conn, db, redis, outbox = make()
 
@@ -223,8 +244,10 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
 
     assert result.accrued and result.cashback_amount == Decimal("75.00")
     assert conn.statements() == [
+        mod._LOCK_PURCHASE_SQL,  # before anything a refund could change
         mod._LOCK_OFFER_SQL,
         mod._PAID_SQL,
+        mod._REFUNDED_SQL,
         mod._LOCK_CAMPAIGN_SQL,
         mod._ELIGIBLE_SQL,
         mod._CASHBACK_SQL,
@@ -289,7 +312,7 @@ async def test_offer_that_does_not_match_the_purchase_is_not_paid(offer):
     result = await accrue(engine)
 
     assert result.skipped_reason == "offer_mismatch"
-    assert conn.statements() == [mod._LOCK_OFFER_SQL]
+    assert conn.statements() == [mod._LOCK_PURCHASE_SQL, mod._LOCK_OFFER_SQL]
     assert redis.evals == [] and outbox.sent == []
 
 
@@ -305,7 +328,11 @@ async def test_offer_with_an_accrual_is_a_duplicate_and_its_key_is_released():
     result = await accrue(engine, transaction_id="tx-2")
 
     assert result.skipped_reason == "duplicate"
-    assert conn.statements() == [mod._LOCK_OFFER_SQL, mod._PAID_SQL]
+    assert conn.statements() == [
+        mod._LOCK_PURCHASE_SQL,
+        mod._LOCK_OFFER_SQL,
+        mod._PAID_SQL,
+    ]
     assert [e[2:] for e in redis.evals] == [(KEY, REC)]
     assert outbox.sent == []
 
@@ -321,7 +348,11 @@ async def test_purchase_paid_under_another_offer_is_a_duplicate_that_keeps_this_
     result = await accrue(engine)
 
     assert result.skipped_reason == "duplicate"
-    assert conn.statements() == [mod._LOCK_OFFER_SQL, mod._PAID_SQL]
+    assert conn.statements() == [
+        mod._LOCK_PURCHASE_SQL,
+        mod._LOCK_OFFER_SQL,
+        mod._PAID_SQL,
+    ]
     assert redis.evals == [] and outbox.sent == []
 
 

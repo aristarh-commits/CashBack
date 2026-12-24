@@ -114,7 +114,9 @@ _FUNNEL_SQL = text(
                WHERE r.response_status = 'ACCEPTED' AND a.status = 'PAID')   AS cashback_paid
       FROM recs r
       -- recommendation_id в журнале UNIQUE (миграция 009): строки не множатся.
+      -- Покупка, возвращённая целиком, не считается (миграция 021).
       LEFT JOIN cashback_accruals a ON a.recommendation_id = r.recommendation_id
+                                   AND a.refunded_amount < a.transaction_amount
     """
 )
 
@@ -349,6 +351,7 @@ async def segment_matrix(
           FROM recommendations r
           JOIN users u USING (user_id)
           LEFT JOIN cashback_accruals a ON a.recommendation_id = r.recommendation_id
+                                       AND a.refunded_amount < a.transaction_amount
          WHERE r.generated_at >= :cutoff
            AND u.segment_id IS NOT NULL
            {seg_clause}
@@ -466,9 +469,10 @@ async def top_campaigns(
                    -- оплаченные предложения: начисление с recommendation_id
                    -- (UNIQUE — не больше одного на предложение, этап C)
                    COUNT(recommendation_id) AS converted,
-                   SUM(transaction_amount) AS revenue,
+                   SUM(transaction_amount - refunded_amount) AS revenue,
                    SUM(cashback_amount)    AS cashback_paid
               FROM cashback_accruals
+             WHERE refunded_amount < transaction_amount  -- не возвращена целиком
              GROUP BY campaign_id
         )
         SELECT c.campaign_id::text     AS campaign_id,
