@@ -14,6 +14,7 @@ import hashlib
 import math
 import uuid
 from datetime import UTC, datetime, timezone
+from decimal import Decimal
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -432,6 +433,22 @@ async def _assignment_of(
 # ---------------------------------------------------------------------------
 # Results — z-test + significance badge
 # ---------------------------------------------------------------------------
+# Предложение показано одним вариантом и один раз (uq_ab_events_offer), платят по
+# нему тоже один раз (uq_accrual_recommendation): суммы не двоятся.
+_SPENT_SQL = text(
+    """
+    SELECT a.variant_id, count(e.recommendation_id) AS offers,
+           count(*) FILTER (WHERE c.cashback_amount > 0) AS purchases,
+           COALESCE(sum(c.cashback_amount), 0) AS cashback
+      FROM ab_assignments a
+      JOIN ab_events e ON e.assignment_id = a.assignment_id AND e.event_type = 'IMPRESSION'
+      LEFT JOIN cashback_accruals c ON c.recommendation_id = e.recommendation_id
+     WHERE a.experiment_id = :experiment_id
+     GROUP BY a.variant_id
+    """
+)
+
+
 def _significance_badge(
     p_value: float | None,
     n_total: int,
@@ -519,15 +536,22 @@ async def experiment_results(
         ).group_by(participants.c.variant_id)
     )
     counted = {row.variant_id: (row.n, row.accepted) for row in rows.all()}
+    spent = {
+        row.variant_id: row
+        for row in (await session.execute(_SPENT_SQL, {"experiment_id": experiment_id})).all()
+    }
     stats: dict[uuid.UUID, ABVariantStats] = {}
     for v in (control, treatment):
         n_count, success_count = counted.get(v.variant_id, (0, 0))
+        cost = spent.get(v.variant_id)
         stats[v.variant_id] = ABVariantStats(
             variant_id=v.variant_id,
             name=v.name,
             n=n_count,
             successes=success_count,
             rate=round(success_count / n_count, 6) if n_count else 0.0,
+            cashback=Decimal("0") if cost is None else cost.cashback if cost.offers else None,
+            purchases=0 if cost is None else cost.purchases,
         )
     total_n = sum(st.n for st in stats.values())
 

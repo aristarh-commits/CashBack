@@ -486,6 +486,20 @@ def test_all_steps_succeed_and_summary_matches_stores(stores):
     assert int(n_acc) == c["accruals"] and Decimal(total) == c["budget_spent"]
     assert c["recommendations"] > 0 and c["accruals"] > 0
 
+    # Расход вариантов считается по предложениям: показанные — свои, принятые —
+    # действительно принятые.
+    assert _pg_scalar(stores, "SELECT count(recommendation_id) FROM ab_events") > 0
+    assert (
+        _pg_scalar(
+            stores,
+            "SELECT count(*) FROM ab_events e JOIN ab_assignments a USING (assignment_id) "
+            "  LEFT JOIN recommendations r ON r.recommendation_id = e.recommendation_id "
+            " WHERE r.user_id <> a.user_id OR (e.event_type = 'CONVERSION' "
+            "       AND r.response_status IS DISTINCT FROM 'ACCEPTED')",
+        )
+        == 0
+    )
+
     # Этап C: деньги — те, что заплатил бы боевой путь.
     assert c["rfm_scored"] == 40
     _assert_ledger_like_the_live_path(stores)

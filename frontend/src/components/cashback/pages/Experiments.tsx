@@ -8,7 +8,7 @@ import {
   useExperiments, useExperimentResults, useExperimentOps, panelState,
 } from "@/shared/api/live";
 import type {
-  ABExperiment, ABExperimentCreatePayload, ABResults, ABStatus, ABVariant,
+  ABExperiment, ABExperimentCreatePayload, ABResults, ABStatus, ABVariant, ABVariantStats,
 } from "@/shared/api/types";
 import type { CurrentUser, ToastMessage } from "@/shared/model";
 
@@ -44,8 +44,8 @@ const MOCK_RESULTS: Record<string, ABResults> = {
   "mock-1": {
     experiment_id: "mock-1",
     target_metric: "acceptance_rate",
-    control:   { variant_id: "m1a", name: "control",   n: 1000, successes: 82,  rate: 0.082 },
-    treatment: { variant_id: "m1b", name: "treatment", n: 1000, successes: 104, rate: 0.104 },
+    control:   { variant_id: "m1a", name: "control",   n: 1000, successes: 82,  rate: 0.082, cashback: "11840.00", purchases: 61 },
+    treatment: { variant_id: "m1b", name: "treatment", n: 1000, successes: 104, rate: 0.104, cashback: "14980.00", purchases: 78 },
     diff: 0.022, z: 2.31, p_value: 0.0209,
     confidence_interval: [0.0033, 0.0407],
     significance: "significant",
@@ -92,6 +92,29 @@ const metricLabel = (m: string) => (m === "acceptance_rate" ? "доля прин
 /** Контроль эксперимента: явная роль, для старых данных — первый вариант. */
 const isControlVariant = (exp: ABExperiment, v: ABVariant, i: number) =>
   exp.variants.some(x => x.is_control) ? !!v.is_control : i === 0;
+
+const money = (value: number) =>
+  `${value.toLocaleString("ru", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
+
+/** Во сколько обошёлся вариант: всего и на клиента — группы бывают разного размера. */
+function VariantCost({ stats }: { stats: ABVariantStats }) {
+  const rows = stats.cashback === null ? null : [
+    { l: "Начислено кэшбэка", v: Number(stats.cashback) },
+    { l: "на клиента", v: stats.n ? Number(stats.cashback) / stats.n : null },
+    { l: "на принявшего", v: stats.successes ? Number(stats.cashback) / stats.successes : null },
+  ];
+  return (
+    <div data-testid="ab-cost" style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid #eef2f7", fontSize: 12, color: "#5a6a7e" }}>
+      {rows === null ? "Расход неизвестен: показы записаны без предложений" : rows.map(r => (
+        <div key={r.l} style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 3 }}>
+          <span>{r.l}</span>
+          <strong style={{ color: "#0d1929", whiteSpace: "nowrap" }}>{r.v === null ? "—" : money(r.v)}</strong>
+        </div>
+      ))}
+      {rows !== null && <div style={{ fontSize: 11, color: "#8896a8", marginTop: 4 }}>покупок с кэшбэком: {stats.purchases.toLocaleString("ru")}</div>}
+    </div>
+  );
+}
 
 function StatusPill({ status }: { status: ABStatus }) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.DRAFT;
@@ -288,6 +311,7 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                         <div style={{ fontSize: 11, color: "#8896a8", marginTop: 2 }}>
                           приняли {v.successes.toLocaleString("ru")} из {v.n.toLocaleString("ru")} клиентов
                         </div>
+                        <VariantCost stats={v} />
                       </div>
                     ))}
                   </div>
@@ -307,6 +331,11 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                         <div style={{ fontSize: 17, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: "#0d1929", marginTop: 4 }}>{m.v}</div>
                       </div>
                     ))}
+                  </div>
+
+                  <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 12 }}>
+                    Значимость считается только для доли принявших. Кэшбэк — по предложениям, которые показал вариант,
+                    за вычетом возвратов; пока предложения действуют, он ещё растёт.
                   </div>
 
                   {/* Verdict */}

@@ -171,6 +171,11 @@ test('A/B-эксперименты: серверный z-тест рендери
   await expect(page.getByText('p-value')).toBeVisible();
   await expect(page.getByText('Статистически значимо')).toBeVisible();
   await expect(page.getByTestId('ab-verdict')).toContainText('«treatment» лучше контроля «control»');
+  // Во сколько обошёлся вариант: всего, на клиента, на принявшего.
+  const [control, treatment] = [page.getByTestId('ab-cost').nth(0), page.getByTestId('ab-cost').nth(1)];
+  await expect(control.locator('strong')).toHaveText(['8 200,00 ₽', '8,20 ₽', '100,00 ₽']);
+  await expect(treatment.locator('strong')).toHaveText(['15 600,00 ₽', '15,60 ₽', '150,00 ₽']);
+  await expect(treatment.getByText('покупок с кэшбэком: 78')).toBeVisible();
 });
 
 test('A/B: значимо, но тест хуже контроля — «катить не стоит», а не «в прод» (B34)', async () => {
@@ -181,6 +186,7 @@ test('A/B: значимо, но тест хуже контроля — «кат�
   await expect(page.getByTestId('ab-verdict')).toContainText('«ranker-v2» хуже контроля «ranker-v1»');
   await expect(page.getByTestId('ab-verdict')).not.toContainText('катить в прод');
   await expect(page.getByText('-3.50 п.п.')).toBeVisible();
+  await expect(page.getByText('Расход неизвестен: показы записаны без предложений')).toHaveCount(2);
 });
 
 test('A/B: новый эксперимент выбирает порядок и число предложений, одинаковые варианты не создать', async () => {

@@ -270,7 +270,8 @@ def analytics_empty(name, q):
 
 
 def _experiment(name, days_ago, control, treatment, stats):
-    """Эксперимент стаба; ``stats`` — (n, successes) контроля и теста, z, p, CI."""
+    """Эксперимент стаба; ``stats`` — (n, successes) контроля и теста, z, p, CI и
+    ``cost`` — (кэшбэк, покупок) или его нет: показы без предложений."""
     exp = {
         "experiment_id": str(uuid.uuid4()),
         "name": name,
@@ -295,6 +296,7 @@ EXPERIMENTS = [
     _experiment("LightGBM vs SVD-baseline (ranking)", 21,
                 ("control", "SVDRanker"), ("treatment", "LightGBMRanker"),
                 {"control": (1000, 82), "treatment": (1000, 104),
+                 "cost": {"control": ("8200.00", 60), "treatment": ("15600.00", 78)},
                  "z": 2.31, "p_value": 0.0209, "ci": [0.0033, 0.0407]}),
     # B34: значимо, но тест хуже — UI не должен советовать «катить в прод».
     _experiment("Промо-ранкер v2 vs v1", 14,
@@ -311,7 +313,9 @@ def experiment_results(exp):
 
     def side(v, key):
         n, ok = st[key]
-        return {"variant_id": v["variant_id"], "name": v["name"],
+        cashback, purchases = st.get("cost", {}).get(key, (None, 0))
+        return {"cashback": cashback, "purchases": purchases,
+                "variant_id": v["variant_id"], "name": v["name"],
                 "n": n, "successes": ok, "rate": ok / n if n else 0.0}
 
     control, treatment = side(c, "control"), side(t, "treatment")
