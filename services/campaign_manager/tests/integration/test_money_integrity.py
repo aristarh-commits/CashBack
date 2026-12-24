@@ -680,7 +680,7 @@ async def test_scheduler_jobs_on_head_schema(stack):
     await _accrual(e, uid, capped, "150.00")  # лимит дня превышен
 
     def _failures(job):
-        return REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": job}) or 0
+        return REGISTRY.get_sample_value("scheduler_job_failures_total", {"task": job}) or 0
 
     sched = CampaignScheduler(e, redis_client=FakeRedis())
     before = {name: _failures(name) for name, _, _ in sched.jobs()}
@@ -1062,7 +1062,7 @@ async def test_ml_limits_put_with_redis_down_is_503_then_republished(stack, redi
         def _failures():
             return (
                 REGISTRY.get_sample_value(
-                    "scheduler_job_failures_total", {"job": "republish-ml-limits"}
+                    "scheduler_job_failures_total", {"task": "republish-ml-limits"}
                 )
                 or 0
             )

@@ -405,7 +405,9 @@ from the table rows, honouring each bucket's `enabled`); a failed publish →
 the change stays in the database. The scheduler runs `republish-ml-limits`
 every 60 s as its own job; every job (`complete-expired-campaigns`,
 `export-budget-metrics`, `export-online-ctr`, `pay-due-cashback`,
-`republish-ml-limits`, …) runs in its own try and counts failures in `scheduler_job_failures_total{job}`.
+`republish-ml-limits`, …) runs in its own try and counts failures in
+`scheduler_job_failures_total{task}`. A job that has not succeeded for two intervals, whatever the
+reason, raises `SchedulerJobOverdue`.
 
 ### Demo data obeys the same rules
 

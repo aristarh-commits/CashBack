@@ -24,8 +24,11 @@
 
 Each job runs in its own try: one failing job neither stops the others nor
 the scheduler, and every failure increments
-``scheduler_job_failures_total{job}``. Unless stated otherwise they run every
-``SCHEDULING_INTERVAL_MINUTES`` (default 15).
+``scheduler_job_failures_total{task}``. Every success moves
+``scheduler_job_last_success_timestamp_seconds{task}``: it goes stale when the
+job fails, hangs or the scheduler never started (alert ``SchedulerJobOverdue``).
+Unless stated otherwise they run every ``SCHEDULING_INTERVAL_MINUTES``
+(default 15).
 
 There is no daily-limit pause any more (B22): ``daily_limit`` is enforced by
 ``eligible_campaigns`` and the accrual transaction — the campaign stops
@@ -36,7 +39,7 @@ has to resume it the next day.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -56,10 +59,25 @@ PAYOUT_BATCH = 5000
 
 # Сбои фоновых задач по имени задачи (B39: раньше сбой любой задачи молча
 # обрывал весь тик, в том числе переиздание снапшота ML-лимитов).
+# Метка — task, а не job: job Prometheus ставит сам (имя сервиса), а такую же
+# метку метрики переименовывает в exported_job, и алерт её не находит.
 SCHEDULER_JOB_FAILURES = Counter(
     "scheduler_job_failures",
     "Failed runs of campaign_manager scheduler jobs",
-    ["job"],
+    ["task"],
+)
+# Стареет, если задача падает, зависла или планировщик не запустился. До первого
+# успеха — время старта сервиса.
+SCHEDULER_JOB_SUCCESS = Gauge(
+    "scheduler_job_last_success_timestamp_seconds",
+    "When the campaign_manager scheduler job last succeeded",
+    ["task"],
+)
+# Чтобы порог алерта следовал за расписанием (SCHEDULING_INTERVAL_MINUTES).
+SCHEDULER_JOB_INTERVAL = Gauge(
+    "scheduler_job_interval_seconds",
+    "How often the campaign_manager scheduler job runs",
+    ["task"],
 )
 
 # Exported for Prometheus alerting (CampaignBudgetNearlyExhausted):
@@ -426,8 +444,10 @@ async def run_job(name: str, job: Callable[[], Awaitable[Any]]) -> None:
     try:
         await job()
     except Exception as exc:  # noqa: BLE001
-        SCHEDULER_JOB_FAILURES.labels(job=name).inc()
+        SCHEDULER_JOB_FAILURES.labels(task=name).inc()
         log.warning("scheduler_job_failed", job=name, error=str(exc))
+    else:
+        SCHEDULER_JOB_SUCCESS.labels(task=name).set_to_current_time()
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +467,11 @@ class CampaignScheduler:
         self._payout_tz = ZoneInfo(payout_timezone)
         self._republish = republish_seconds
         self._scheduler: AsyncIOScheduler | None = None
+        # Здесь, а не в start(): незапустившийся планировщик тоже должен быть виден.
+        for name, _, every in self.jobs():
+            SCHEDULER_JOB_FAILURES.labels(task=name)
+            SCHEDULER_JOB_INTERVAL.labels(task=name).set(timedelta(**every).total_seconds())
+            SCHEDULER_JOB_SUCCESS.labels(task=name).set_to_current_time()
 
     def jobs(self) -> list[tuple[str, Callable[[], Awaitable[Any]], dict[str, int]]]:
         """(имя, задача, интервал) — каждая задача планируется отдельно."""
@@ -482,7 +507,6 @@ class CampaignScheduler:
         scheduler = AsyncIOScheduler(timezone="UTC")
         now = datetime.now(UTC)  # первый прогон каждой задачи — сразу
         for name, job, every in self.jobs():
-            SCHEDULER_JOB_FAILURES.labels(job=name)  # серия с нуля в /metrics
             scheduler.add_job(
                 run_job,
                 "interval",

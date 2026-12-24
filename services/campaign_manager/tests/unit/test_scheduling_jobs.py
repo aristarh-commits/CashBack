@@ -4,7 +4,7 @@
 ClickHouse-паузы молча отменял переиздание снапшота ML-лимитов — то есть
 kill switch, не опубликованный при PUT, не публиковался и потом. Теперь
 каждая задача — отдельная задача APScheduler в своём try, сбой виден в
-``scheduler_job_failures_total{job}``; переиздание — раз в 60 с. Паузы по
+``scheduler_job_failures_total{task}``; переиздание — раз в 60 с. Паузы по
 daily_limit нет совсем (B22): лимит соблюдают eligible_campaigns и
 транзакция начисления, статус кампании не меняется.
 """
@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -27,7 +29,7 @@ from app.scheduling import (
     run_job,
 )
 from apscheduler.triggers.interval import IntervalTrigger
-from prometheus_client import REGISTRY
+from prometheus_client import REGISTRY, Counter, Gauge
 
 from tests.unit.fakes import FakeRedis, FakeSession
 
@@ -53,7 +55,7 @@ INTERVAL_SECONDS = {  # остальные — общий
 
 
 def _failures(job: str) -> float:
-    return REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": job}) or 0.0
+    return REGISTRY.get_sample_value("scheduler_job_failures_total", {"task": job}) or 0.0
 
 
 async def test_every_job_is_scheduled_on_its_own():
@@ -71,7 +73,7 @@ async def test_every_job_is_scheduled_on_its_own():
         assert job.next_run_time is not None  # первый прогон — сразу
     # серии счётчика заведены с нуля — алерт на increase() видит первый сбой
     for name in JOBS:
-        assert REGISTRY.get_sample_value("scheduler_job_failures_total", {"job": name}) is not None
+        assert REGISTRY.get_sample_value("scheduler_job_failures_total", {"task": name}) is not None
 
 
 async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
@@ -152,6 +154,52 @@ async def test_run_job_swallows_and_counts():
     await run_job("republish-ml-limits", _boom)  # не бросает
     assert _failures("republish-ml-limits") == before + 1
     assert SCHEDULER_JOB_FAILURES._name == "scheduler_job_failures"
+
+
+def _success(task: str) -> float:
+    value = REGISTRY.get_sample_value(
+        "scheduler_job_last_success_timestamp_seconds", {"task": task}
+    )
+    assert value is not None, task
+    return value
+
+
+async def test_only_a_success_moves_the_mark():
+    async def _ok():
+        pass
+
+    async def _boom():
+        raise RuntimeError("postgres is down")
+
+    # Планировщик не запущен: отметка — время старта сервиса, и она стареет.
+    started = time.time()
+    CampaignScheduler(object(), interval_minutes=5)
+    assert all(_success(name) >= started for name in JOBS)
+    assert {
+        name: REGISTRY.get_sample_value("scheduler_job_interval_seconds", {"task": name})
+        for name in JOBS
+    } == {name: INTERVAL_SECONDS.get(name, 5 * 60) for name in JOBS}
+
+    scheduling.SCHEDULER_JOB_SUCCESS.labels(task="pay-due-cashback").set(1.0)
+    await run_job("pay-due-cashback", _boom)
+    assert _success("pay-due-cashback") == 1.0
+    await run_job("pay-due-cashback", _ok)
+    assert _success("pay-due-cashback") >= started
+
+
+def test_the_alert_reads_the_labels_prometheus_keeps():
+    """``job`` и ``instance`` Prometheus ставит сам, а метку метрики с таким именем
+    переименовывает: алерт по ней никогда не сработал бы."""
+    metrics = [m for m in vars(scheduling).values() if isinstance(m, Counter | Gauge)]
+    assert len(metrics) > 10
+    for metric in metrics:
+        assert not {"job", "instance"} & set(metric._labelnames), metric._name
+    rules = (
+        Path(__file__).resolve().parents[4] / "infrastructure/prometheus/alerts.yml"
+    ).read_text(encoding="utf-8")
+    rule = rules.split("- alert: SchedulerJobOverdue", 1)[1].split("- alert:", 1)[0]
+    for metric in (scheduling.SCHEDULER_JOB_SUCCESS, scheduling.SCHEDULER_JOB_INTERVAL):
+        assert metric._name in rule
 
 
 async def test_republish_job_publishes_the_db_state(monkeypatch):

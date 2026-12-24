@@ -1,9 +1,11 @@
 # =====================================================================
 # Alert rules — фаза 17 «Надёжность fintech-контура».
 #
-# Десять правил закрывают пять классов деградаций:
-#   поток данных (lag), горячий путь (latency), деньги (budget, outbox, сверка, DLQ, выплата),
-#   ML-качество (PSI, публикуется ml_training в фазе 18), живость (up).
+# Пять классов деградаций:
+#   поток данных (lag), горячий путь (latency), деньги (budget, outbox, сверка, DLQ),
+#   ML-качество (PSI, публикуется ml_training в фазе 18), живость (up, планировщик).
+#
+# Метки job и instance ставит сам Prometheus: job — имя сервиса из prometheus.yml.
 # =====================================================================
 groups:
   - name: cashback-pipeline
@@ -130,18 +132,6 @@ groups:
             было вовсе. Что именно — в Airflow; что отстаёт и что делать —
             README, раздел «Ночной запуск ETL».
 
-      - alert: CashbackPayoutFailing
-        # Задача идёт раз в час: один сбой закроет следующий прогон, два подряд — нет.
-        expr: sum(increase(scheduler_job_failures_total{job="pay-due-cashback"}[3h])) > 1.5
-        labels:
-          severity: warning
-        annotations:
-          summary: "Кэшбэк не переходит в «выплачено»"
-          description: >-
-            Задача pay-due-cashback планировщика campaign-manager падает не
-            первый раз за три часа: созревшие начисления остаются в ожидании.
-            Причина — в журнале сервиса, событие scheduler_job_failed.
-
       - alert: BudgetLedgerMismatch
         expr: max by (campaign_id, name) (abs(campaign_ledger_drift_rub)) > 0
         for: 5m
@@ -197,6 +187,22 @@ groups:
 
   - name: cashback-liveness
     rules:
+      - alert: SchedulerJobOverdue
+        # Два пропущенных запуска и 10 минут: раз в 15 минут → 40, раз в час → 2 ч 10 мин.
+        expr: >-
+          time() - scheduler_job_last_success_timestamp_seconds
+            > 2 * scheduler_job_interval_seconds + 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Планировщик campaign-manager: {{ $labels.task }} не выполняется {{ $value | humanizeDuration }}"
+          description: >-
+            Задача падает, зависла или планировщик ({{ $labels.instance }}) не
+            запустился. pay-due-cashback — созревший кэшбэк не выплачивается;
+            export-* — другие алерты смотрят на старые числа. Что стоит и что
+            делать — README, раздел «Планировщик campaign_manager».
+
       - alert: ServiceDown
         expr: up == 0
         for: 2m
