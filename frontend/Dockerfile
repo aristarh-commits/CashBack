@@ -3,7 +3,7 @@
 # =====================================================================
 
 # ---- Stage 1: install deps + build ---------------------------------
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -27,7 +27,7 @@ RUN npm run build
 # ---- Stage 2: nginx static serve ------------------------------------
 # Непривилегированный образ: процесс — uid 101, pid и временные файлы в /tmp
 # (кластер запускает под только с runAsNonRoot).
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.30-alpine AS runtime
 
 # Адреса API для шаблона nginx. Фильтр — чтобы envsubst не тронул
 # переменные самого nginx ($uri, $host, …).

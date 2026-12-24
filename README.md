@@ -114,7 +114,7 @@ Engine с шестью бизнес-правилами и оптимизиров
 | Frontend           | React + TypeScript + Vite           | 19 / 5    | `frontend/` |
 | UI library         | Cashback2 design system + Recharts  | latest    | `frontend/src/components/cashback/` |
 | State / data       | TanStack Query (live API + demo fallback) | 5   | `frontend/src/shared/api/` |
-| Container          | Docker (multi-stage) + nginx        | 27 / 1.27 | `services/*/Dockerfile`, `frontend/Dockerfile` |
+| Container          | Docker (multi-stage) + nginx        | 27 / 1.30 | `services/*/Dockerfile`, `frontend/Dockerfile` |
 | Orchestration      | Kubernetes + Helm                   | 1.27 / 3.13 | `helm/cashback/` |
 | CI/CD              | GitHub Actions + GHCR               | -         | `.github/workflows/` |
 | Observability      | Prometheus + OpenTelemetry          | -         | `services/*/app/main.py` |
