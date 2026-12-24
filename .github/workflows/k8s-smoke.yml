@@ -21,6 +21,7 @@ on:
       - "infrastructure/clickhouse/migrations/**"
       - "**/Dockerfile"
       - "**/.dockerignore"
+      - "**/requirements.lock"
       - "frontend/nginx/**"
       - "scripts/k8s-smoke.sh"
       - ".github/workflows/k8s-smoke.yml"
