@@ -689,6 +689,36 @@ async def test_etl_stage_metric_is_the_time_of_the_last_success(stack):
     assert _at("reconcile") > _at("load")
 
 
+async def test_ml_training_metrics_show_the_last_training_and_its_rejection(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _rejected(reason: str) -> float | None:
+        return REGISTRY.get_sample_value("ml_training_rejected", {"reason": reason})
+
+    def _trained_at() -> float | None:
+        return REGISTRY.get_sample_value("ml_training_last_timestamp_seconds")
+
+    e = stack.engine
+    # Модель ещё не обучали: отсчёт идёт от миграции.
+    assert await scheduling.export_ml_training(e) == 1
+    assert time.time() - 3600 < _trained_at() <= time.time() + 60
+
+    await _sql(
+        e,
+        "UPDATE ml_training_status SET trained_at = '2026-05-18 03:20:00+00', "
+        "outcome = 'below_auc_floor', rejected = true",
+    )
+    await scheduling.export_ml_training(e)
+    assert _trained_at() == datetime(2026, 5, 18, 3, 20, tzinfo=UTC).timestamp()
+    assert _rejected("below_auc_floor") == 1
+
+    await _sql(e, "UPDATE ml_training_status SET outcome = 'promoted', rejected = false")
+    await scheduling.export_ml_training(e)
+    assert _rejected("below_auc_floor") is None  # алерт гаснет
+    assert _rejected("promoted") is None
+
+
 async def _payouts(engine, uid) -> list[tuple]:
     rows = await _sql(
         engine,

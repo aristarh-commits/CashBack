@@ -180,6 +180,18 @@ seed_and_train() {
     wait_job "$job" 900
     # На повторном прогоне кандидат может и не обойти действующую модель.
     k logs "job/$job" | grep -E '"promoted": (true|false)' || die "в логе $job нет вердикта промоушена"
+    # По этой отметке работают алерты ModelTrainingOverdue и ModelRejected.
+    python3 - <<'PY' || die "обучение не отметилось в ml_training_status"
+import os
+
+import psycopg2
+
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute("SELECT outcome FROM ml_training_status")
+outcome = cur.fetchone()[0]
+print(f"   исход обучения: {outcome}")
+raise SystemExit(outcome is None)
+PY
     k rollout status "deploy/$FULL-recommendation-api" --timeout=300s
 }
 

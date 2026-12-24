@@ -6,11 +6,22 @@ import json
 
 import pandas as pd
 import pytest
-from app import cli, promote_model
+from app import cli, promote_model, status
 from click.testing import CliRunner
 
 
-def test_promote_reports_reason_and_exits_2_when_refused(monkeypatch):
+@pytest.fixture(autouse=True)
+def noted(monkeypatch) -> list[tuple]:
+    """Отметки в Postgres: (что отмечено, исход)."""
+    seen: list[tuple] = []
+    for name in ("note_training", "note_manual_promotion"):
+        monkeypatch.setattr(
+            status, name, lambda decision, dsn, _name=name: seen.append((_name, decision.reason))
+        )
+    return seen
+
+
+def test_promote_reports_reason_and_exits_2_when_refused(monkeypatch, noted):
     seen: dict = {}
 
     def fake(run_id, **kw):
@@ -28,6 +39,14 @@ def test_promote_reports_reason_and_exits_2_when_refused(monkeypatch):
         "version": None,
     }
     assert seen["min_auc"] == 0.7
+    assert noted == []  # отказ ручного промоушена исход обучения не меняет
+
+
+def test_manual_promotion_settles_the_rejection(monkeypatch, noted):
+    decision = promote_model.PromotionDecision(True, "promoted", version="6")
+    monkeypatch.setattr(promote_model, "evaluate_and_promote", lambda run_id, **kw: decision)
+    assert CliRunner().invoke(cli.cli, ["promote", "--run-id", "r9"]).exit_code == 0
+    assert noted == [("note_manual_promotion", "promoted")]
 
 
 def test_rollback_command(monkeypatch):
@@ -107,7 +126,7 @@ def _last_json(output: str) -> dict:
     return json.loads(output.strip().splitlines()[-1])
 
 
-def test_train_all_promotes_the_run_it_trained(pipeline):
+def test_train_all_promotes_the_run_it_trained(pipeline, noted):
     res = CliRunner().invoke(cli.cli, ["train-all"])
     assert res.exit_code == 0, res.output
     assert pipeline["calls"] == [
@@ -117,6 +136,7 @@ def test_train_all_promotes_the_run_it_trained(pipeline):
         ("lgbm_train", "X", "y", "cashback_ranker"),
         ("promote", "lgbm-run"),
     ]
+    assert noted == [("note_training", "ok")]
     out = _last_json(res.output)
     assert (out["svd_run_id"], out["lgbm_run_id"], out["promoted"], out["version"]) == (
         "svd-run",
@@ -132,6 +152,17 @@ def test_train_all_without_rfm_skips_only_the_retrieval(pipeline):
     assert res.exit_code == 0, res.output
     assert _last_json(res.output)["svd_run_id"] is None
     assert ("promote", "lgbm-run") in pipeline["calls"]
+
+
+def test_failed_training_is_not_noted(pipeline, noted, monkeypatch):
+    """Старая отметка и есть сигнал: алерт сработает по её возрасту."""
+
+    def boom(run_id, **kw):
+        raise promote_model.PromotionError("restored v3")
+
+    monkeypatch.setattr(promote_model, "evaluate_and_promote", boom)
+    assert CliRunner().invoke(cli.cli, ["train-all"]).exit_code != 0
+    assert noted == []
 
 
 def test_train_svdpp_and_lgbm_commands(pipeline):

@@ -11,7 +11,8 @@
 ``train-all`` is the retraining pipeline (B44): the Helm CronJob and
 ``make train-models`` run it. Exit code 0 — trained; promoted or refused by
 a gate (the JSON says which and why). Non-zero — an error: data missing,
-MLflow unreachable, or a failed promotion (Production restored).
+MLflow unreachable, or a failed promotion (Production restored). It also notes
+the time and the outcome in Postgres (``app/status.py``) — the alerts read that.
 """
 
 from __future__ import annotations
@@ -104,11 +105,14 @@ def train_svdpp_cmd(experiment: str) -> None:
 def promote_cmd(run_id: str) -> None:
     """Conditionally transition a run to Production."""
     from app.promote_model import evaluate_and_promote
+    from app.status import note_manual_promotion
 
     cfg = get_settings()
     decision = evaluate_and_promote(
         run_id, tracking_uri=cfg.mlflow_tracking_uri, min_auc=cfg.min_cv_auc
     )
+    if decision.promoted:
+        note_manual_promotion(decision, cfg.postgres_dsn)
     click.echo(
         json.dumps(
             {
@@ -139,6 +143,7 @@ def train_all_cmd(experiment: str) -> None:
     """Convenience: train SVD++ + LightGBM + promote in one shot."""
     from app.data_loader import TrainingDataLoader
     from app.promote_model import evaluate_and_promote
+    from app.status import note_training
     from app.svd_trainer import SVDPPTrainer
     from app.trainer import LGBMTrainer
 
@@ -173,6 +178,7 @@ def train_all_cmd(experiment: str) -> None:
     decision = evaluate_and_promote(
         lgbm_run_id, tracking_uri=cfg.mlflow_tracking_uri, min_auc=cfg.min_cv_auc
     )
+    note_training(decision, cfg.postgres_dsn)
     click.echo(
         json.dumps(
             {
