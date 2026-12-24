@@ -479,6 +479,28 @@ async def test_purchase_before_the_first_accept_stays_unpaid():
     assert len(engine.lookups) == 1 and len(engine.calls) == 1
 
 
+async def test_purchase_dated_in_the_future_is_set_aside():
+    """With or without an offer, and nothing is looked up or paid."""
+    for offers in (None, {}):
+        engine, dlq = FakeEngine(), FakeProducer()
+        lst, consumer = make(
+            [msg(0, 0, event(transaction_date=_made(-360)))],
+            engine=engine,
+            redis=FakeRedis(offers),
+            dlq=dlq,
+        )
+        assert await one_batch(lst, consumer)
+        [sent] = dlq.sent
+        assert b"transaction_date is in the future" in sent["headers"]["dlq.error"]
+        assert engine.calls == [] and engine.lookups == []
+        assert consumer.commits == [{TP0: 1}]
+
+
+async def test_clock_a_little_ahead_is_forgiven():
+    lst, consumer = make([msg(0, 0, event(transaction_date=_made(-240)))])
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "accrued"
+
+
 async def test_late_purchase_of_a_user_id_that_is_not_a_uuid_has_no_offer():
     engine = FakeEngine()
     lst, consumer = make([msg(0, 0, event(user_id="u-1"))], engine=engine, redis=FakeRedis({}))

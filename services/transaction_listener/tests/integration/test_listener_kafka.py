@@ -319,6 +319,29 @@ async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeyp
     assert len(await seed.accruals(campaign_id=cid)) == 1
 
 
+async def test_purchase_dated_in_the_future_is_paid_once_its_time_comes(stack, capsys):
+    """Two hours ahead: set aside, refused while the time is not there, then
+    paid by ``app.dlq`` under the usual rules. The clock is moved by the
+    tolerance: a test cannot wait for two hours."""
+    seed = stack.seed
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    ahead = (datetime.now(UTC) + timedelta(hours=2)).isoformat(timespec="seconds")
+    early = transaction_event(user_id=offer.user_id, transaction_date=ahead)
+    await stack.publish(early)
+    await stack.start_listener()
+
+    assert await _wait_committed(stack, 1) == 1
+    assert await seed.accruals(campaign_id=cid) == []
+    assert await _dlq(stack, "replay", "0:0") == 1
+    assert "transaction_date is in the future" in capsys.readouterr().out
+
+    stack.settings.future_purchase_tolerance_s = 3 * 3600
+    assert await _dlq(stack, "replay", "0:0") == 0
+    [row] = await seed.accruals(campaign_id=cid)
+    assert row.transaction_id == early["transaction_id"]
+
+
 async def test_the_admin_panel_sees_the_dead_letters_and_replays_them(
     stack, db, redis, monkeypatch
 ):

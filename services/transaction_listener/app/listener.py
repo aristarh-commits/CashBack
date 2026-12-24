@@ -39,6 +39,7 @@ ends in ``duplicate``:
   attempts. Then the message is dead-lettered like a permanent failure: the
   purchases behind it are paid, ``app.dlq`` replays it once the bug is fixed;
 * a *permanent* failure — undecodable Avro, missing or invalid fields, a
+  purchase dated in the future (beyond ``future_purchase_tolerance_s``), a
   data error from Postgres (SQLSTATE class 22/23) — publishes the raw
   message to the DLQ topic ``transactions.accrual.dlq`` (created on demand;
   the error and the source coordinates in headers) and is then committed
@@ -457,6 +458,14 @@ class TransactionListener:
 
     async def _process_purchase(self, value: Any) -> str:
         tx = parse_transaction(await self.decode(value))
+        ahead_s = (tx.transaction_at - datetime.now(UTC)).total_seconds()
+        if ahead_s > self._settings.future_purchase_tolerance_s:
+            # Its month decides when the cashback is paid out, and its time
+            # which offer covers it: neither can be trusted.
+            raise PermanentMessageError(
+                f"transaction_date is in the future: {tx.transaction_at.isoformat()}"
+                " (can be replayed after that time)"
+            )
 
         # ---- O(1) Redis check -----------------------------------------
         key = self._settings.accepted_offer_key_fmt.format(

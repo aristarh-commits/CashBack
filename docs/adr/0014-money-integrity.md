@@ -205,7 +205,8 @@ ledger mutable and lacks `transaction_at`.
   `transaction_id`, `user_id`, `mcc_code`, `amount` (numeric, finite) and
   `transaction_date` are required.
 * **Permanent** errors — `PermanentMessageError` (undecodable Avro by the
-  same rules as the ETL consumer, a non-record, missing / invalid fields),
+  same rules as the ETL consumer, a non-record, missing / invalid fields, a
+  purchase dated more than `FUTURE_PURCHASE_TOLERANCE_S` (300) ahead),
   Postgres SQLSTATE classes 22 (data) and 23 (integrity), Redis `WRONGTYPE`
   — publish the raw key / value / headers to `transactions.accrual.dlq`
   (created on demand, `DLQ_REPLICATION_FACTOR`; the listener's own `acks=all`
@@ -221,6 +222,13 @@ ledger mutable and lacks `transaction_at`.
   `dead_letters_closed` (migration 014). Republishing to `transactions.raw`
   was rejected: the operator would not see the outcome, and a message that is
   bad in itself would come back to the DLQ as a new one.
+* **A purchase dated in the future is set aside, not paid.** Its month decides
+  when the cashback is paid out and its time which offer covers it, so a date
+  years ahead would never be paid out. The tolerance of 5 minutes is the one of
+  the ETL validator. Clamping the date to now was rejected: a purchase of three
+  hours ahead is most likely local time sent without an offset, and guessing
+  could pay it by the wrong offer. Once its time has come, a replay processes it
+  as usual.
 * **An outage is retried for as long as it lasts** (connection, timeout,
   deadlock, serialisation, an undefined function during a deploy, a failed
   DLQ publish): any purchase would fail now. The failed partition is sought
@@ -455,9 +463,9 @@ PAID.
   and the logs show it.
 * **The producer's clock is trusted.** `transaction_date` decides the date
   window, the offer's expiry and "accepted before the purchase" (to the
-  second); nothing bounds it from above. A purchase stamped in the future
-  (clock skew, a producer bug) can pass the last check; the daily limit is
-  not affected (such a purchase counts on the day the accrual is booked).
+  second). Only a date more than 5 minutes ahead is refused. A purchase stamped
+  within them can pass the last check; the daily limit is not affected (such a
+  purchase counts on the day the accrual is booked).
 * **The daily limit is per day of purchase, not per day of payment.** Late
   purchases use up the limit of their own day, so on the day they are processed
   a campaign can pay out more than one `daily_limit`. The budget still caps the
