@@ -5,6 +5,7 @@
  * запросы к бэкенду. Пока API офлайн, страницы работают на mock-данных —
  * стенд остаётся демонстрируемым без docker-стека.
  */
+import { useEffect, useRef, useState } from 'react';
 import axios, { type AxiosError } from 'axios';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -16,6 +17,7 @@ import { recommendationsApi } from '@/features/recommendations/api/recommendatio
 import { campaignClient, httpStatus } from '@/shared/api/client';
 import type { components } from '@/shared/api/generated/campaign-manager';
 import type {
+  AudienceFilters,
   Campaign,
   CampaignStats,
   FunnelResponse,
@@ -26,6 +28,7 @@ import type {
   SegmentRef,
 } from '@/shared/api/types';
 import {
+  audienceFilters,
   campaignFromApi,
   campaignToPayload,
   channelsFromApi,
@@ -132,6 +135,35 @@ export function useReference(enabled: boolean) {
   return {
     segments: segmentsQ.data ?? null,
     mccCategories: mccQ.data ?? null,
+  };
+}
+
+/**
+ * Охват кампании из мастера: сколько клиентов сможет получить предложение.
+ * Прежнее число остаётся на экране, пока считается новое; ползунки и галочки
+ * не шлют запрос на каждое движение.
+ */
+export function useAudienceEstimate(form: CampaignForm, enabled: boolean) {
+  const current = JSON.stringify(audienceFilters(form));
+  const [settled, setSettled] = useState(current);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(current), 300);
+    return () => clearTimeout(timer);
+  }, [current]);
+  const filters: AudienceFilters = JSON.parse(settled);
+  const query = useQuery({
+    queryKey: campaignKeys.audience(filters),
+    queryFn: ({ signal }) => campaignApi.estimateAudience(filters, signal),
+    enabled: enabled && filters.segment_ids.length > 0,
+    placeholderData: keepPreviousData,
+    retry: 1,
+    staleTime: 30_000,
+  });
+  return {
+    estimate: query.data ?? null,
+    counting: settled !== current || query.isFetching,
+    failed: query.isError,
+    retry: () => { void query.refetch(); },
   };
 }
 
@@ -314,7 +346,6 @@ export function useExperimentOps() {
 }
 
 // ── SSE realtime (фаза 19, аутентификация — этап B) ─────────────────────────
-import { useEffect, useRef, useState } from 'react';
 
 const SSE_URL = '/api/campaigns/events/stream';
 const SSE_RETRY_BASE_MS = 1000;

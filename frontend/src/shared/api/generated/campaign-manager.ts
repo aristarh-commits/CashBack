@@ -1009,16 +1009,22 @@ export interface components {
             /** Remaining Budget */
             remaining_budget: string;
         };
-        /** AudienceEstimateResponse */
+        /**
+         * AudienceEstimateResponse
+         * @description Охват кампании: ``estimated_users`` — кто сможет получить предложение,
+         *     остальное — почему не все клиенты сегментов (каждый учтён один раз).
+         */
         AudienceEstimateResponse: {
             /** Estimated Users */
             estimated_users: number;
-            /** Rfm Filters */
-            rfm_filters: {
-                [key: string]: unknown;
-            };
-            /** Segments */
-            segments: number[];
+            /** In Segments */
+            in_segments: number;
+            /** Opted Out */
+            opted_out: number;
+            /** Outside Rfm */
+            outside_rfm: number;
+            /** Without Consent */
+            without_consent: number;
         };
         /**
          * CampaignBudget
@@ -1205,6 +1211,11 @@ export interface components {
              * @default 0
              */
             impressions: number;
+            /**
+             * Reach
+             * @default 0
+             */
+            reach: number;
             /**
              * Revenue
              * @default 0
@@ -2263,14 +2274,13 @@ export interface operations {
     };
     audience_estimate_campaigns_audience_estimate_get: {
         parameters: {
-            query: {
-                segment_ids: number[];
-                /** @description recency_days <= rfmR */
-                rfmR?: number | null;
-                /** @description frequency_total >= rfmF */
-                rfmF?: number | null;
-                /** @description monetary_total >= rfmM */
-                rfmM?: number | null;
+            query?: {
+                /** @description пусто — все клиенты */
+                segment_ids?: number[];
+                rfm_min?: number | null;
+                rfm_max?: number | null;
+                /** @description категории кампании */
+                mcc_codes?: string[];
             };
             header?: never;
             path?: never;

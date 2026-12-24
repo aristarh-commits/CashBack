@@ -549,6 +549,113 @@ async def test_applicable_is_exactly_eligible_campaigns(stack):
     assert [c["campaign_id"] for c in r.json()] == [str(best)]
 
 
+async def _exclude(engine, uid, *mccs) -> None:
+    for mcc in mccs:
+        await _sql(
+            engine,
+            "INSERT INTO user_category_exclusions (user_id, mcc_code) VALUES (:uid, :mcc)",
+            uid=uid,
+            mcc=mcc,
+        )
+
+
+async def test_applicable_skips_categories_the_customer_will_not_see(stack):
+    e = stack.engine
+    both = await _campaign(e, mccs=("5411", "5812"))
+    await _campaign(e, mccs=("5812",))
+    await _campaign(e, mccs=("5921",))  # алкоголь: не предлагается никому
+    uid, other = await _user(e), await _user(e)
+    await _exclude(e, uid, "5812")
+    await _exclude(e, other, "5411")
+
+    r = await stack.client.get(f"/campaigns/applicable/{uid}")
+    assert [(c["campaign_id"], c["mcc_codes"]) for c in r.json()] == [(str(both), ["5411"])]
+
+
+# ── Охват ─────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("rfm", [(None, None), (1, 5), (3, None), (None, 2), (2, 4)])
+@pytest.mark.parametrize("segs", [(5,), (5, 6), ()])
+async def test_audience_estimate_counts_exactly_who_can_get_an_offer(stack, segs, rfm):
+    """Оценка охвата = число клиентов, которым eligible_campaigns даёт кампанию
+    хотя бы по одной категории, от которой они не отказались."""
+    e = stack.engine
+    mccs = ("5411", "5812")
+    await _campaign(e, segs=segs, rfm=rfm, mccs=mccs)
+    for score in (None, 1, 2, 3, 4, 5):
+        await _user(e, segment=5, rfm=score)
+    await _user(e, segment=6)
+    await _user(e, segment=7)
+    await _user(e, segment=None)
+    await _user(e, consents=())
+    # отозвали двое, вернул один: при равном числе первое согласие вместо
+    # последнего дало бы тот же итог
+    await _user(e, consents=("GRANTED", "REVOKED"))
+    await _user(e, consents=("GRANTED", "REVOKED"))
+    await _user(e, consents=("REVOKED", "GRANTED"))
+    await _user(e, rfm=None, consents=())  # две причины — учтён один раз
+    await _exclude(e, await _user(e), "5411")
+    await _exclude(e, await _user(e), "5411", "5812", "7011")
+    await _exclude(e, await _user(e, consents=()), "5411", "5812")
+
+    params: list[tuple[str, str]] = [("segment_ids", str(s)) for s in segs]
+    params += [("mcc_codes", m) for m in (*mccs, "5411")]
+    params += [(k, str(v)) for k, v in zip(("rfm_min", "rfm_max"), rfm, strict=True) if v]
+    r = await stack.client.get("/campaigns/audience/estimate", params=params)
+    assert r.status_code == 200, r.text
+    got = r.json()
+
+    [(expected,)] = await _sql(
+        e,
+        """
+        SELECT count(DISTINCT u.user_id)
+          FROM users u
+         CROSS JOIN unnest(CAST(:mccs AS text[])) AS m(mcc)
+         CROSS JOIN LATERAL eligible_campaigns(u.user_id, m.mcc, NULL::numeric, now()) c
+         WHERE NOT EXISTS (SELECT 1 FROM user_category_exclusions x
+                            WHERE x.user_id = u.user_id AND x.mcc_code = m.mcc)""",
+        mccs=list(mccs),
+    )
+    assert got["estimated_users"] == expected > 0
+    assert got["in_segments"] == {(5,): 14, (5, 6): 15, (): 17}[segs]
+    assert got["without_consent"] == 5
+    # отказался от обеих категорий клиент с RFM 3: вне фильтра он учтён раньше
+    assert got["opted_out"] == (0 if rfm == (None, 2) else 1)
+    assert got["in_segments"] - expected == sum(
+        got[k] for k in ("without_consent", "outside_rfm", "opted_out")
+    )
+
+
+async def test_audience_estimate_without_categories_ignores_exclusions(stack):
+    """Шаг «Аудитория» мастера: категории ещё не выбраны."""
+    e = stack.engine
+    await _exclude(e, await _user(e), "5411")
+    r = await stack.client.get("/campaigns/audience/estimate", params={"segment_ids": 5})
+    assert r.json() == {
+        "estimated_users": 1,
+        "in_segments": 1,
+        "without_consent": 0,
+        "outside_rfm": 0,
+        "opted_out": 0,
+    }
+    assert (await stack.client.get("/campaigns/audience/estimate?rfm_min=6")).status_code == 422
+
+
+async def test_reach_counts_customers_and_impressions_count_shows(stack):
+    e = stack.engine
+    cid = await _campaign(e)
+    first, second = await _user(e), await _user(e)
+    for uid in (first, first, first, second):
+        await _sql(
+            e,
+            "INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score, expires_at)"
+            " VALUES (:uid, :cid, '5411', 0.5, now() + interval '1 day')",
+            uid=uid,
+            cid=cid,
+        )
+    stats = (await stack.client.get(f"/campaigns/{cid}/stats")).json()
+    assert (stats["impressions"], stats["reach"]) == (4, 2)
+
+
 # ── B22: задачи планировщика на схеме head ────────────────────────────────────
 async def test_scheduler_jobs_on_head_schema(stack):
     from app.scheduling import CampaignScheduler, run_job

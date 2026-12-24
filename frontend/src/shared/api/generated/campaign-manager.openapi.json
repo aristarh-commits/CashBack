@@ -551,28 +551,35 @@
         "type": "object"
       },
       "AudienceEstimateResponse": {
+        "description": "Охват кампании: ``estimated_users`` — кто сможет получить предложение,\nостальное — почему не все клиенты сегментов (каждый учтён один раз).",
         "properties": {
           "estimated_users": {
             "title": "Estimated Users",
             "type": "integer"
           },
-          "rfm_filters": {
-            "additionalProperties": true,
-            "title": "Rfm Filters",
-            "type": "object"
+          "in_segments": {
+            "title": "In Segments",
+            "type": "integer"
           },
-          "segments": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Segments",
-            "type": "array"
+          "opted_out": {
+            "title": "Opted Out",
+            "type": "integer"
+          },
+          "outside_rfm": {
+            "title": "Outside Rfm",
+            "type": "integer"
+          },
+          "without_consent": {
+            "title": "Without Consent",
+            "type": "integer"
           }
         },
         "required": [
           "estimated_users",
-          "segments",
-          "rfm_filters"
+          "in_segments",
+          "without_consent",
+          "outside_rfm",
+          "opted_out"
         ],
         "title": "AudienceEstimateResponse",
         "type": "object"
@@ -1028,6 +1035,11 @@
           "impressions": {
             "default": 0,
             "title": "Impressions",
+            "type": "integer"
+          },
+          "reach": {
+            "default": 0,
+            "title": "Reach",
             "type": "integer"
           },
           "revenue": {
@@ -3335,70 +3347,69 @@
         "operationId": "audience_estimate_campaigns_audience_estimate_get",
         "parameters": [
           {
+            "description": "пусто — все клиенты",
             "in": "query",
             "name": "segment_ids",
-            "required": true,
+            "required": false,
             "schema": {
+              "default": [],
+              "description": "пусто — все клиенты",
               "items": {
                 "type": "integer"
               },
-              "minItems": 1,
               "title": "Segment Ids",
               "type": "array"
             }
           },
           {
-            "description": "recency_days <= rfmR",
             "in": "query",
-            "name": "rfmR",
+            "name": "rfm_min",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 5,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "recency_days <= rfmR",
-              "title": "Rfmr"
+              "title": "Rfm Min"
             }
           },
           {
-            "description": "frequency_total >= rfmF",
             "in": "query",
-            "name": "rfmF",
+            "name": "rfm_max",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 5,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "frequency_total >= rfmF",
-              "title": "Rfmf"
+              "title": "Rfm Max"
             }
           },
           {
-            "description": "monetary_total >= rfmM",
+            "description": "категории кампании",
             "in": "query",
-            "name": "rfmM",
+            "name": "mcc_codes",
             "required": false,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "monetary_total >= rfmM",
-              "title": "Rfmm"
+              "default": [],
+              "description": "категории кампании",
+              "items": {
+                "type": "string"
+              },
+              "title": "Mcc Codes",
+              "type": "array"
             }
           }
         ],

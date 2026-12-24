@@ -155,6 +155,7 @@ STATS = {
     c["campaign_id"]: {
         "campaign_id": c["campaign_id"],
         "impressions": imp,
+        "reach": imp // 2,
         "clicks": int(imp * 0.4),
         "accepted": int(imp * 0.12),
         "transactions": int(imp * 0.07),
@@ -437,6 +438,24 @@ SEGMENTS_REF = [
     {"id": "senior",   "name": "Средний класс", "count": 210000, "deciles": [2]},
     {"id": "business", "name": "Бизнес",        "count": 87000,  "deciles": [1]},
 ]
+
+
+def audience_estimate(q):
+    """Доли круглые, чтобы тест узнавал числа: без согласия — 10 % клиентов
+    сегментов, вне RFM-фильтра — 20 %, от аптек (5912) отказался 1 %."""
+    chosen = {int(i) for i in q.get("segment_ids", [])}
+    total = sum(s["count"] * len(chosen & set(s["deciles"])) // len(s["deciles"])
+                for s in SEGMENTS_REF)
+    out = {
+        "in_segments": total,
+        "without_consent": total // 10,
+        "outside_rfm": total // 5 if "rfm_min" in q or "rfm_max" in q else 0,
+        "opted_out": total // 100 if q.get("mcc_codes") == ["5912"] else 0,
+    }
+    out["estimated_users"] = total - sum(out[k] for k in ("without_consent", "outside_rfm",
+                                                          "opted_out"))
+    return out
+
 
 MCC_REF = [
     {"code": "5411", "name": "Супермаркеты",        "icon": "shopping-cart"},
@@ -835,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
             items = [c for c in CAMPAIGNS if (not status or c["status"] == status)
                      and (include_archived(q) or c["archived_at"] is None)]
             return self._send(200, items)
+        if p == "/campaigns/audience/estimate":
+            return self._send(200, audience_estimate(q))
         if p == "/campaigns/active":
             return self._send(200, [c for c in CAMPAIGNS if c["status"] == "ACTIVE"
                                     and (include_archived(q) or c["archived_at"] is None)])
@@ -1128,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         CAMPAIGNS.append(c)
         STATS[c["campaign_id"]] = {
-            "campaign_id": c["campaign_id"], "impressions": 0, "clicks": 0,
+            "campaign_id": c["campaign_id"], "impressions": 0, "reach": 0, "clicks": 0,
             "accepted": 0, "transactions": 0, "revenue": "0", "cashback_paid": "0",
             "ctr": 0.0, "conversion_rate": 0.0, "roi": 0.0,
         }

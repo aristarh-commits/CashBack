@@ -37,9 +37,9 @@ from app.models import (
     CashbackAccrual,
     CashbackCampaign,
     Recommendation,
-    User,
 )
 from app.rbac import require_permission
+from app.reference_data import NOT_OFFERED_MCC
 from app.schemas import (
     ApplicableCampaign,
     AudienceEstimateResponse,
@@ -341,8 +341,11 @@ async def list_active_campaigns(
 # ---------------------------------------------------------------------------
 # Кому положена кампания, решает только eligible_campaigns (миграция 009):
 # статус и архив, окно дат, сегмент, ПОСЛЕДНЕЕ согласие, RFM, бюджет и
-# дневной лимит. Здесь — лишь обход всех MCC кампаний (сумма покупки ещё не
-# известна → NULL) и группировка строк по кампании; своих условий нет (B26).
+# дневной лимит. Здесь — обход всех MCC кампаний (сумма покупки ещё не
+# известна → NULL) и группировка строк по кампании (B26). Категории, которых
+# клиент не увидит, — от которых он отказался (R1) или которые не предлагаются
+# никому, — в обход не попадают: в eligible_campaigns им не место, по ней платят
+# и за уже принятые предложения.
 APPLICABLE_SQL = text(
     """
     SELECT e.campaign_id::text AS campaign_id,
@@ -351,7 +354,12 @@ APPLICABLE_SQL = text(
            e.budget_total - e.budget_spent AS remaining_budget,
            array_agg(e.mcc_code ORDER BY e.mcc_code) AS mcc_codes
       FROM (SELECT DISTINCT mcc_code::text AS mcc_code
-              FROM campaign_categories) m
+              FROM campaign_categories cc
+             WHERE cc.mcc_code <> ALL (CAST(:not_offered AS text[])::bpchar[])
+               AND NOT EXISTS (SELECT 1
+                                 FROM user_category_exclusions x
+                                WHERE x.user_id = CAST(:user_id AS uuid)
+                                  AND x.mcc_code = cc.mcc_code)) m
      CROSS JOIN LATERAL eligible_campaigns(
                 CAST(:user_id AS uuid), m.mcc_code, NULL::numeric, now()) e
      GROUP BY e.campaign_id, e.name, e.cashback_rate,
@@ -373,7 +381,12 @@ async def applicable_for_user(
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[ApplicableCampaign]:
     rows = (
-        (await session.execute(APPLICABLE_SQL, {"user_id": user_id, "limit": limit}))
+        (
+            await session.execute(
+                APPLICABLE_SQL,
+                {"user_id": user_id, "limit": limit, "not_offered": list(NOT_OFFERED_MCC)},
+            )
+        )
         .mappings()
         .all()
     )
@@ -662,13 +675,14 @@ async def campaign_stats(
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignStats:
     # Recommendations — impressions, clicks (= non-PENDING), accepted.
-    impressions = (
+    # Показов больше, чем клиентов: одному предлагают не раз. Охват — клиенты.
+    impressions, reach = (
         await session.execute(
-            select(func.count())
-            .select_from(Recommendation)
-            .where(Recommendation.campaign_id == campaign_id)
+            select(func.count(), func.count(Recommendation.user_id.distinct())).where(
+                Recommendation.campaign_id == campaign_id
+            )
         )
-    ).scalar_one() or 0
+    ).one()
     clicks = (
         await session.execute(
             select(func.count())
@@ -713,6 +727,7 @@ async def campaign_stats(
     return CampaignStats(
         campaign_id=campaign_id,
         impressions=impressions,
+        reach=reach,
         clicks=clicks,
         accepted=accepted,
         transactions=transactions,
@@ -727,31 +742,72 @@ async def campaign_stats(
 # ---------------------------------------------------------------------------
 # Audience estimate
 # ---------------------------------------------------------------------------
+# Сколько клиентов сможет получить предложение по кампании с такими условиями.
+# Условия клиента — те же, что в eligible_campaigns (сегмент, последнее
+# согласие, RFM), плюс отказ от категорий (R1): совпадение держит
+# test_audience_estimate_counts_exactly_who_can_get_an_offer. Клиент,
+# который не подходит сразу по нескольким причинам, учтён в первой из них.
+AUDIENCE_SQL = text(
+    """
+    WITH clients AS (
+        SELECT u.user_id,
+               COALESCE((SELECT uc.status = 'GRANTED'
+                           FROM user_consents uc
+                          WHERE uc.user_id = u.user_id
+                            AND uc.consent_type = 'personalised_cashback'
+                          ORDER BY uc.created_at DESC, uc.consent_id DESC
+                          LIMIT 1), false) AS consented,
+               (CAST(:rfm_min AS int) IS NULL AND CAST(:rfm_max AS int) IS NULL)
+               OR (u.rfm_score IS NOT NULL
+                   AND u.rfm_score >= COALESCE(CAST(:rfm_min AS int), 1)
+                   AND u.rfm_score <= COALESCE(CAST(:rfm_max AS int), 5)) AS in_rfm
+          FROM users u
+         WHERE cardinality(CAST(:segment_ids AS int[])) = 0
+            OR u.segment_id = ANY(CAST(:segment_ids AS int[]))
+    ), checked AS (
+        SELECT consented, in_rfm,
+               consented AND in_rfm AND cardinality(CAST(:mcc_codes AS text[])) > 0
+               AND (SELECT count(*)
+                      FROM user_category_exclusions x
+                     WHERE x.user_id = clients.user_id
+                       AND x.mcc_code = ANY(CAST(:mcc_codes AS text[])::bpchar[]))
+                   = cardinality(CAST(:mcc_codes AS text[])) AS opted_out
+          FROM clients
+    )
+    SELECT count(*) AS in_segments,
+           count(*) FILTER (WHERE NOT consented) AS without_consent,
+           count(*) FILTER (WHERE consented AND NOT in_rfm) AS outside_rfm,
+           count(*) FILTER (WHERE opted_out) AS opted_out
+      FROM checked
+    """
+)
+
+
 @router.get(
     "/audience/estimate", response_model=AudienceEstimateResponse, dependencies=[Depends(_can_view)]
 )
 async def audience_estimate(
-    segment_ids: list[int] = Query(..., min_length=1),
-    rfmR: int | None = Query(default=None, description="recency_days <= rfmR"),
-    rfmF: int | None = Query(default=None, description="frequency_total >= rfmF"),
-    rfmM: float | None = Query(default=None, description="monetary_total >= rfmM"),
+    segment_ids: list[int] = Query(default=[], description="пусто — все клиенты"),
+    rfm_min: int | None = Query(default=None, ge=1, le=5),
+    rfm_max: int | None = Query(default=None, ge=1, le=5),
+    mcc_codes: list[str] = Query(default=[], description="категории кампании"),
     session: AsyncSession = Depends(get_session_dep),
 ) -> AudienceEstimateResponse:
-    base = (
+    row = (
         await session.execute(
-            select(func.count(User.user_id)).where(User.segment_id.in_(segment_ids))
+            AUDIENCE_SQL,
+            {
+                "segment_ids": segment_ids,
+                "rfm_min": rfm_min,
+                "rfm_max": rfm_max,
+                "mcc_codes": sorted(set(mcc_codes)),
+            },
         )
-    ).scalar_one() or 0
-    estimated = int(base)
-    if rfmR is not None or rfmF is not None or rfmM is not None:
-        # Heuristic shrink — assume each filter retains ~70% of users.
-        keep = 1.0
-        for v in (rfmR, rfmF, rfmM):
-            if v is not None:
-                keep *= 0.7
-        estimated = int(base * keep)
+    ).one()
     return AudienceEstimateResponse(
-        estimated_users=estimated,
-        segments=segment_ids,
-        rfm_filters={"rfmR": rfmR, "rfmF": rfmF, "rfmM": rfmM},
+        estimated_users=row.in_segments - row.without_consent - row.outside_rfm - row.opted_out,
+        in_segments=row.in_segments,
+        without_consent=row.without_consent,
+        outside_rfm=row.outside_rfm,
+        opted_out=row.opted_out,
     )

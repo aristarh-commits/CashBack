@@ -248,7 +248,8 @@ class ApplicableCampaign(BaseModel):
 
 class CampaignStats(BaseModel):
     campaign_id: uuid.UUID
-    impressions: int = 0
+    impressions: int = 0  # показы
+    reach: int = 0  # клиенты, которым предложение показали хотя бы раз
     clicks: int = 0
     accepted: int = 0
     transactions: int = 0
@@ -260,9 +261,14 @@ class CampaignStats(BaseModel):
 
 
 class AudienceEstimateResponse(BaseModel):
+    """Охват кампании: ``estimated_users`` — кто сможет получить предложение,
+    остальное — почему не все клиенты сегментов (каждый учтён один раз)."""
+
     estimated_users: int
-    segments: list[int]
-    rfm_filters: dict[str, Any]
+    in_segments: int
+    without_consent: int
+    outside_rfm: int
+    opted_out: int
 
 
 # ---------------------------------------------------------------------------
