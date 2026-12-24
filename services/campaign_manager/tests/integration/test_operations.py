@@ -13,7 +13,14 @@ from decimal import Decimal
 
 import pytest
 
-from tests.integration.test_money_integrity import _campaign, _sql, _user, _waiting_on_a_lock
+from tests.integration.test_money_integrity import (
+    _accrual,
+    _campaign,
+    _refunded_after_payout,
+    _sql,
+    _user,
+    _waiting_on_a_lock,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -355,3 +362,54 @@ async def test_two_admins_at_once_close_a_finding_once(stack):
 )
 async def test_unclear_requests_are_refused(stack, body):
     assert (await stack.client.post("/operations/requests", json=body)).status_code == 422
+
+
+async def _debts(stack) -> tuple[tuple, list[tuple]]:
+    debts = (await _overview(stack))["refund_debts"]
+    return (debts["total"], Decimal(debts["owed"]), Decimal(debts["covered"])), [
+        (i["user_id"], Decimal(i["owed"]), Decimal(i["covered"])) for i in debts["items"]
+    ]
+
+
+async def test_refund_debts_are_what_the_payout_holds_back(stack):
+    """Кто и сколько должен; сверху — у кого не с чего удержать. Выплата
+    удерживает ровно показанное."""
+    from app import scheduling
+
+    e = stack.engine
+    assert await _debts(stack) == ((0, 0, 0), [])
+
+    cid = await _campaign(e)
+    owes, covered, clean = str(await _user(e)), str(await _user(e)), await _user(e)
+    before = datetime.now(UTC) - timedelta(days=60)
+    await _refunded_after_payout(e, owes, cid, "20.00", left="8.00")
+    await _accrual(e, owes, cid, "5.00", at=before)
+    await _refunded_after_payout(e, covered, cid, "30.00")
+    await _accrual(e, covered, cid, "40.00", at=before)
+    await _accrual(e, clean, cid, "3.00", at=before)
+    # Возвращали дважды; чужой и неоплаченный возврат к долгу не относятся.
+    await _sql(
+        e,
+        "INSERT INTO purchase_refunds (refund_id, transaction_id, user_id, amount, refunded_at) "
+        "SELECT gen_random_uuid()::text, a.transaction_id, a.user_id, 100, at "
+        "  FROM cashback_accruals a, unnest(CAST(:at AS timestamptz[])) AS at "
+        " WHERE a.user_id = CAST(:uid AS uuid) AND a.status = 'PAID'",
+        at=[AT - timedelta(days=3), AT],
+        uid=owes,
+    )
+    await _sql(
+        e,
+        "INSERT INTO purchase_refunds (refund_id, transaction_id, user_id, amount, refunded_at) "
+        "SELECT gen_random_uuid()::text, transaction_id, user_id, 1, CAST(:at AS timestamptz) "
+        "  FROM cashback_accruals WHERE status = 'PENDING'",
+        at=AT + timedelta(days=1),
+    )
+
+    [first, second] = (await _overview(stack))["refund_debts"]["items"]
+    assert datetime.fromisoformat(first["last_refund_at"]) == AT
+    assert first["external_id"].startswith("u-") and second["last_refund_at"] is None
+    assert await _debts(stack) == ((2, 42, 35), [(owes, 12, 5), (covered, 30, 30)])
+
+    # Удержано 35.00, выплачено остальное: 40 - 30 и 3.
+    assert await scheduling.pay_due_cashback(e, tz=UTC) == (3, Decimal("13.00"))
+    assert await _debts(stack) == ((1, 7, 0), [(owes, 7, 0)])

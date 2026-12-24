@@ -1,7 +1,8 @@
 """Страница «Операции»: что ждёт человека и действия администратора.
 
 ``GET /operations``           — ночные задачи, покупки без кэшбэка, отложенные
-                                покупки начислений и ETL, журнал действий.
+                                покупки начислений и ETL, долги клиентов
+                                после возвратов, журнал действий.
 ``POST /operations/requests`` — начислить / обработать снова (``retry``),
                                 закрыть с причиной (``close``) или отменить
                                 такое закрытие (``reopen``).
@@ -38,6 +39,8 @@ from app.schemas import (
     OperationsOverview,
     Quarantine,
     QuarantineFile,
+    RefundDebt,
+    RefundDebts,
     SkippedOperation,
     UnpaidFinding,
     UnpaidFindings,
@@ -105,6 +108,41 @@ _FILES_SQL = text(
 )
 _FILES_TOTAL_SQL = text(
     "SELECT count(*) AS total, COALESCE(sum(entries), 0) AS entries FROM etl_quarantine_files"
+)
+# Долг — та же сумма, что удерживает выплата (PAY_DUE_SQL в scheduling.py) и
+# видит клиент (refund_debt в mobile_api). Здесь его только показывают.
+_DEBTS = """
+    WITH debt AS (
+        SELECT user_id, sum(paid_amount - cashback_amount) AS owed
+          FROM cashback_accruals
+         WHERE paid_amount IS NOT NULL
+         GROUP BY user_id
+        HAVING sum(paid_amount - cashback_amount) > 0
+    ), debts AS (
+        SELECT debt.user_id, debt.owed,
+               LEAST(debt.owed, COALESCE(sum(a.cashback_amount), 0)) AS covered
+          FROM debt
+          LEFT JOIN cashback_accruals a
+            ON a.user_id = debt.user_id AND a.status = 'PENDING'
+         GROUP BY debt.user_id, debt.owed
+    )
+"""
+_DEBTS_SQL = text(
+    _DEBTS
+    + """
+    SELECT d.user_id, u.external_id, d.owed, d.covered,
+           (SELECT max(r.refunded_at)
+              FROM cashback_accruals a
+              JOIN purchase_refunds r USING (transaction_id)
+             WHERE a.user_id = d.user_id AND a.paid_amount > a.cashback_amount) AS last_refund_at
+      FROM (SELECT * FROM debts ORDER BY owed - covered DESC, owed DESC, user_id LIMIT :limit) d
+      JOIN users u USING (user_id)
+     ORDER BY d.owed - d.covered DESC, d.owed DESC, d.user_id
+    """
+)
+_DEBTS_TOTAL_SQL = text(
+    _DEBTS + "SELECT count(*) AS total, COALESCE(sum(owed), 0) AS owed, "
+    "COALESCE(sum(covered), 0) AS covered FROM debts"
 )
 _REQUEST_COLUMNS = (
     "request_id, object, action, target, reason, requested_by_email, requested_at, "
@@ -197,10 +235,12 @@ async def overview(
 ) -> OperationsOverview:
     [unpaid_total] = await _rows(session, _UNPAID_TOTAL_SQL)
     [files_total] = await _rows(session, _FILES_TOTAL_SQL)
+    [debts_total] = await _rows(session, _DEBTS_TOTAL_SQL)
     letters_total: int = (await session.execute(_LETTERS_TOTAL_SQL)).scalar_one()
     unpaid = await _rows(session, _UNPAID_SQL, limit=ITEMS_SHOWN)
     letters = await _rows(session, _LETTERS_SQL, limit=ITEMS_SHOWN)
     files = await _rows(session, _FILES_SQL, limit=ITEMS_SHOWN)
+    debts = await _rows(session, _DEBTS_SQL, limit=ITEMS_SHOWN)
     jobs = await _rows(session, _JOBS_SQL, etl=ETL_STAGE_OVERDUE, ml=ML_TRAINING_OVERDUE)
     requests = await _rows(session, _REQUESTS_SQL, limit=REQUESTS_SHOWN, stuck=REQUEST_STUCK)
     return OperationsOverview(
@@ -208,6 +248,7 @@ async def overview(
         unpaid=UnpaidFindings(**unpaid_total, items=[UnpaidFinding(**row) for row in unpaid]),
         dead_letters=DeadLetters(total=letters_total, items=[DeadLetter(**r) for r in letters]),
         quarantine=Quarantine(**files_total, items=[QuarantineFile(**row) for row in files]),
+        refund_debts=RefundDebts(**debts_total, items=[RefundDebt(**row) for row in debts]),
         requests=[OperationRequest(**row) for row in requests],
     )
 

@@ -2234,7 +2234,7 @@
         "type": "object"
       },
       "OperationsOverview": {
-        "description": "``total`` — сколько всего; ``items`` — первые, самые старые.",
+        "description": "``total`` — сколько всего; ``items`` — первые, самые старые (у долгов —\nте, которые больше всего не с чего удержать).",
         "properties": {
           "dead_letters": {
             "$ref": "#/components/schemas/DeadLetters"
@@ -2248,6 +2248,9 @@
           },
           "quarantine": {
             "$ref": "#/components/schemas/Quarantine"
+          },
+          "refund_debts": {
+            "$ref": "#/components/schemas/RefundDebts"
           },
           "requests": {
             "items": {
@@ -2265,6 +2268,7 @@
           "unpaid",
           "dead_letters",
           "quarantine",
+          "refund_debts",
           "requests"
         ],
         "title": "OperationsOverview",
@@ -2422,6 +2426,79 @@
           "refresh_token"
         ],
         "title": "RefreshRequest",
+        "type": "object"
+      },
+      "RefundDebt": {
+        "description": "Клиенту выплатили кэшбэк, а потом он вернул покупку.",
+        "properties": {
+          "covered": {
+            "title": "Covered",
+            "type": "string"
+          },
+          "external_id": {
+            "title": "External Id",
+            "type": "string"
+          },
+          "last_refund_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Refund At"
+          },
+          "owed": {
+            "title": "Owed",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "external_id",
+          "owed",
+          "covered"
+        ],
+        "title": "RefundDebt",
+        "type": "object"
+      },
+      "RefundDebts": {
+        "properties": {
+          "covered": {
+            "title": "Covered",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RefundDebt"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "owed": {
+            "title": "Owed",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "owed",
+          "covered",
+          "items"
+        ],
+        "title": "RefundDebts",
         "type": "object"
       },
       "RolePermissionsUpdate": {

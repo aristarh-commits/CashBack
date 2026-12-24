@@ -881,6 +881,16 @@ test('операции: не загрузились → ошибка, а не «
   await expect(page.getByTestId('ops-unpaid').getByText('Всего к начислению: 450,00 ₽')).toBeVisible();
 });
 
+test('операции: видно, кто должен после возврата и сколько не с чего удержать', async () => {
+  const debts = page.getByTestId('ops-debts');
+  await expect(debts.getByText('Всего должны: 1 245,50 ₽, пока не с чего удержать: 1 000,00 ₽.')).toBeVisible();
+  const row = debts.locator('tr', { hasText: 'client-owes-more' });
+  await expect(row.locator('td').nth(2)).toHaveText('1 200,00 ₽');
+  await expect(row.locator('td').nth(3)).toHaveText('200,00 ₽');
+  await expect(row.locator('td').nth(4)).toHaveText('1 000,00 ₽');
+  await expect(debts.getByRole('button')).toHaveCount(0); // только показывает
+});
+
 test('операции: начислить все → итог по каждой покупке, отказ остаётся с причиной', async () => {
   const unpaid = page.getByTestId('ops-unpaid');
   await unpaid.getByRole('button', { name: 'Начислить все (3)' }).click();

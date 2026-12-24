@@ -9,6 +9,7 @@ export type NightlyJob = Schemas['NightlyJob'];
 export type UnpaidFinding = Schemas['UnpaidFinding'];
 export type DeadLetter = Schemas['DeadLetter'];
 export type QuarantineFile = Schemas['QuarantineFile'];
+export type RefundDebt = Schemas['RefundDebt'];
 export type OperationRequest = Schemas['OperationRequest'];
 export type OperationRequestCreate = Schemas['OperationRequestCreate'];
 export type OperationRequestsCreated = Schemas['OperationRequestsCreated'];

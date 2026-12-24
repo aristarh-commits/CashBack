@@ -106,6 +106,7 @@ def test_ml_limits_match_ml_limits_response(stub):
 def test_operations_match_operations_overview(stub):
     overview = OperationsOverview.model_validate(stub.operations_overview())
     assert overview.unpaid.items and overview.dead_letters.items and overview.quarantine.items
+    assert overview.refund_debts.items
     for done in (True, False):
         OperationRequest.model_validate(
             stub.operation_request("unpaid", "close", "tx", "причина", "admin@bank.ru", done)

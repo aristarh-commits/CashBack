@@ -1,11 +1,12 @@
 // «Операции»: то, что без человека не разрешится, — покупки без кэшбэка,
-// отложенные покупки начислений и ETL — и состояние ночных задач. Только для
+// отложенные покупки начислений и ETL, — состояние ночных задач и долги
+// клиентов после возвратов (их удерживает выплата, здесь только видно). Для
 // администратора: действия здесь начисляют деньги. Каждое попадает в журнал.
 import { useState, type ReactNode } from "react";
 import { Button, Card, Input, LiveStatus, Modal, Table, Toast, type TableColumn } from "../UI";
 import type {
   DeadLetter, NightlyJob, OperationRequest, OperationRequestCreate, OperationsOverview,
-  QuarantineFile, UnpaidFinding,
+  QuarantineFile, RefundDebt, UnpaidFinding,
 } from "@/features/operations/api/operationsApi";
 import { httpStatus } from "@/shared/api/client";
 import { panelState, useOperationRequest, useOperations } from "@/shared/api/live";
@@ -91,6 +92,12 @@ function demoOverview(): OperationsOverview {
       items: [
         { file: "dt=2026-12-20/rejected_demo.jsonl", kind: "rejected", entries: 12,
           reasons: [{ text: "неизвестная категория 0000", count: 12 }], pending: null },
+      ],
+    },
+    refund_debts: {
+      total: 1, owed: "310.00", covered: "120.00",
+      items: [
+        { user_id: "u-10412", external_id: "client-10412", owed: "310.00", covered: "120.00", last_refund_at: ago(70) },
       ],
     },
     requests: [
@@ -299,6 +306,20 @@ function Operations({ isLive }: { isLive: boolean }) {
     { key: "pending", label: "", align: "right", render: (_, f) =>
       rowActions("quarantine", f.file, f.pending, `Записей в файле: ${f.entries}`) },
   ];
+  const debtColumns: TableColumn<RefundDebt>[] = [
+    { key: "external_id", label: "Клиент", render: (_, d) => (
+      <><div style={{ overflowWrap: "anywhere" }}>{d.external_id}</div><div style={code}>{d.user_id}</div></>
+    ) },
+    { key: "last_refund_at", label: "Последний возврат", render: (_, d) => (
+      <span style={{ whiteSpace: "nowrap" }}>{d.last_refund_at ? when(d.last_refund_at) : "—"}</span>
+    ) },
+    { key: "owed", label: "Долг", align: "right", render: (_, d) => <strong style={{ whiteSpace: "nowrap" }}>{money(d.owed)}</strong> },
+    { key: "covered", label: "Удержим из начисленного", align: "right", render: (_, d) => <span style={{ whiteSpace: "nowrap" }}>{money(d.covered)}</span> },
+    { key: "user_id", label: "Пока не с чего удержать", align: "right", render: (_, d) => {
+      const left = Number(d.owed) - Number(d.covered);
+      return <span style={{ whiteSpace: "nowrap", color: left > 0 ? "#92400e" : "#8896a8" }}>{money(left)}</span>;
+    } },
+  ];
   const requestColumns: TableColumn<OperationRequest>[] = [
     { key: "requested_at", label: "Когда", render: (_, r) => <span style={{ whiteSpace: "nowrap" }}>{when(r.requested_at)}</span> },
     { key: "requested_by_email", label: "Кто" },
@@ -326,6 +347,7 @@ function Operations({ isLive }: { isLive: boolean }) {
   const freeUnpaid = free(data.unpaid.items);
   const freeLetters = free(data.dead_letters.items);
   const freeFiles = free(data.quarantine.items);
+  const debts = data.refund_debts;
   const jobs = [...data.jobs].sort((a, b) => JOB_ORDER.indexOf(a.job) - JOB_ORDER.indexOf(b.job));
 
   return (
@@ -370,6 +392,17 @@ function Operations({ isLive }: { isLive: boolean }) {
           ? <LiveStatus state="empty" emptyText="Отложенных записей нет" />
           : <Table columns={fileColumns} rows={data.quarantine.items} />}
         {shownOf(data.quarantine.items.length, data.quarantine.total)}
+      </Section>
+
+      <Section testid="ops-debts" title="Долги после возвратов" count={debts.total}
+               about={"Клиенту выплатили кэшбэк, а потом он вернул покупку. Долг сам удерживается из его следующих выплат, делать ничего не нужно."
+                 + (debts.total ? ` Всего должны: ${money(debts.owed)}, пока не с чего удержать: ${money(Number(debts.owed) - Number(debts.covered))}.` : "")}>
+        {debts.items.length === 0
+          ? <LiveStatus state="empty" emptyText="Долгов нет" />
+          : <Table columns={debtColumns} rows={debts.items} />}
+        {debts.total > debts.items.length && (
+          <div style={{ ...muted, marginTop: 12 }}>Показаны {debts.items.length} из {debts.total}: у кого больше всего не с чего удержать</div>
+        )}
       </Section>
 
       <Section testid="ops-journal" title="Журнал действий"
