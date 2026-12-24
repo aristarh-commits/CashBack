@@ -107,6 +107,9 @@ class FakeEngine:
     user_segment_id: int | None = None
     # Категории, от которых клиент отказался (R1) — столбец excluded_by_user.
     excluded_mccs: frozenset[str] = frozenset()
+    # Варианты идущего A/B-эксперимента (app/experiments.py) или исключение.
+    experiment: list[dict] | Exception = field(default_factory=list)
+    ab_writes: list[tuple[str, dict]] = field(default_factory=list)
 
     def connect(self):
         return _FakeConn(self)
@@ -144,6 +147,12 @@ class _FakeConn:
                     if r["mcc_code"] in params["mccs"]
                 ]
             )
+        if "FROM ab_experiments" in query:
+            if isinstance(self.engine.experiment, Exception):
+                raise self.engine.experiment
+            return _Result(self.engine.experiment)
+        if query.startswith("INSERT INTO ab_"):
+            self.engine.ab_writes.append((query.split()[2], dict(params or {})))
         if query.startswith("INSERT INTO recommendations"):
             self.engine.inserted.append(dict(params or {}))
         return _Result([])

@@ -183,6 +183,29 @@ test('A/B: значимо, но тест хуже контроля — «кат�
   await expect(page.getByText('-3.50 п.п.')).toBeVisible();
 });
 
+test('A/B: новый эксперимент выбирает порядок и число предложений, одинаковые варианты не создать', async () => {
+  await page.locator('aside >> text=Эксперименты').first().click();
+  await page.getByRole('button', { name: /Новый эксперимент/ }).click();
+  const field = (label: string) => page.locator('div', { has: page.getByText(label, { exact: true }) }).last();
+  await page.getByPlaceholder('Например: высокая ставка первой').fill('Три предложения');
+  await field('Порядок предложений B').locator('select').selectOption('LightGBMRanker');
+  const create = page.getByRole('button', { name: 'Создать', exact: true });
+  await expect(page.getByText(/Варианты одинаковые/)).toBeVisible();
+  await expect(create).toBeDisabled();
+  await field('Сколько предложений B').locator('input').fill('3');
+  const [request] = await Promise.all([
+    page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/experiments')),
+    create.click(),
+  ]);
+  const { variants } = request.postDataJSON();
+  expect(variants.map((v: Record<string, unknown>) => [v.strategy_class, v.strategy_params])).toEqual([
+    ['LightGBMRanker', null],
+    ['LightGBMRanker', { top_k: 3 }],
+  ]);
+  await expect(page.getByText('предложений: 3')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Запустить/ })).toBeVisible();
+});
+
 test('ML-лимиты читаются из API и сохраняются через PUT', async () => {
   await page.locator('aside >> text=ML-лимиты').first().click();
   // значения корзины premium из стаба: max 15% / бюджет 200 000

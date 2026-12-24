@@ -16,6 +16,9 @@ Three-stage pipeline:
   «ML-объяснения» (вызывает только campaign_manager), строго read-only:
   без записи, без Kafka, BRE — ``EXPLAIN_RULES`` (см. ниже).
 
+Идущий A/B-эксперимент (app/experiments.py) меняет порядок и число предложений
+только в боевой выдаче; explain показывает решение самой модели.
+
 Кампанию кандидату оба маршрута берут одинаково — из SQL-функции
 ``eligible_campaigns`` (миграция 009, stage C): кандидат без положенной
 клиенту кампании отбрасывается до BRE.
@@ -36,6 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from app import experiments
 from app.bre.engine import BusinessRulesEngine, RuleFn
 from app.bre.models import RuleContext, RuleOutcome
 from app.bre.rules import (
@@ -76,7 +80,10 @@ class RecommendationItem(BaseModel):
 class RecommendationResponse(BaseModel):
     user_id: str
     recommendations: list[RecommendationItem]
+    # None — порядок задала не модель (вариант A/B-эксперимента).
     model_version: str | None = None
+    # Сколько предложений запрошено — с учётом варианта эксперимента.
+    top_k: int = 5
     candidates_considered: int = 0
     # Holdout-сплит (beyond-plan): "prod" | "holdout" — какая модель
     # обслужила запрос. mobile_api это поле не проксирует (внутреннее).
@@ -371,6 +378,7 @@ async def _recommend(
     bre: BusinessRulesEngine,
     warm_cache: bool,
     cold_start_ok: bool = False,
+    variant: experiments.Variant | None = None,
 ) -> tuple[RecommendationResponse, dict[str, dict]]:
     """Шаги 0–3 + расширенный контракт; сам ничего не пишет.
 
@@ -407,6 +415,7 @@ async def _recommend(
             user_id=user_id,
             recommendations=[],
             model_version=state.model_watcher.version,
+            top_k=top_k,
         ), {}
 
     # ---- 2. Ranking + SHAP ------------------------------------------
@@ -430,14 +439,12 @@ async def _recommend(
     if cold_start:
         proba = np.full(len(candidates), _base_value(loaded.explainer))
         shap_values = np.zeros((len(candidates), len(cols)))
-        order = np.arange(len(candidates))  # порядок популярности
     else:
         proba = loaded.model.predict_proba(X)[:, 1]
         shap_values = loaded.explainer.shap_values(X)
         if isinstance(shap_values, list):
             shap_values = shap_values[1]
         shap_values = np.asarray(shap_values)
-        order = np.argsort(-proba)  # high→low score
 
     # ---- 3. Campaign join + BRE filtering ---------------------------
     campaigns = await _fetch_campaigns_for_mccs(
@@ -445,6 +452,17 @@ async def _recommend(
     )
 
     excluded_mccs = frozenset(mcc for mcc, c in campaigns.items() if c.get("excluded_by_user"))
+
+    # Порядок показа: по оценке модели, если эксперимент не велит иначе. У
+    # cold-start оценки равны — остаётся порядок популярности.
+    strategy = variant.strategy if variant else experiments.MODEL_STRATEGY
+    order = experiments.ranked(
+        strategy,
+        candidates,
+        proba,
+        campaigns,
+        state.candidate_gen.popular(k=settings.candidate_top_k),
+    )
 
     accepted: list[RecommendationItem] = []
     considered = 0
@@ -524,7 +542,9 @@ async def _recommend(
     response = RecommendationResponse(
         user_id=user_id,
         recommendations=accepted,
-        model_version=loaded.version,
+        # Онлайн-CTR версии модели — только по показам, которые упорядочила она.
+        model_version=loaded.version if strategy == experiments.MODEL_STRATEGY else None,
+        top_k=top_k,
         candidates_considered=considered,
         serving_group=serving_group,
         base_value=base_value,
@@ -545,10 +565,17 @@ async def get_recommendations(
     request: Request,
     user_id: str,
     top_k: int = Query(default=5, ge=1, le=20),
+    limit: int | None = Query(
+        default=None, ge=1, le=20, description="hard cap: an experiment may not exceed it"
+    ),
     transaction_amount: float | None = Query(default=None, ge=0),
     channel: str | None = Query(default=None, pattern="^(ONLINE|POS|ATM|MOBILE)$"),
 ) -> RecommendationResponse:
     """Боевая выдача клиенту (mobile_api)."""
+    state = request.app.state
+    variant = await experiments.variant_for(state.db_engine, user_id)
+    if variant is not None and variant.top_k is not None:
+        top_k = min(variant.top_k, limit or variant.top_k)
     response, campaigns = await _recommend(
         request,
         user_id,
@@ -558,6 +585,7 @@ async def get_recommendations(
         bre=request.app.state.bre,
         warm_cache=True,
         cold_start_ok=True,
+        variant=variant,
     )
 
     # ---- Side-effects: persist + emit Kafka events --------------------
@@ -567,6 +595,7 @@ async def get_recommendations(
         items=response.recommendations,
         campaigns_by_mcc=campaigns,
         model_version=response.model_version,
+        variant=variant,
     )
     return response
 
@@ -607,6 +636,7 @@ async def _persist_and_emit(
     items: list[RecommendationItem],
     campaigns_by_mcc: dict[str, dict],
     model_version: str | None,
+    variant: experiments.Variant | None = None,
 ) -> None:
     """Persist each accepted recommendation in Postgres and broadcast
     a ``recommendations.created`` event so the Notification Pipeline
@@ -676,6 +706,10 @@ async def _persist_and_emit(
             for item, row in rows:
                 item.recommendation_id = str(row["rid"])
                 item.expires_at = row["exp_at"]
+            if variant is not None:
+                await experiments.record_impressions(
+                    db_engine, user_id, variant, [str(row["rid"]) for _, row in rows], now
+                )
 
     # 2) Publish recommendations.created events.
     if producer is None:

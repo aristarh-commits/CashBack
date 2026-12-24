@@ -7,7 +7,9 @@
   давали долю > 1 → ``math.sqrt`` от отрицательного → 500);
 * вердикт с направлением: значимо хуже — ``winner = control``;
 * assign: новые участники — только в ACTIVE, параллельные назначения одного
-  клиента — без IntegrityError, дубль имени эксперимента — 409.
+  клиента — без IntegrityError, дубль имени эксперимента — 409;
+* запуск: один эксперимент за раз, только со стратегиями, которые исполняет
+  выдача; эксперимент со сроком останавливает планировщик.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ def _payload(*variants, name: str | None = None) -> dict:
         item = {
             "name": vname,
             "traffic_weight": 1 / len(variants),
-            "strategy_class": f"{vname.title()}Strategy",
+            "strategy_class": "LightGBMRanker",
         }
         if control is not None:
             item["is_control"] = control
@@ -49,6 +51,10 @@ async def _create(stack, *variants, status="ACTIVE", **kw) -> dict:
     assert r.status_code == 201, r.text
     exp = r.json()
     if status != "DRAFT":
+        # Идёт один эксперимент: прежний тест своего не остановил.
+        await _sql(
+            stack.engine, "UPDATE ab_experiments SET status = 'STOPPED' WHERE status = 'ACTIVE'"
+        )
         r = await stack.client.patch(
             f"/experiments/{exp['experiment_id']}/status", params={"action": "start"}
         )
@@ -289,3 +295,122 @@ def _bucketed(exp: dict, uid: uuid.UUID) -> str:
         if bucket < cumulative:
             return v["variant_id"]
     return exp["variants"][-1]["variant_id"]
+
+
+# ── запуск и остановка ───────────────────────────────────────────────────────
+async def _start(stack, exp: dict):
+    return await stack.client.patch(
+        f"/experiments/{exp['experiment_id']}/status", params={"action": "start"}
+    )
+
+
+async def test_only_one_experiment_runs(stack):
+    from app.api.ab_testing import _START_LOCK_SQL
+    from sqlalchemy import text
+
+    first = await _create(stack, "a", "b")
+    drafts = [await _create(stack, "a", "b", status="DRAFT") for _ in range(2)]
+    refused = await _start(stack, drafts[0])
+    assert refused.status_code == 409 and first["name"] in refused.json()["detail"]
+
+    # Срок первого вышел: он уже не мешает, хотя его ещё не остановили.
+    await _sql(
+        stack.engine,
+        "UPDATE ab_experiments SET end_date = now() WHERE experiment_id = :e",
+        e=first["experiment_id"],
+    )
+    # Второй запуск ждёт, пока первый не закончится, и видит его результат.
+    async with stack.engine.begin() as conn:
+        await conn.execute(_START_LOCK_SQL)
+        waiting = asyncio.create_task(_start(stack, drafts[0]))
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        await conn.execute(
+            text("UPDATE ab_experiments SET status = 'ACTIVE' WHERE experiment_id = :e"),
+            {"e": drafts[1]["experiment_id"]},
+        )
+    assert (await waiting).status_code == 409
+
+
+async def test_scheduler_stops_an_experiment_when_its_time_is_over(stack):
+    from app.scheduling import stop_finished_experiments
+
+    exp = await _create(stack, "a", "b")
+    assert await stop_finished_experiments(stack.engine) == 0  # без срока
+    await _sql(
+        stack.engine,
+        "UPDATE ab_experiments SET end_date = now() WHERE experiment_id = :e",
+        e=exp["experiment_id"],
+    )
+    assert await stop_finished_experiments(stack.engine) == 1
+    got = (await stack.client.get(f"/experiments/{exp['experiment_id']}")).json()
+    assert got["status"] == "STOPPED"
+
+
+async def test_start_is_the_start_date_and_needs_time_left(stack):
+    exp = await _create(stack, "a", "b", status="DRAFT")
+    week_ago = "SET start_date = start_date - interval '7 days'"
+    await _sql(
+        stack.engine,
+        "UPDATE ab_experiments SET status = 'STOPPED' WHERE status = 'ACTIVE'",
+    )
+    await _sql(
+        stack.engine,
+        f"UPDATE ab_experiments {week_ago}, end_date = now() WHERE experiment_id = :e",
+        e=exp["experiment_id"],
+    )
+    assert (await _start(stack, exp)).status_code == 409
+    await _sql(
+        stack.engine,
+        "UPDATE ab_experiments SET end_date = NULL WHERE experiment_id = :e",
+        e=exp["experiment_id"],
+    )
+    started = await _start(stack, exp)
+    assert started.status_code == 200, started.text
+    age = datetime.now(UTC) - datetime.fromisoformat(started.json()["start_date"])
+    assert age.total_seconds() < 60
+
+
+@pytest.mark.parametrize(
+    "legacy", ["strategy_class = 'BaselineStrategy'", "strategy_params = '{\"top_k\": 99}'"]
+)
+async def test_draft_that_serving_cannot_run_does_not_start(stack, legacy):
+    exp = await _create(stack, "a", "b", status="DRAFT")
+    await _sql(
+        stack.engine,
+        f"UPDATE ab_variants SET {legacy} WHERE variant_id = CAST(:v AS uuid)",
+        v=_variant(exp, "b"),
+    )
+    refused = await _start(stack, exp)
+    assert refused.status_code == 409 and "'b'" in refused.json()["detail"]
+
+
+async def test_customer_who_saw_nothing_is_not_a_participant(stack):
+    exp = await _create(stack, "control", "treatment")
+    await _participants(stack, exp, "control", 5, 2)
+    for event in (None, "CLICK"):
+        uid = uuid.uuid4()
+        assert (await _assign(stack, exp, uid)).status_code == 200
+        if event:
+            await _sql(
+                stack.engine,
+                "INSERT INTO ab_events (assignment_id, event_type) "
+                "SELECT assignment_id, CAST(:t AS ab_event_type) FROM ab_assignments "
+                "WHERE user_id = :u",
+                t=event,
+                u=uid,
+            )
+    body = (await _results(stack, exp)).json()
+    assert body["control"]["n"] + body["treatment"]["n"] == 5
+
+
+async def test_number_of_offers_is_kept_with_the_variant(stack):
+    body = _payload("a", "b")
+    body["variants"][1]["strategy_params"] = {"top_k": 3}
+    created = await stack.client.post("/experiments", json=body)
+    assert created.status_code == 201, created.text
+    got = (await stack.client.get(f"/experiments/{created.json()['experiment_id']}")).json()
+    assert {v["name"]: v["strategy_params"] for v in got["variants"]} == {
+        "a": None,
+        "b": {"top_k": 3},
+    }

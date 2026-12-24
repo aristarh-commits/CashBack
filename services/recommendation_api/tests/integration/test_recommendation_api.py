@@ -1044,3 +1044,107 @@ async def test_category_the_customer_switched_off_is_not_offered(stack, client):
 
     await switch("DELETE FROM user_category_exclusions WHERE user_id = :u AND mcc_code = :m")
     assert mcc in await _offers(client, uid)
+
+
+async def test_experiment_takes_effect_and_is_recorded(stack, client):
+    """Два варианта на настоящем Postgres: по модели и по ставке, во втором — одно
+    предложение. Клиент остаётся в своём варианте, показы записаны за ним."""
+    from datetime import UTC, datetime
+
+    from app import experiments
+    from sqlalchemy import text
+
+    async def sql(query: str, **params):
+        async with stack["engine"].begin() as conn:
+            result = await conn.execute(text(query), params)
+            return result.fetchall() if result.returns_rows else None
+
+    segment, exp = 34, str(uuid.uuid4())
+    for mcc, rate in (("5411", "1.00"), ("5812", "2.00"), ("4111", "9.00")):
+        await _seed_campaign(stack, {mcc: None}, segments=(segment,), rate=rate)
+    await sql(
+        "INSERT INTO ab_experiments (experiment_id, name, status, target_metric, start_date) "
+        "VALUES (:e, 'it-order', 'ACTIVE', 'acceptance_rate', now() - interval '1 minute')",
+        e=exp,
+    )
+    await sql(
+        """
+        INSERT INTO ab_variants (experiment_id, name, traffic_weight, strategy_class,
+                                 strategy_params)
+        VALUES (:e, 'model', 0.5, 'LightGBMRanker', NULL),
+               (:e, 'rate', 0.5, 'CashbackRateRanker', '{"top_k": 1}')
+        """,
+        e=exp,
+    )
+
+    async def shown(uid: str) -> tuple[list[str], str | None]:
+        async for key in stack["redis"].scan_iter("rec*"):  # R3/R4 прошлого показа
+            await stack["redis"].delete(key)
+        resp = await _call(client, f"/recommendations/{uid}", MOBILE)
+        body = resp.json()
+        return [it["mcc_code"] for it in body["recommendations"]], body["model_version"]
+
+    try:
+        users = [await _seed_user(stack, segment_id=segment) for _ in range(12)]
+        first = {uid: await shown(uid) for uid in users}
+        variants = dict(
+            await sql(
+                "SELECT a.user_id::text, v.name FROM ab_assignments a "
+                "JOIN ab_variants v USING (variant_id) WHERE a.experiment_id = :e",
+                e=exp,
+            )
+        )
+        assert set(variants) == set(users) and set(variants.values()) == {"model", "rate"}
+        for uid, (mccs, version) in first.items():
+            if variants[uid] == "rate":
+                assert (mccs, version) == (["4111"], None)
+            else:
+                assert len(mccs) > 1 and version is not None
+
+        # Веса поменялись — назначенные остаются, где были.
+        await sql(
+            "UPDATE ab_variants SET traffic_weight = CASE name WHEN 'model' THEN 1 ELSE 0 END "
+            "WHERE experiment_id = :e",
+            e=exp,
+        )
+        uid = next(u for u, name in variants.items() if name == "rate")
+        # Два запроса разом: назначение одно, показ у каждого предложения один.
+        await asyncio.gather(shown(uid), shown(uid))
+        events = await sql(
+            "SELECT count(*), count(DISTINCT e.recommendation_id), count(r.recommendation_id) "
+            "FROM ab_events e JOIN ab_assignments a USING (assignment_id) "
+            "LEFT JOIN recommendations r ON r.recommendation_id = e.recommendation_id "
+            "AND r.user_id = a.user_id "
+            "WHERE a.user_id = CAST(:u AS uuid) AND e.event_type = 'IMPRESSION'",
+            u=uid,
+        )
+        [(n, distinct, own)] = events
+        assert n == distinct == own >= 2
+        before = await sql("SELECT count(*) FROM ab_events")
+        assert (await _call(client, f"/recommendations/{uid}/explain", CAMPAIGN_MANAGER)).json()[
+            "model_version"
+        ]
+
+        # Чужому варианту показ не приписывается (назначили параллельным запросом).
+        [(other,)] = await sql(
+            "SELECT variant_id::text FROM ab_variants WHERE experiment_id = :e AND name = 'model'",
+            e=exp,
+        )
+        [(rid,)] = await sql(
+            "SELECT recommendation_id::text FROM recommendations "
+            "WHERE user_id = CAST(:u AS uuid) LIMIT 1",
+            u=uid,
+        )
+        await sql("DELETE FROM ab_events WHERE recommendation_id = CAST(:r AS uuid)", r=rid)
+        wrong = experiments.Variant(exp, other, experiments.MODEL_STRATEGY)
+        await experiments.record_impressions(stack["engine"], uid, wrong, [rid], datetime.now(UTC))
+        assert await sql("SELECT count(*) FROM ab_events") == [(before[0][0] - 1,)]
+
+        # Черновик и истёкший срок — обычная выдача.
+        for change in ("status = 'DRAFT'", "status = 'ACTIVE', end_date = now()"):
+            await sql(f"UPDATE ab_experiments SET {change} WHERE experiment_id = :e", e=exp)
+            mccs, version = await shown(uid)
+            assert len(mccs) > 1 and version is not None, change
+        assert await sql("SELECT count(*) FROM ab_events") == [(before[0][0] - 1,)]
+    finally:
+        await sql("UPDATE ab_experiments SET status = 'STOPPED' WHERE experiment_id = :e", e=exp)

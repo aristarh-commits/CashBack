@@ -64,8 +64,8 @@
             "type": "string"
           },
           "target_metric": {
-            "maxLength": 64,
-            "minLength": 1,
+            "const": "acceptance_rate",
+            "default": "acceptance_rate",
             "title": "Target Metric",
             "type": "string"
           },
@@ -81,7 +81,6 @@
         },
         "required": [
           "name",
-          "target_metric",
           "start_date",
           "variants"
         ],
@@ -234,6 +233,26 @@
         "title": "ABResults",
         "type": "object"
       },
+      "ABStrategyParams": {
+        "additionalProperties": false,
+        "properties": {
+          "top_k": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top K"
+          }
+        },
+        "title": "ABStrategyParams",
+        "type": "object"
+      },
       "ABVariantCreate": {
         "properties": {
           "is_control": {
@@ -248,22 +267,24 @@
             "type": "string"
           },
           "strategy_class": {
-            "maxLength": 255,
-            "minLength": 1,
+            "enum": [
+              "LightGBMRanker",
+              "SVDRanker",
+              "PopularityRanker",
+              "CashbackRateRanker"
+            ],
             "title": "Strategy Class",
             "type": "string"
           },
           "strategy_params": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/ABStrategyParams"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Strategy Params"
+            ]
           },
           "traffic_weight": {
             "maximum": 1.0,

@@ -306,10 +306,10 @@ async def test_user_management_lifecycle(stack):
 
 
 async def test_experiment_dates(stack):
-    variants = [{"name": n, "traffic_weight": 0.5, "strategy_class": "S"} for n in "AB"]
+    variants = [{"name": n, "traffic_weight": 0.5, "strategy_class": "SVDRanker"} for n in "AB"]
     body = {
         "name": "exp",
-        "target_metric": "ctr",
+        "target_metric": "acceptance_rate",
         "variants": variants,
         "start_date": "2099-01-02T00:00:00",
     }

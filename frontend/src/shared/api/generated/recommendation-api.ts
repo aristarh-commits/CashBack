@@ -204,6 +204,11 @@ export interface components {
              * @default prod
              */
             serving_group: string;
+            /**
+             * Top K
+             * @default 5
+             */
+            top_k: number;
             /** User Id */
             user_id: string;
         };
@@ -315,6 +320,8 @@ export interface operations {
         parameters: {
             query?: {
                 top_k?: number;
+                /** @description hard cap: an experiment may not exceed it */
+                limit?: number | null;
                 transaction_amount?: number | null;
                 channel?: string | null;
             };

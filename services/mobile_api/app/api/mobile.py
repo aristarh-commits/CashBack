@@ -260,6 +260,9 @@ async def get_mobile_recommendations(
 ) -> MobileRecommendationsResponse:
     state = request.app.state
     settings = state.settings
+    # A/B-эксперимент может изменить число предложений, но не сверх того, что
+    # попросило само приложение.
+    limit = top_k
     top_k = top_k or settings.default_top_k
 
     # ---- 1) call upstream Recommendation API ------------------------
@@ -267,6 +270,7 @@ async def get_mobile_recommendations(
         upstream = await state.recommendation_client.get_recommendations(
             str(user_id),
             top_k=top_k,
+            limit=limit,
             transaction_amount=transaction_amount,
             channel=channel,
         )
@@ -293,6 +297,7 @@ async def get_mobile_recommendations(
         )
 
     raw_items: list[dict] = list(upstream.get("recommendations", []))
+    top_k = int(upstream.get("top_k") or top_k)
 
     # ---- 1b) B52: отложенные офферы, срок SNOOZE которых прошёл, — на
     #          свободные места выдачи (не больше top_k всего) ------------
@@ -592,6 +597,17 @@ class _Activation:
     body: str  # значение ключа, уникальное для попытки (activation_id)
 
 
+# Предложение показали в A/B-эксперименте — его принятие засчитывается варианту.
+_CONVERSION_SQL = text(
+    """
+    INSERT INTO ab_events (assignment_id, event_type, event_at, recommendation_id)
+    SELECT assignment_id, 'CONVERSION', now(), recommendation_id
+      FROM ab_events
+     WHERE recommendation_id = :rid AND event_type = 'IMPRESSION'
+    """
+)
+
+
 async def _activate_offer(redis: Any, activation: _Activation, ttl: int) -> None:
     """Пишет ключ оффера; любое исключение — «записан ли ключ, неизвестно»."""
     written = await asyncio.wait_for(
@@ -691,6 +707,7 @@ async def respond_to_recommendation(
                 raise _respond_rejection(current)
 
             if payload.action is RespondAction.ACCEPTED:
+                await conn.execute(_CONVERSION_SQL, {"rid": recommendation_id})
                 # Остаток жизни оффера по часам БД: responded_at — это
                 # now() транзакции, а guard гарантирует expires_at > now().
                 # TTL ключа — с запасом на обработку последних покупок.

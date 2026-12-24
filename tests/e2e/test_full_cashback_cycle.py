@@ -478,6 +478,17 @@ async def test_full_cashback_cycle():
             assert hot["recommendation_id"] == rec_id
             assert r.ttl(hot_key) >= 60
 
+            # The demo experiment (if the stack is seeded) saw the offer shown
+            # and accepted: the results page counts this customer.
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM ab_experiments WHERE status = 'ACTIVE'), "
+                "       ARRAY(SELECT event_type::text FROM ab_events "
+                "              WHERE recommendation_id = %s ORDER BY 1)",
+                (rec_id,),
+            )
+            experiment_runs, events = cur.fetchone()
+            assert events == (["CONVERSION", "IMPRESSION"] if experiment_runs else [])
+
             # The offer is answered once: a repeat cannot re-arm it (B13).
             again = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=customer)
             assert again.status_code == 409, again.text

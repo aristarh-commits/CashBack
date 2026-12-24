@@ -52,15 +52,21 @@ async def stack(pg_dsn, redis_url):
     get_settings.cache_clear()
     # Свежая выдача апстрима: user_id → список элементов (по умолчанию пусто).
     fresh: dict[str, list[dict]] = {}
+    # Поля ответа апстрима поверх обычных и параметры последнего запроса к нему.
+    extra: dict[str, object] = {}
+    asked: dict[str, str] = {}
 
     async def upstream(request: httpx.Request) -> httpx.Response:
         uid = request.url.path.rsplit("/", 1)[-1]
+        asked.clear()
+        asked.update(request.url.params)
         return httpx.Response(
             200,
             json={
                 "user_id": uid,
                 "recommendations": fresh.get(uid, []),
                 "model_version": "42",
+                **extra,
             },
         )
 
@@ -77,7 +83,7 @@ async def stack(pg_dsn, redis_url):
             auth_header_provider=app.state.recommendation_client._auth,
         )
         app.state.kafka_producer = None
-        yield {"app": app, "db": engine, "fresh": fresh}
+        yield {"app": app, "db": engine, "fresh": fresh, "extra": extra, "asked": asked}
         await mock_http.aclose()
     await engine.dispose()
     get_settings.cache_clear()
@@ -795,3 +801,74 @@ async def test_returned_purchases_in_the_balance_the_history_and_the_inbox(stack
     await _sql(stack, "UPDATE cashback_accruals SET paid_amount = 0 WHERE paid_at IS NOT NULL", {})
     async with _client(stack, uid) as ac:
         assert (await ac.get(f"/v1/mobile/notifications/{uid}")).json()["notifications"] == []
+
+
+async def test_acceptance_is_credited_to_the_experiment_that_showed_the_offer(stack):
+    uid = await _user(stack)
+    ids = {k: uuid.uuid4() for k in ("e", "v", "a")}
+    await _sql(
+        stack,
+        "INSERT INTO ab_experiments (experiment_id, name, target_metric, start_date) "
+        "VALUES (:e, :n, 'acceptance_rate', now())",
+        {"e": ids["e"], "n": f"exp-{ids['e']}"},
+    )
+    await _sql(
+        stack,
+        "INSERT INTO ab_variants (variant_id, experiment_id, name, traffic_weight, "
+        "strategy_class) VALUES (:v, :e, 'a', 1, 'SVDRanker')",
+        {"v": ids["v"], "e": ids["e"]},
+    )
+    await _sql(
+        stack,
+        "INSERT INTO ab_assignments (assignment_id, user_id, experiment_id, variant_id) "
+        "VALUES (:a, :u, :e, :v)",
+        {**ids, "u": uid},
+    )
+
+    async def offer(mcc: str, *, in_experiment: bool = True) -> str:
+        cid = await _campaign(stack, mcc)
+        rid = await _offer(stack, uid, cid, mcc, status="PENDING", snoozed=None)
+        if in_experiment:
+            await _sql(
+                stack,
+                "INSERT INTO ab_events (assignment_id, event_type, recommendation_id) "
+                "VALUES (:a, 'IMPRESSION', :r), (:a, 'CLICK', :r)",
+                {"a": ids["a"], "r": uuid.UUID(rid)},
+            )
+        return rid
+
+    accepted, declined, outside = (
+        await offer("5812"),
+        await offer("5411"),
+        await offer("5541", in_experiment=False),
+    )
+    for rid, action, code in (
+        (accepted, "ACCEPTED", 200),
+        (accepted, "ACCEPTED", 409),  # повтор второй конверсии не даёт
+        (declined, "DECLINED", 200),
+        (outside, "ACCEPTED", 200),
+    ):
+        assert (await _respond(stack, uid, rid, action)).status_code == code
+    conversions = await _sql(
+        stack,
+        "SELECT assignment_id, recommendation_id::text FROM ab_events "
+        "WHERE event_type = 'CONVERSION'",
+    )
+    assert conversions == [(ids["a"], accepted)]
+
+
+async def test_experiment_sets_the_number_of_offers_within_what_the_app_asked(stack):
+    uid = await _user(stack)
+    for mcc in ("5814", "5651", "5732"):
+        await _offer(stack, uid, await _campaign(stack, mcc), mcc)
+    stack["extra"]["top_k"] = 1
+    try:
+        async with _client(stack, uid) as ac:
+            resp = await ac.get(f"/v1/mobile/recommendations/{uid}")
+        # Отложенные офферы не добирают выдачу сверх числа из варианта.
+        assert len(resp.json()["recommendations"]) == 1
+        assert stack["asked"] == {"top_k": "5"}  # приложение число не задало
+        await _get(stack, uid, top_k=3)
+        assert stack["asked"] == {"top_k": "3", "limit": "3"}
+    finally:
+        stack["extra"].clear()

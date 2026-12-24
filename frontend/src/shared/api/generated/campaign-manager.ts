@@ -811,8 +811,12 @@ export interface components {
              * Format: date-time
              */
             start_date: string;
-            /** Target Metric */
-            target_metric: string;
+            /**
+             * Target Metric
+             * @default acceptance_rate
+             * @constant
+             */
+            target_metric: "acceptance_rate";
             /** Variants */
             variants: components["schemas"]["ABVariantCreate"][];
         };
@@ -866,6 +870,11 @@ export interface components {
             /** Z */
             z?: number | null;
         };
+        /** ABStrategyParams */
+        ABStrategyParams: {
+            /** Top K */
+            top_k?: number | null;
+        };
         /** ABVariantCreate */
         ABVariantCreate: {
             /**
@@ -875,12 +884,12 @@ export interface components {
             is_control: boolean;
             /** Name */
             name: string;
-            /** Strategy Class */
-            strategy_class: string;
-            /** Strategy Params */
-            strategy_params?: {
-                [key: string]: unknown;
-            } | null;
+            /**
+             * Strategy Class
+             * @enum {string}
+             */
+            strategy_class: "LightGBMRanker" | "SVDRanker" | "PopularityRanker" | "CashbackRateRanker";
+            strategy_params?: components["schemas"]["ABStrategyParams"] | null;
             /** Traffic Weight */
             traffic_weight: number;
         };

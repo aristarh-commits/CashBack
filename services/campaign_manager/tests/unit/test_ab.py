@@ -27,6 +27,15 @@ def test_deterministic_bucket_is_stable():
     assert 0.0 <= a < 1.0
 
 
+def test_bucket_is_the_same_as_in_serving():
+    """The same number is asserted by test_experiments.py of recommendation_api:
+    otherwise ``assign`` and serving would give a customer different variants."""
+    bucket = deterministic_bucket(
+        "11111111-1111-1111-1111-111111111111", "00000000-0000-0000-0000-0000000000e1"
+    )
+    assert bucket == pytest.approx(0.4226982987020165, abs=1e-9)
+
+
 def test_deterministic_bucket_differs_per_user():
     assert deterministic_bucket("u1", "exp") != deterministic_bucket("u2", "exp")
 

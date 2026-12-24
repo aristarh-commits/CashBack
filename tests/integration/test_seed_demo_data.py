@@ -458,7 +458,7 @@ def test_all_steps_succeed_and_summary_matches_stores(stores):
     assert c["transactions"] == c["tx_ids"] == 400 and c["tx_users"] == 40
     assert c["rfm"] == 40 and c["redis_features"] == 40
     assert c["ab_experiments"] == 2 and c["ab_assignments"] == 40
-    assert c["ab_controls"] == "control,morning"  # по контролю на эксперимент (B34)
+    assert c["ab_controls"] == "control,five"  # по контролю на эксперимент (B34)
     assert c["over_budget"] == 0
     assert c["accruals_sum"] == c["budget_spent"]
     feature = json.loads(stores.rdb.get(next(stores.rdb.scan_iter("features:*"))))
