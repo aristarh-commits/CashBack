@@ -228,7 +228,15 @@ def test_repeated_deliveries_do_not_count_as_open(tmp_path):
     _file(tmp_path, "ch_rejected_a.jsonl", {"code": 6, "error": "e", "record": _record()})
     _file(tmp_path, "resolved_rejected_a.jsonl", _rejected(_record()))
 
-    assert quarantine.count_open(tmp_path) == {"dead_letter": 0, "rejected": 2, "ch_rejected": 1}
+    found = quarantine.open_files(tmp_path)
+    assert [(f["file"], f["kind"], f["entries"]) for f in found] == [
+        (f"{DAY}/ch_rejected_a.jsonl", "ch_rejected", 1),
+        (f"{DAY}/rejected_a.jsonl", "rejected", 1),
+        ("dt=2026-12-21/rejected_b.jsonl", "rejected", 1),
+    ]
+    assert found[1]["reasons"] == [{"text": "R3_mcc_iso18245: не прошла", "count": 1}]
+    counts = quarantine.count_by_kind(found)
+    assert counts == {"dead_letter": 0, "rejected": 2, "ch_rejected": 1}
 
 
 @pytest.mark.parametrize(

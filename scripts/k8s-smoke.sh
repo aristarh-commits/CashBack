@@ -204,6 +204,33 @@ expect() { # expect <код> <curl args…>; URL — последним
     printf '   %s %s\n' "$code" "${*: -1}"
 }
 
+admin_token() {
+    printf '{"email":"admin@bank.ru","password":"%s"}' "$(secret auth ADMIN_BOOTSTRAP_PASSWORD)" |
+        web -H 'Content-Type: application/json' -d @- "$BASE/api/campaigns/auth/login" |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'
+}
+# Страница «Операции»: operations <токен> [JSON действия]
+operations() {
+    if [ $# -eq 1 ]; then
+        web -f -H "Authorization: Bearer $1" "$BASE/api/campaigns/operations"
+    else
+        web -f -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d "$2" \
+            "$BASE/api/campaigns/operations/requests"
+    fi
+}
+# operation_done <токен> <цель>: исполнитель — другой сервис, итог ждём в журнале.
+operation_done() {
+    local found=""
+    for _ in $(seq 1 60); do
+        found=$(operations "$1" | TARGET="$2" python3 -c 'import json,os,sys
+print(next(("{status} {result}".format(**r) for r in json.load(sys.stdin)["requests"]
+            if r["target"] == os.environ["TARGET"]), "нет в журнале"))')
+        case "$found" in PENDING*) sleep 3 ;; *) break ;; esac
+    done
+    printf '   %s: %s\n' "$2" "$found"
+    [[ $found == DONE* ]]
+}
+
 check_ingress() {
     log "UI и API через ingress"
     local index asset token stream leaked started
@@ -223,9 +250,7 @@ check_ingress() {
     expect 200 "$BASE/api/mobile/health/live"
     expect 401 "$BASE/api/campaigns/campaigns"
     expect 401 "$BASE/api/mobile/v1/mobile/recommendations/00000000-0000-4000-8000-000000000000"
-    token=$(printf '{"email":"admin@bank.ru","password":"%s"}' "$(secret auth ADMIN_BOOTSTRAP_PASSWORD)" |
-        web -H 'Content-Type: application/json' -d @- "$BASE/api/campaigns/auth/login" |
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+    token=$(admin_token)
     expect 200 -H "Authorization: Bearer $token" "$BASE/api/campaigns/campaigns"
     expect 200 -H "Authorization: Bearer $token" "$BASE/api/campaigns/analytics/funnel?period=30"
 
@@ -357,7 +382,7 @@ PY
 }
 
 check_etl() {
-    local run state lost findings started overdue
+    local run state lost findings started overdue token
     forward "$NS" "$FULL-postgres" 15432:5432
     forward "$NS" "$FULL-clickhouse" 18123:8123
     lost=$(lose_accrual)
@@ -400,19 +425,22 @@ PY
 
     # Ночная сверка — задача этого же DAG'а. Остальные демо-данные начислены по
     # правилам движка: находка — только потерянное начисление, его и платим.
-    log "ночная сверка: находка $lost и её оплата"
+    log "ночная сверка: находка $lost и её оплата со страницы «Операции»"
     unpaid() { k exec "deploy/$FULL-transaction-listener" -- python -m app.unpaid "$@"; }
     findings=$(unpaid list)
     printf '%s\n' "$findings"
     grep -q "^$lost " <<<"$findings" || die "сверка не нашла потерянное начисление $lost"
     grep -q "Открытых находок: 1," <<<"$findings" || die "сверка нашла лишнее"
-    unpaid pay "$lost" || die "находка $lost не оплачена"
+    token=$(admin_token)
+    operations "$token" '{"object":"unpaid","action":"retry","targets":["'"$lost"'"]}' >/dev/null ||
+        die "действие с находкой $lost не принято"
+    operation_done "$token" "$lost" || die "находка $lost не оплачена"
     grep -q "Открытых находок: 0," <<<"$(unpaid list)" || die "оплаченная находка осталась открытой"
 }
 
 # Отложенные покупки: команды разбора в образах чарта, с его настройками и сетью.
 check_set_aside() {
-    local file=dt=2000-01-01/rejected_smoke.jsonl out before
+    local file=dt=2000-01-01/rejected_smoke.jsonl out before token letter=""
     dlq() { k exec "deploy/$FULL-transaction-listener" -- python -m app.dlq "$@"; }
     quarantine() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- python -m app.quarantine "$@"; }
 
@@ -428,7 +456,17 @@ check_set_aside() {
     printf '%s\n' "$out"
     grep -q "Отложенных сообщений: 1$" <<<"$out" || die "мусор из transactions.raw не попал в DLQ"
     dlq replay --all && die "мусор обработан как покупка"
-    dlq close 0:0 --reason "проверка смоука" || die "сообщение не закрыто"
+    # Страница показывает копию топика, её ведёт transaction_listener.
+    token=$(admin_token)
+    for _ in $(seq 1 20); do
+        letter=$(operations "$token" | python3 -c 'import json,sys
+print(next((i["letter_id"] for i in json.load(sys.stdin)["dead_letters"]["items"]), ""))')
+        [ -n "$letter" ] && break
+        sleep 3
+    done
+    [ -n "$letter" ] || die "отложенное сообщение не видно на странице «Операции»"
+    operations "$token" '{"object":"dead_letter","action":"close","targets":["'"$letter"'"],
+        "reason":"проверка смоука"}' >/dev/null || die "сообщение не закрыто"
     grep -q "Отложенных сообщений: 0$" <<<"$(dlq list)" || die "закрытое сообщение осталось"
 
     log "карантин ETL: запись видна алерту и загружена повторно"
@@ -457,7 +495,11 @@ PY
     # Команда обновляет число и тогда, когда разобрать ничего не удалось.
     quarantine replay dt=2000-01-01/нет.jsonl && die "несуществующий файл разобран"
     [ "$(quarantine_open)" = $((before + 1)) ] || die "запись в карантине не видна алерту"
-    quarantine replay "$file" || die "запись из карантина не загружена"
+    # Действия с карантином исполняет DAG: сам — раз в 5 минут, здесь — сразу.
+    operations "$token" '{"object":"quarantine","action":"retry","targets":["'"$file"'"]}' >/dev/null ||
+        die "действие с карантином не принято"
+    airflow dags trigger cashback_operations >/dev/null
+    operation_done "$token" "$file" || die "запись из карантина не загружена"
     grep -q "$file" <<<"$(quarantine list)" && die "загруженный файл остался в карантине"
     [ "$(quarantine_open)" = "$before" ] || die "алерт не узнал, что карантин разобран"
     return 0

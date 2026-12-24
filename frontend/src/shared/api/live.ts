@@ -13,6 +13,7 @@ import { campaignApi, campaignKeys } from '@/features/campaigns/api/campaignApi'
 import { analyticsApi } from '@/features/analytics/api/analyticsApi';
 import { authApi, initialsOf, rolesApi, toUiRole, type AdminRole, type AdminUser } from '@/features/auth/api/authApi';
 import { abApi, abKeys } from '@/features/ab-testing/api/abApi';
+import { operationsApi, operationsKeys } from '@/features/operations/api/operationsApi';
 import { recommendationsApi } from '@/features/recommendations/api/recommendationsApi';
 import { campaignClient, httpStatus } from '@/shared/api/client';
 import type { components } from '@/shared/api/generated/campaign-manager';
@@ -343,6 +344,30 @@ export function useExperimentOps() {
     onSuccess: invalidate,
   });
   return { create, setStatus };
+}
+
+// ── Операции ────────────────────────────────────────────────────────────────
+
+export function useOperations(enabled: boolean) {
+  return useQuery({
+    queryKey: operationsKeys.overview,
+    queryFn: operationsApi.overview,
+    enabled,
+    retry: 1,
+    staleTime: 0,
+    // Пока действие ждёт исполнителя, его итог должен появиться сам.
+    refetchInterval: q =>
+      (q.state.data?.requests.some(r => r.status === 'PENDING') ? 3_000 : 60_000),
+  });
+}
+
+export function useOperationRequest() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: operationsApi.request,
+    // И после отказа: 409 значит, что список на экране устарел.
+    onSettled: () => qc.invalidateQueries({ queryKey: operationsKeys.overview }),
+  });
 }
 
 // ── SSE realtime (фаза 19, аутентификация — этап B) ─────────────────────────

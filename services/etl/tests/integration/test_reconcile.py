@@ -215,7 +215,18 @@ def test_quarantine_numbers_follow_the_files(world, tmp_path, monkeypatch, capsy
     def numbers() -> dict[str, int]:
         return dict(world.sql("SELECT kind, entries FROM etl_quarantine_open"))
 
+    def listed() -> list[tuple]:
+        return world.sql("SELECT file, kind, entries, reasons FROM etl_quarantine_files")
+
     quarantine.report(tmp_path, world.dsn)
+    assert listed() == [
+        (
+            "dt=2026-05-19/rejected_a.jsonl",
+            "rejected",
+            2,
+            [{"text": "R3_mcc_iso18245: r", "count": 2}],
+        )
+    ]
     assert numbers() == {"dead_letter": 0, "rejected": 2, "ch_rejected": 0}
 
     close = ["close", "dt=2026-05-19/rejected_a.jsonl", "--reason", "источник пришлёт заново"]
@@ -223,7 +234,7 @@ def test_quarantine_numbers_follow_the_files(world, tmp_path, monkeypatch, capsy
         assert quarantine.main(close) == 0
     finally:
         structlog.reset_defaults()  # main() направляет журнал в stderr
-    assert numbers() == {"dead_letter": 0, "rejected": 0, "ch_rejected": 0}
+    assert numbers() == {"dead_letter": 0, "rejected": 0, "ch_rejected": 0} and listed() == []
     assert "Алерт" not in capsys.readouterr().out
 
 

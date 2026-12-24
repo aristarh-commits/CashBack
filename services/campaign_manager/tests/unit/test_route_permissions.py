@@ -79,6 +79,8 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("PATCH", "/experiments/{experiment_id}/status"): PERM("campaigns_edit"),
     ("POST", "/experiments/{experiment_id}/assign/{user_id}"): PERM("campaigns_edit"),
     ("PUT", "/ml-limits"): ROLE_ADMIN,
+    ("GET", "/operations"): ROLE_ADMIN,
+    ("POST", "/operations/requests"): ROLE_ADMIN,
     ("GET", "/auth/users"): PERM("users"),
     ("POST", "/auth/users"): PERM("users"),
     ("PATCH", "/auth/users/{user_id}"): PERM("users"),

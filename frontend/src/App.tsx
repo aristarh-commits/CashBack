@@ -4,7 +4,7 @@ import { Toaster, toast } from "sonner";
 
 import {
   ReferenceContext, type CampaignOps, type CurrentUser, type LiveMlLimits,
-  type LiveUsersOps, type Permissions,
+  type LiveUsersOps, type Permissions, type Role,
 } from "./shared/model";
 import type { CampaignForm, UiCampaign } from "./shared/api/adapters";
 import { AppShell } from "./components/cashback/Layout";
@@ -13,6 +13,7 @@ import Dashboard from "./components/cashback/pages/Dashboard";
 import Campaigns from "./components/cashback/pages/Campaigns";
 import Analytics from "./components/cashback/pages/Analytics";
 import Experiments from "./components/cashback/pages/Experiments";
+import Operations from "./components/cashback/pages/Operations";
 import Explanations from "./components/cashback/pages/Explanations";
 import MlLimits from "./components/cashback/pages/MlLimits";
 import Users from "./components/cashback/pages/Users";
@@ -58,6 +59,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   experiments:  { title: "A/B-эксперименты",     subtitle: "Двухпропорционный z-тест: control vs treatment" },
   explanations: { title: "ML-объяснения",        subtitle: "SHAP-разбор рекомендаций для каждого клиента" },
   ml_limits:    { title: "ML-лимиты",            subtitle: "Максимальные ставки кэшбэка для ML-рекомендаций по сегментам" },
+  operations:   { title: "Операции",             subtitle: "Покупки, которые ждут решения, и ночные задачи" },
   users:        { title: "Пользователи",         subtitle: "Управление доступом и ролями" },
 };
 
@@ -124,6 +126,10 @@ const PAGE_PERMS: Record<string, string> = {
   ml_limits: "users",
   users: "users",
 };
+
+/** «Операции» — роль ADMIN, а не право из матрицы. */
+const canOpen = (page: string, role: Role): boolean =>
+  page === "operations" ? role === "admin" : PERMISSIONS[role][PAGE_PERMS[page]];
 
 // Демо-режим: тот же признак, что starts_in_future бэкенда — старт (полночь
 // UTC дня startDate) ещё не наступил.
@@ -341,7 +347,7 @@ function AppContent() {
 
   function handleUserSwitch(user: UserRecord) {
     setDemoUser(user);
-    if (!PERMISSIONS[user.role][PAGE_PERMS[page]]) setPage("dashboard");
+    if (!canOpen(page, user.role)) setPage("dashboard");
   }
 
   // Ops страницы «Пользователи»: в live — /auth/users (право users; правила
@@ -476,6 +482,7 @@ function AppContent() {
         {page === "ml_limits"    && (
           <MlLimits currentUser={currentUser} liveLimits={liveLimits} />
         )}
+        {page === "operations" && currentUser.role === "admin" && <Operations isLive={isLive} />}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.
           <div data-testid="users-no-access" style={{ padding: 24, color: "#64748b", fontSize: 13 }}>

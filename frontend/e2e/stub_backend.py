@@ -540,6 +540,66 @@ CONTROL = {"refresh_delay_ms": 0, "session_store_down": False, "sse_stats_event"
            # Аналитика (B10/B50): эндпоинты (kpis, funnel, …), которые отвечают
            # 500, и те, что отдают «пусто» — UI должен различать эти случаи.
            "analytics_fail": [], "analytics_empty": []}
+# ── Операции: то же, что отдаёт app/api/operations.py. Исполнителя (сервис
+# начислений, DAG) изображает следующий GET: просьба готова ко второму опросу.
+_AT = "2026-12-20T10:00:00Z"
+
+
+def _finding(tx, campaign, status, mcc, amount, cashback):
+    return {"transaction_id": tx, "user_id": str(uuid.uuid4()), "campaign_id": str(uuid.uuid4()),
+            "campaign_name": campaign, "campaign_status": status, "mcc_code": mcc, "amount": amount,
+            "cashback": cashback, "transaction_at": _AT, "found_at": _AT, "pending": None}
+
+
+OPS_JOBS = [
+    {"job": job, "succeeded_at": _AT, "overdue": job == "reconcile",
+     "rejected": job == "ml_training", "outcome": "ndcg_too_low" if job == "ml_training" else None}
+    for job in ("cleanup", "features", "load", "ml_training", "quarantine", "reconcile")
+]
+OPS_ITEMS = {
+    "unpaid": [
+        _finding("tx-lost-1", "Кэшбэк 5% супермаркеты", "ACTIVE", "5411", "5000.00", "250.00"),
+        _finding("tx-lost-2", "Кэшбэк 5% супермаркеты", "ACTIVE", "5411", "1000.00", "50.00"),
+        _finding("tx-paused", "Рестораны", "PAUSED", "5812", "3000.00", "150.00"),
+    ],
+    "dead_letter": [
+        {"letter_id": "0:42@1766224800123", "message_at": _AT, "source": "transactions.raw[1]@7",
+         "error": "ValueError: unknown currency", "pending": None,
+         "event": {"transaction_id": "tx-dead", "amount": "990.00"}},
+        {"letter_id": "0:43@1766224800456", "message_at": _AT, "source": "transactions.raw[1]@8",
+         "error": "unreadable message", "pending": None, "event": None},
+    ],
+    "quarantine": [
+        {"file": "dt=2026-12-20/rejected_a.jsonl", "kind": "rejected", "entries": 12,
+         "reasons": [{"text": "неизвестная категория 0000", "count": 12}], "pending": None},
+    ],
+}
+OPS_KEY = {"unpaid": "transaction_id", "dead_letter": "letter_id", "quarantine": "file"}
+OPS_REQUESTS = []
+
+
+def operations_overview():
+    unpaid, letters, files = (OPS_ITEMS[o] for o in ("unpaid", "dead_letter", "quarantine"))
+    return {
+        "jobs": OPS_JOBS,
+        "unpaid": {"total": len(unpaid), "items": unpaid,
+                   "cashback": f"{sum(float(f['cashback']) for f in unpaid):.2f}"},
+        "dead_letters": {"total": len(letters), "items": letters},
+        "quarantine": {"total": len(files), "items": files,
+                       "entries": sum(f["entries"] for f in files)},
+        "requests": OPS_REQUESTS[::-1],
+    }
+
+
+def operation_request(obj, action, target, reason, email, done):
+    return {
+        "request_id": str(uuid.uuid4()), "object": obj, "action": action, "target": target,
+        "reason": reason, "requested_by_email": email, "requested_at": _AT,
+        "status": "DONE" if done else "PENDING",
+        "result": "закрыто" if done else None, "finished_at": _AT if done else None,
+    }
+
+
 TRACE = {              # наблюдаемые побочные эффекты — для E2E (/__stub/state)
     "refresh_ok": 0, "refresh_reuse": 0, "logout_tokens": [],
     "sse_tokens": [], "sse_connects": [], "explain_calls": [],
@@ -695,6 +755,8 @@ ROUTE_REQUIREMENTS = [
     ("PATCH", rf"/experiments/{_UUID}/status", "campaigns_edit"),
     ("POST", rf"/experiments/{_UUID}/assign/[^/]+", "campaigns_edit"),
     ("PUT", r"/ml-limits", ADMIN_ROLE),
+    ("GET", r"/operations", ADMIN_ROLE),
+    ("POST", r"/operations/requests", ADMIN_ROLE),
     ("GET", r"/auth/users", "users"),
     ("POST", r"/auth/users", "users"),
     ("PATCH", rf"/auth/users/{_UUID}", "users"),
@@ -824,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._explain(m.group(1))
         if p == "/ml-limits":
             return self._send(200, ML_LIMITS)
+        if p == "/operations":
+            return self._operations()
         m = re.fullmatch(r"/analytics/([a-z-]+)", p)
         if m and m.group(1) in CONTROL["analytics_fail"]:
             return self._send(500, {"detail": "Internal Server Error"})
@@ -982,10 +1046,55 @@ class Handler(BaseHTTPRequestHandler):
             return self._create_campaign()
         if p == "/experiments":
             return self._create_experiment()
+        if p == "/operations/requests":
+            return self._request_operations(user)
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/archive", p)
         if m:
             return self._archive_campaign(m.group(1))
         return self._send(404, {"detail": "not found"})
+
+    def _operations(self):
+        with STATE_LOCK:
+            payload = json.loads(json.dumps(operations_overview()))
+            for r in OPS_REQUESTS:
+                if r["status"] == "PENDING":
+                    refused = r["target"] == "tx-paused" and r["action"] == "retry"
+                    r.update(status="FAILED" if refused else "DONE", finished_at=_AT,
+                             result="кампания сейчас не подходит клиенту" if refused else "кэшбэк начислен")
+                    self._settle(r, still_open=refused)
+        return self._send(200, payload)
+
+    @staticmethod
+    def _settle(request, still_open):
+        items, key = OPS_ITEMS[request["object"]], OPS_KEY[request["object"]]
+        item = next(i for i in items if i[key] == request["target"])
+        if still_open:
+            item["pending"] = None
+        else:
+            items.remove(item)
+
+    def _request_operations(self, user):
+        body = self._read_body()
+        obj, action, reason = body["object"], body["action"], (body.get("reason") or "").strip() or None
+        if (action == "close") != (reason is not None):
+            return self._send(422, {"detail": "reason is required to close and only to close"})
+        created, skipped = [], []
+        with STATE_LOCK:
+            for target in sorted(set(body["targets"])):
+                item = next((i for i in OPS_ITEMS[obj] if i[OPS_KEY[obj]] == target), None)
+                if item is None or item["pending"]:
+                    skipped.append({"target": target, "why": "busy" if item else "not_open"})
+                    continue
+                done = action == "close" and obj != "quarantine"
+                item["pending"] = action
+                request = operation_request(obj, action, target, reason, user["email"], done)
+                if done:
+                    self._settle(request, still_open=False)
+                OPS_REQUESTS.append(request)
+                created.append(dict(request))
+        if not created:
+            return self._send(409, {"detail": "already resolved, or another action is pending"})
+        return self._send(201, {"requests": created, "skipped": skipped})
 
     def _create_experiment(self):
         """Черновик; результатов у него ещё нет (GET …/results — нули)."""

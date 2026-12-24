@@ -77,8 +77,22 @@ function NavIconExperiments({ active }: NavIconProps) {
   );
 }
 
+function NavIconOperations({ active }: NavIconProps) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none"
+         stroke={active ? "oklch(0.65 0.18 230)" : "currentColor"} strokeWidth="1.6"
+         strokeLinecap="round" strokeLinejoin="round" opacity={active ? 1 : 0.6}>
+      <path d="M2 10.5h3.5L7 13h4l1.5-2.5H16"/>
+      <path d="M4 3h10l2 7.5V15H2v-4.5L4 3z"/>
+    </svg>
+  );
+}
+
 // ── Nav items by role ─────────────────────────────────────────────────────────
-const NAV_ITEMS = [
+interface NavItem {
+  id: string; label: string; icon: (p: NavIconProps) => ReactNode; perms: string[]; adminOnly?: boolean;
+}
+const NAV_ITEMS: NavItem[] = [
   { id: "dashboard",      label: "Дашборд",        icon: NavIconDashboard,    perms: ["dashboard"] },
   { id: "campaigns",      label: "Кампании",        icon: NavIconCampaigns,    perms: ["campaigns_view"] },
   { id: "analytics",      label: "Аналитика",       icon: NavIconAnalytics,    perms: ["analytics"] },
@@ -86,6 +100,8 @@ const NAV_ITEMS = [
   { id: "explanations",   label: "ML-объяснения",   icon: NavIconExplanations, perms: ["analytics"] },
   // Чтение лимитов — право analytics (этап B), страница — для управляющих (users).
   { id: "ml_limits",      label: "ML-лимиты",       icon: NavIconMlLimits,     perms: ["users", "analytics"] },
+  // Роль, а не право: действия начисляют деньги, и делегировать их нельзя.
+  { id: "operations",     label: "Операции",        icon: NavIconOperations,   perms: [], adminOnly: true },
   { id: "users",          label: "Пользователи",    icon: NavIconUsers,        perms: ["users"] },
 ];
 
@@ -133,7 +149,7 @@ export function Sidebar({ currentPage, onNavigate, currentUser, campaigns }: Sid
       {/* Nav */}
       <nav style={{ flex: 1, padding: "12px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
         {NAV_ITEMS.map(item => {
-          if (!item.perms.every(p => perms[p])) return null;
+          if (!item.perms.every(p => perms[p]) || (item.adminOnly && currentUser.role !== "admin")) return null;
           const active = currentPage === item.id;
           const Icon = item.icon;
           return (

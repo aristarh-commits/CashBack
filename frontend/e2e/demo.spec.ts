@@ -219,6 +219,22 @@ test('ML-объяснения: mock-SHAP без панели live-запроса
   await expect(page.getByText('Live-запрос к ML API')).toHaveCount(0);
 });
 
+test('операции: в демо ничего не выполняется, а маркетологу страницы нет', async () => {
+  await page.locator('aside >> text=Операции').first().click();
+  const unpaid = page.getByTestId('ops-unpaid');
+  await unpaid.getByRole('button', { name: 'Начислить', exact: true }).first().click();
+  await expect(page.getByText('В демо-режиме операции не выполняются')).toBeVisible();
+  await expect(unpaid.getByText('demo-tx-1042')).toBeVisible();
+
+  await page.locator('header').getByText('Аристарх').click();
+  await page.getByText('Мария Соколова').first().click();
+  await expect(page.locator('aside').getByText('Операции')).toHaveCount(0);
+  await expect(page.locator('header').getByText('Дашборд')).toBeVisible();
+  await page.locator('header').getByText('Мария').click();
+  await page.getByText('Аристарх').first().click();
+  await expect(page.locator('aside').getByText('Операции')).toBeVisible();
+});
+
 test('администратор назначает любую роль и правит матрицу прав (как до этапа B)', async () => {
   await page.locator('aside >> text=Пользователи').first().click();
   const analystRow = page.locator('tr', { hasText: 'd.ivanov@bank.ru' });

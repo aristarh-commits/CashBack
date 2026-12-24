@@ -17,12 +17,18 @@ Nothing is deleted from the topic: what has been dealt with is remembered in
 Postgres (``dead_letters_closed``, migration 014).
 
 Exit code: 0 — everything asked for is done, 1 — something is not.
+
+The admin panel does the same on the page "Операции" (app/operations.py). It
+cannot read Kafka, so ``DeadLetterCopier``, a loop of the service, copies the
+topic to Postgres (``dead_letters``, migration 023).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import json
 import sys
 import time
 from datetime import UTC, datetime
@@ -34,6 +40,7 @@ from aiokafka.admin import AIOKafkaAdminClient
 from sqlalchemy import text
 
 from app.accrual.engine import AccrualEngine
+from app.clients import build_clients
 from app.config import Settings, get_settings
 from app.listener import (
     REFUND_FIELDS,
@@ -42,7 +49,8 @@ from app.listener import (
     TransactionListener,
     is_outage,
 )
-from app.main import build_clients
+
+log = structlog.get_logger("dlq")
 
 # No record for this long although the end is not reached: the broker is gone.
 READ_STALL_S = 30.0
@@ -59,6 +67,17 @@ _CLOSE_SQL = text(
     """
 )
 
+_COPY_SQL = text(
+    """
+    INSERT INTO dead_letters
+           (topic, partition_id, message_offset, message_at, source_topic, source, error,
+            event, value)
+    VALUES (:topic, :partition, :offset, :message_at, :source_topic, :source, :error,
+            CAST(:event AS jsonb), :value)
+    ON CONFLICT DO NOTHING
+    """
+)
+
 
 def _id(record: Any) -> str:
     return f"{record.partition}:{record.offset}"
@@ -66,6 +85,25 @@ def _id(record: Any) -> str:
 
 def _message_at(record: Any) -> datetime:
     return datetime.fromtimestamp(record.timestamp / 1000, UTC)
+
+
+def _headers(record: Any) -> dict[str, str]:
+    return {key: (value or b"").decode("utf-8", "replace") for key, value in record.headers}
+
+
+def _source(headers: dict[str, str]) -> str:
+    """Where the message came from: ``topic[partition]@offset``."""
+    return "{}[{}]@{}".format(
+        *(headers.get(f"dlq.source.{part}", "?") for part in ("topic", "partition", "offset"))
+    )
+
+
+def _error(headers: dict[str, str]) -> str:
+    return headers.get("dlq.error", "причина не записана")
+
+
+def _shown_fields(event: dict) -> tuple[str, ...]:
+    return REFUND_FIELDS if "refund_id" in event else REQUIRED_FIELDS
 
 
 async def read_topic(settings: Settings) -> list[Any]:
@@ -122,6 +160,13 @@ class DeadLetters:
         closed = {tuple(row) for row in rows}
         return [r for r in records if (r.partition, r.offset, _message_at(r)) not in closed]
 
+    async def retry(self, record: Any) -> str:
+        """Process the message again → outcome; whatever it raises, it stays open."""
+        source_topic = _headers(record).get("dlq.source.topic", "")
+        outcome = await self._listener.process(source_topic, record.value)
+        await self._close(record, outcome)
+        return outcome
+
     async def _close(self, record: Any, outcome: str, reason: Optional[str] = None) -> None:
         async with self._db.begin() as conn:
             await conn.execute(
@@ -136,24 +181,14 @@ class DeadLetters:
                 },
             )
 
-    @staticmethod
-    def _source(record: Any) -> str:
-        """The topic the message came from: it tells a purchase from a refund."""
-        return dict(record.headers).get("dlq.source.topic", b"").decode("utf-8", "replace")
-
     # ------------------------------------------------------------------
     async def show(self, records: Sequence[Any]) -> int:
         readable = True
         for record in records:
-            headers = {key: value.decode("utf-8", "replace") for key, value in record.headers}
-            source = "{}[{}]@{}".format(
-                *(
-                    headers.get(f"dlq.source.{part}", "?")
-                    for part in ("topic", "partition", "offset")
-                )
-            )
-            print(f"{_id(record)}  {_message_at(record):%Y-%m-%d %H:%M:%S%z}  {source}")
-            print(f"    {headers.get('dlq.error', 'причина не записана')}")
+            headers = _headers(record)
+            at = _message_at(record)
+            print(f"{_id(record)}  {at:%Y-%m-%d %H:%M:%S%z}  {_source(headers)}")
+            print(f"    {_error(headers)}")
             if not readable:
                 continue
             try:
@@ -164,8 +199,7 @@ class DeadLetters:
                 readable = False
                 print(f"    содержимое не прочитать: {type(exc).__name__}: {exc}")
                 continue
-            fields = REFUND_FIELDS if "refund_id" in event else REQUIRED_FIELDS
-            print("    " + "  ".join(f"{name}={event.get(name)}" for name in fields))
+            print("    " + "  ".join(f"{name}={event.get(name)}" for name in _shown_fields(event)))
         print(f"Отложенных сообщений: {len(records)}")
         return 0
 
@@ -187,8 +221,7 @@ class DeadLetters:
         done = 0
         for record in chosen:
             try:
-                outcome = await self._listener.process(self._source(record), record.value)
-                await self._close(record, outcome)
+                outcome = await self.retry(record)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 print(f"{_id(record)}: не обработано — {type(exc).__name__}: {exc}")
@@ -209,6 +242,107 @@ class DeadLetters:
             print(f"{_id(record)}: закрыто")
         print(f"Закрыто: {len(chosen)}, осталось отложенных: {len(records) - len(chosen)}")
         return 1 if unknown else 0
+
+
+class DeadLetterCopier:
+    """Loop of the service: DLQ topic → ``dead_letters``.
+
+    At least once: the offsets are committed after the rows are, and a record
+    read twice is copied once. The topic stays the original — if the group's
+    offsets are lost, the copy is made again from the beginning.
+    """
+
+    BATCH = 100
+
+    def __init__(self, settings: Settings, db_engine: Any, listener: TransactionListener) -> None:
+        self._settings = settings
+        self._db = db_engine
+        self._listener = listener
+        self._stop = asyncio.Event()
+
+    async def stop(self) -> None:
+        self._stop.set()
+
+    async def _wait_for_topic(self) -> bool:
+        """The listener creates the topic with the first dead letter, for ever.
+        Subscribing earlier could make the broker create it with its default
+        retention instead, and the messages would be lost in a week."""
+        admin = AIOKafkaAdminClient(bootstrap_servers=self._settings.kafka_bootstrap_servers)
+        await admin.start()
+        try:
+            while not self._stop.is_set():
+                if self._settings.dlq_topic in await admin.list_topics():
+                    return True
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        self._stop.wait(), timeout=self._settings.operations_poll_interval_s
+                    )
+            return False
+        finally:
+            await admin.close()
+
+    async def _event(self, value: Any) -> Optional[str]:
+        """What the message says, as JSON; ``None`` — it cannot be read."""
+        try:
+            event = await self._listener.decode(value)
+        except PermanentMessageError:
+            return None
+        except Exception as exc:
+            if is_outage(exc):
+                raise  # the registry is down: copied later, but with its content
+            log.warning("dead_letter_unreadable", error=f"{type(exc).__name__}: {exc}")
+            return None
+        return json.dumps(
+            {name: _printable(event.get(name)) for name in _shown_fields(event)},
+            ensure_ascii=False,
+        )
+
+    async def _row(self, record: Any) -> dict[str, Any]:
+        headers = _headers(record)
+        return {
+            "topic": self._settings.dlq_topic,
+            "partition": record.partition,
+            "offset": record.offset,
+            "message_at": _message_at(record),
+            "source_topic": _printable(headers.get("dlq.source.topic", "")),
+            "source": _printable(_source(headers)),
+            "error": _printable(_error(headers)),
+            "event": await self._event(record.value),
+            "value": record.value,
+        }
+
+    async def copy(self, records: Sequence[Any]) -> None:
+        rows = [await self._row(record) for record in records]
+        async with self._db.begin() as conn:
+            await conn.execute(_COPY_SQL, rows)
+        log.info("dead_letters_copied", count=len(rows))
+
+    async def run(self) -> None:
+        if not await self._wait_for_topic():
+            return
+        consumer = AIOKafkaConsumer(
+            self._settings.dlq_topic,
+            bootstrap_servers=self._settings.kafka_bootstrap_servers,
+            group_id=self._settings.consumer_group_dlq,
+            enable_auto_commit=False,
+            auto_offset_reset="earliest",
+        )
+        try:
+            await consumer.start()
+            while not self._stop.is_set():
+                batch = await consumer.getmany(timeout_ms=1000, max_records=self.BATCH)
+                records = [record for messages in batch.values() for record in messages]
+                if records:
+                    await self.copy(records)
+                    await consumer.commit()
+        finally:
+            with contextlib.suppress(Exception):
+                await consumer.stop()
+
+
+def _printable(value: Any) -> Optional[str]:
+    """Text Postgres accepts: it has no NUL, a broken message may."""
+    return None if value is None else str(value).replace("\x00", "\ufffd")
 
 
 async def run(args: argparse.Namespace, settings: Settings) -> int:

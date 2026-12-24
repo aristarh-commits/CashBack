@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Optional
 
 import pytest
+from app import clients
 from app import main as mod
 from app.config import Settings
 from app.main import NotificationConsumer, supervise
@@ -352,7 +353,7 @@ async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch
 
     import redis.asyncio
 
-    monkeypatch.setattr(mod, "create_async_engine", engine)
+    monkeypatch.setattr(clients, "create_async_engine", engine)
     monkeypatch.setattr(mod.httpx, "AsyncClient", Http)
     monkeypatch.setattr(redis.asyncio, "Redis", Redis)
     settings = Settings(
@@ -361,7 +362,8 @@ async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch
         sent_emails_dir=str(tmp_path / "sent"),
     )
 
-    listener, relay, notif, shutdown = await mod._build_components(settings)
+    loops, shutdown = await mod._build_components(settings)
+    listener, relay = loops["listener"], loops["outbox"]
 
     assert seen["engine"]["connect_args"] == {"command_timeout": 12.0}
     assert seen["engine"]["pool_pre_ping"] is True
@@ -372,11 +374,18 @@ async def test_build_components_wires_timeouts_and_closes_everything(monkeypatch
     listener._accrual._on_event()
     assert relay._wake.is_set() and relay._producer is None
     assert listener._owns_dlq_producer  # its own acks=all DLQ producer
+    # the page pays through the same engine, so its accruals wake the relay too;
+    # a replayed message goes through a listener that does not consume
+    worker = loops["operations"]
+    assert worker._engine is listener._accrual
+    assert worker._letters._listener is not listener
+    assert worker._letters._listener._deserializer is not None
 
     await shutdown()  # a failing close does not stop the rest
 
     assert closed == ["http", "redis", "db"]
-    assert listener._stop.is_set() and relay._stop.is_set() and notif._stop.is_set()
+    assert list(loops) == ["listener", "outbox", "notification", "dead_letters", "operations"]
+    assert all(loop._stop.is_set() for loop in loops.values())
 
 
 async def test_a_crashing_loop_does_not_take_the_others_down(pauses):
@@ -410,7 +419,13 @@ async def test_a_crashing_loop_does_not_take_the_others_down(pauses):
         shut.append(True)
 
     await asyncio.wait_for(
-        mod._serve(Settings(), Listener(), Relay(), Notif(), shutdown, stop), timeout=5
+        mod._serve(
+            Settings(),
+            {"listener": Listener(), "outbox": Relay(), "notification": Notif()},
+            shutdown,
+            stop,
+        ),
+        timeout=5,
     )
 
     assert Notif.runs == 3
@@ -422,10 +437,10 @@ async def test_amain_serves_until_a_signal(monkeypatch):
     calls: dict[str, Any] = {}
 
     async def build(settings: Settings):
-        return "listener", "relay", "notif", "shutdown"
+        return {"listener": "loop"}, "shutdown"
 
-    async def serve(settings, listener, relay, notif, shutdown, stop_event):
-        calls["serve"] = (listener, relay, notif, shutdown)
+    async def serve(settings, loops, shutdown, stop_event):
+        calls["serve"] = (loops, shutdown)
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.wait_for(stop_event.wait(), timeout=5)
         calls["stopped"] = True
@@ -439,7 +454,7 @@ async def test_amain_serves_until_a_signal(monkeypatch):
 
     assert calls == {
         "port": 0,
-        "serve": ("listener", "relay", "notif", "shutdown"),
+        "serve": ({"listener": "loop"}, "shutdown"),
         "stopped": True,
     }
     loop = asyncio.get_running_loop()

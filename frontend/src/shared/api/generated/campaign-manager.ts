@@ -703,6 +703,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Overview */
+        get: operations["overview_operations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/operations/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Operations
+         * @description Часть целей могли разобрать, пока страница была открыта: такие вернутся в
+         *     ``skipped``. Если не осталось ни одной — 409.
+         */
+        post: operations["request_operations_operations_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reference/mcc-categories": {
         parameters: {
             query?: never;
@@ -1368,6 +1406,33 @@ export interface components {
             /** Points */
             points: components["schemas"]["DailyTrendPoint"][];
         };
+        /** DeadLetter */
+        DeadLetter: {
+            /** Error */
+            error: string;
+            /** Event */
+            event?: {
+                [key: string]: string | null;
+            } | null;
+            /** Letter Id */
+            letter_id: string;
+            /**
+             * Message At
+             * Format: date-time
+             */
+            message_at: string;
+            /** Pending */
+            pending?: ("retry" | "close") | null;
+            /** Source */
+            source: string;
+        };
+        /** DeadLetters */
+        DeadLetters: {
+            /** Items */
+            items: components["schemas"]["DeadLetter"][];
+            /** Total */
+            total: number;
+        };
         /** FunnelResponse */
         FunnelResponse: {
             /** Campaign Id */
@@ -1524,6 +1589,133 @@ export interface components {
             limits?: components["schemas"]["MlLimitItem-Input"][] | null;
         };
         /**
+         * NightlyJob
+         * @description ``overdue`` — тот же порог, что у алертов EtlStageOverdue и
+         *     ModelTrainingOverdue.
+         */
+        NightlyJob: {
+            /** Job */
+            job: string;
+            /** Outcome */
+            outcome?: string | null;
+            /** Overdue */
+            overdue: boolean;
+            /**
+             * Rejected
+             * @default false
+             */
+            rejected: boolean;
+            /**
+             * Succeeded At
+             * Format: date-time
+             */
+            succeeded_at: string;
+        };
+        /** OperationRequest */
+        OperationRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry" | "close";
+            /** Finished At */
+            finished_at?: string | null;
+            /**
+             * Object
+             * @enum {string}
+             */
+            object: "unpaid" | "dead_letter" | "quarantine";
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /**
+             * Requested At
+             * Format: date-time
+             */
+            requested_at: string;
+            /** Requested By Email */
+            requested_by_email: string;
+            /** Result */
+            result?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PENDING" | "DONE" | "FAILED";
+            /** Target */
+            target: string;
+        };
+        /** OperationRequestCreate */
+        OperationRequestCreate: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry" | "close";
+            /**
+             * Object
+             * @enum {string}
+             */
+            object: "unpaid" | "dead_letter" | "quarantine";
+            /** Reason */
+            reason?: string | null;
+            /** Targets */
+            targets: string[];
+        };
+        /** OperationRequestsCreated */
+        OperationRequestsCreated: {
+            /** Requests */
+            requests: components["schemas"]["OperationRequest"][];
+            /** Skipped */
+            skipped: components["schemas"]["SkippedOperation"][];
+        };
+        /**
+         * OperationsOverview
+         * @description ``total`` — сколько всего; ``items`` — первые, самые старые.
+         */
+        OperationsOverview: {
+            dead_letters: components["schemas"]["DeadLetters"];
+            /** Jobs */
+            jobs: components["schemas"]["NightlyJob"][];
+            quarantine: components["schemas"]["Quarantine"];
+            /** Requests */
+            requests: components["schemas"]["OperationRequest"][];
+            unpaid: components["schemas"]["UnpaidFindings"];
+        };
+        /** Quarantine */
+        Quarantine: {
+            /** Entries */
+            entries: number;
+            /** Items */
+            items: components["schemas"]["QuarantineFile"][];
+            /** Total */
+            total: number;
+        };
+        /** QuarantineFile */
+        QuarantineFile: {
+            /** Entries */
+            entries: number;
+            /** File */
+            file: string;
+            /** Kind */
+            kind: string;
+            /** Pending */
+            pending?: ("retry" | "close") | null;
+            /** Reasons */
+            reasons: components["schemas"]["QuarantineReason"][];
+        };
+        /** QuarantineReason */
+        QuarantineReason: {
+            /** Count */
+            count: number;
+            /** Text */
+            text: string;
+        };
+        /**
          * RateTier
          * @description Ступень шкалы: ставка ``rate`` на часть суммы ``(min_amount,
          *     max_amount]``; ``max_amount`` null — без верхней границы. Нечисловая
@@ -1585,6 +1777,16 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** SkippedOperation */
+        SkippedOperation: {
+            /** Target */
+            target: string;
+            /**
+             * Why
+             * @enum {string}
+             */
+            why: "not_open" | "busy";
+        };
         /** SseTokenResponse */
         SseTokenResponse: {
             /** Expires In */
@@ -1639,6 +1841,52 @@ export interface components {
             metric: number;
             /** Name */
             name: string;
+        };
+        /** UnpaidFinding */
+        UnpaidFinding: {
+            /** Amount */
+            amount: string;
+            /**
+             * Campaign Id
+             * Format: uuid
+             */
+            campaign_id: string;
+            /** Campaign Name */
+            campaign_name: string;
+            /** Campaign Status */
+            campaign_status: string;
+            /** Cashback */
+            cashback: string;
+            /**
+             * Found At
+             * Format: date-time
+             */
+            found_at: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /** Pending */
+            pending?: ("retry" | "close") | null;
+            /**
+             * Transaction At
+             * Format: date-time
+             */
+            transaction_at: string;
+            /** Transaction Id */
+            transaction_id: string;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
+        /** UnpaidFindings */
+        UnpaidFindings: {
+            /** Cashback */
+            cashback: string;
+            /** Items */
+            items: components["schemas"]["UnpaidFinding"][];
+            /** Total */
+            total: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -2955,6 +3203,59 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    overview_operations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationsOverview"];
+                };
+            };
+        };
+    };
+    request_operations_operations_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperationRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationRequestsCreated"];
                 };
             };
             /** @description Validation Error */
