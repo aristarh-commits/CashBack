@@ -12,7 +12,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from app.reference_data import MCC_CATEGORIES
+from app.reference_data import MCC_CATEGORIES, NOT_OFFERED_MCC
 
 SERVICES = Path(__file__).resolve().parents[3]
 
@@ -46,3 +46,16 @@ def test_reference_mccs_are_known_to_model_simulator_and_mobile():
     assert codes <= simulator, codes - simulator
     assert codes <= candidates, codes - candidates
     assert not [c for c in codes if f'"{c}": MccInfo(' not in mobile_src]
+
+
+def test_categories_offered_to_nobody_are_the_same_everywhere():
+    """Алкоголь, табак, азартные игры: разойдись списки — кампанию можно было бы
+    создать, но не показать, или показать, но скрыть в приложении."""
+    candidate_gen = SERVICES / "recommendation_api" / "app" / "candidate_gen.py"
+    banned = set(NOT_OFFERED_MCC)
+    assert banned == {"5921", "5993", "7995"}
+    assert set(_assigned(candidate_gen, "NOT_OFFERED_MCC")) == banned
+    mobile = SERVICES / "mobile_api" / "app" / "mcc_registry.py"
+    assert set(_assigned(mobile, "NOT_OFFERED_MCC")) == banned
+    assert not banned & {c["code"] for c in MCC_CATEGORIES}
+    assert not banned & set(_assigned(candidate_gen, "POPULAR_FALLBACK"))

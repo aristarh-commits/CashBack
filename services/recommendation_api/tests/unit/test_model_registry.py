@@ -18,7 +18,7 @@ import faiss
 import numpy as np
 import pandas as pd
 import pytest
-from app.candidate_gen import CandidateGenerator, latest_finished_run_id
+from app.candidate_gen import NOT_OFFERED_MCC, CandidateGenerator, latest_finished_run_id
 from app.model_registry import LoadedModel, ModelWatcher, model_feature_names
 
 
@@ -225,3 +225,17 @@ def test_refresh_picks_up_a_new_run_and_keeps_the_old_one_on_failure(tmp_path):
     assert asyncio.run(gen.refresh(mc, "exp")) is False
     assert (gen.run_id, gen.n_users) == ("run-2", 3)  # прежний индекс
     assert gen.retrieve("u3", k=2)
+
+
+def test_alcohol_tobacco_and_gambling_are_never_candidates(tmp_path):
+    """Даже если модель ставит их выше всех; их места занимают следующие."""
+    items = ["5921", "5411", "7995", "5812", "5993", "5541", "5732", "5311"]
+    _write_artifacts(tmp_path, ["u1"], items)
+    gen = CandidateGenerator()
+    gen._load_from_dir(tmp_path)
+    offered = {"5411", "5812", "5541", "5732", "5311"}
+    assert set(gen.retrieve("u1", k=len(offered))) == offered
+    for k in range(1, len(offered)):
+        found = gen.retrieve("u1", k=k)
+        assert len(found) == k and set(found) <= offered
+    assert not set(NOT_OFFERED_MCC) & set(gen.popular(k=100))

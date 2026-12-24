@@ -557,31 +557,32 @@ async def _excluded(stack, uid) -> set[str]:
 
 
 async def test_customer_switches_categories_off_and_on(stack):
-    from app.mcc_registry import MCC_CATALOG
+    from app.mcc_registry import OFFERED_CATEGORIES
 
     uid, neighbour = await _user(stack), await _user(stack)
     async with _client(stack, uid) as ac:
         body = (await ac.get(f"/v1/mobile/categories/{uid}")).json()
-    assert [c["mcc_code"] for c in body["categories"]] == list(MCC_CATALOG)
+    assert [c["mcc_code"] for c in body["categories"]] == list(OFFERED_CATEGORIES)
     assert not any(c["excluded"] for c in body["categories"])
     assert body["categories"][0]["category_name"] == "Продукты"
     assert body["categories"][0]["category_icon_url"].endswith("/groceries.png")
 
-    for mcc in ("7995", "5921", "7995"):  # повтор ничего не меняет
+    for mcc in ("7011", "5462", "7011"):  # повтор ничего не меняет
         resp = await _switch(stack, uid, "PUT", mcc)
         assert (resp.status_code, resp.content) == (204, b"")
-    assert await _excluded(stack, uid) == {"7995", "5921"}
+    assert await _excluded(stack, uid) == {"7011", "5462"}
     assert await _excluded(stack, neighbour) == set()
 
     for _ in range(2):
-        assert (await _switch(stack, uid, "DELETE", "7995")).status_code == 204
-    assert await _excluded(stack, uid) == {"5921"}
+        assert (await _switch(stack, uid, "DELETE", "7011")).status_code == 204
+    assert await _excluded(stack, uid) == {"5462"}
 
 
 async def test_only_known_categories_of_existing_customers_are_excluded(stack):
     uid = await _user(stack)
-    unknown = await _switch(stack, uid, "PUT", "0001")
-    assert (unknown.status_code, unknown.json()["detail"]) == (404, "unknown category")
+    for mcc in ("0001", "5921", "5993", "7995"):  # последние три не предлагаются никому
+        unknown = await _switch(stack, uid, "PUT", mcc)
+        assert (unknown.status_code, unknown.json()["detail"]) == (404, "unknown category")
     for malformed in ("541", "54111", "abcd"):
         assert (await _switch(stack, uid, "PUT", malformed)).status_code == 422
     assert await _excluded(stack, uid) == set()
@@ -640,3 +641,24 @@ async def test_offer_still_on_the_screen_can_be_answered(stack):
     rid = await _pending(stack, uid, await _campaign(stack, "5411"), "5411")
     assert (await _switch(stack, uid, "PUT", "5411")).status_code == 204
     assert (await _respond(stack, uid, rid, "ACCEPTED")).status_code == 200
+
+
+@pytest.mark.parametrize("mcc", ["5921", "5993", "7995"])
+async def test_old_offers_of_categories_offered_to_nobody_are_hidden(stack, mcc):
+    """Созданные до запрета: не напоминаются и не лежат во входящих, но принятый
+    с открытого экрана оффер ещё действует."""
+    import json
+
+    uid = await _user(stack)
+    cid = await _campaign(stack, mcc)
+    snoozed = await _offer(stack, uid, cid, mcc)
+    pushed = await _pending(stack, uid, cid, mcc)
+    entry = json.dumps({"recommendation_id": pushed, "mcc_code": mcc})
+    await stack["app"].state.redis.lpush(f"in_app_queue:{uid}", entry)
+
+    assert await _get(stack, uid) == []
+    async with _client(stack, uid) as ac:
+        inbox = await ac.get(f"/v1/mobile/notifications/{uid}")
+    assert inbox.json()["notifications"] == []
+    assert (await _row(stack, snoozed)).status == "SNOOZE"
+    assert (await _respond(stack, uid, pushed, "ACCEPTED")).status_code == 200

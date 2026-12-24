@@ -549,6 +549,12 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8003/v1/mobile/recommen
 категории скрываются, пока клиент её не вернёт. Принятое до отказа предложение
 остаётся в силе: кэшбэк по нему начислится.
 
+**Алкоголь, табак и азартные игры** (MCC 5921, 5993, 7995) не предлагаются
+никому. В списке категорий их нет, а создание кампании с такой категорией
+отвечает 422. Список — `NOT_OFFERED_MCC` в трёх сервисах, менять его нужно
+везде сразу: `recommendation_api/app/candidate_gen.py`,
+`mobile_api/app/mcc_registry.py`, `campaign_manager/app/reference_data.py`.
+
 **recommendation_api** принимает только service-токены (`SERVICE_JWT_SECRET`,
 `aud recommendation-api`): боевую выдачу `GET /recommendations/{user_id}` —
 только от `iss mobile-api`, read-only `GET /recommendations/{user_id}/explain`

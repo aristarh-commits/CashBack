@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.reference_data import NOT_OFFERED_MCC
+
 _MCC_RE = re.compile(r"^\d{4}$")
 _ALLOWED_CHANNELS = {"ONLINE", "POS", "ATM", "MOBILE"}
 
@@ -104,6 +106,8 @@ class CampaignCreate(BaseModel):
         for code in v:
             if not _MCC_RE.match(code):
                 raise ValueError(f"mcc_code {code!r} must be 4 digits")
+            if code in NOT_OFFERED_MCC:
+                raise ValueError(f"cashback is not offered for mcc_code {code!r}")
         return list(dict.fromkeys(v))  # повтор кода — нарушение PK
 
     @field_validator("rate_tiers")

@@ -772,7 +772,7 @@ async def test_date_window(stack, client):
     )
     ended = await _seed_campaign(
         stack,
-        {"5921": None},
+        {"5712": None},
         segments=(26,),
         start=now - timedelta(days=30),
         end=now - timedelta(hours=1),
@@ -781,7 +781,7 @@ async def test_date_window(stack, client):
     uid = await _seed_user(stack, segment_id=26)
     offers = await _offers_both(client, uid)
     assert offers["5942"] == current
-    assert "5651" not in offers and "5921" not in offers, (future, ended)
+    assert "5651" not in offers and "5712" not in offers, (future, ended)
 
 
 async def test_paused_and_archived_campaigns_are_not_offered(stack, client):
@@ -966,11 +966,11 @@ async def test_r7_falls_back_to_postgres_limits_when_snapshot_is_missing(stack, 
     await stack["redis"].delete("ml_limits:snapshot")
     ml_rate_cap._reset_cache()
     await _seed_campaign(stack, {"5651": None}, segments=(8,), rate="9.00")
-    fits = await _seed_campaign(stack, {"5921": None}, segments=(8,), rate="6.00")
+    fits = await _seed_campaign(stack, {"5712": None}, segments=(8,), rate="6.00")
 
     offers = await _offers(client, await _seed_user(stack, segment_id=8), explain=True)
     assert "5651" not in offers  # выше потолка корзины mass
-    assert offers["5921"] == fits
+    assert offers["5712"] == fits
 
     async def global_enabled(value: bool) -> None:
         async with stack["engine"].begin() as conn:

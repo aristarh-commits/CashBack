@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from app.mcc_registry import DEFAULT_INFO, MCC_CATALOG, icon_url, lookup
+from app.mcc_registry import (
+    DEFAULT_INFO,
+    MCC_CATALOG,
+    NOT_OFFERED_MCC,
+    OFFERED_CATEGORIES,
+    icon_url,
+    lookup,
+)
 
 
 def test_known_mcc_returns_catalog_entry():
@@ -51,3 +58,8 @@ def test_catalog_covers_every_code_the_model_can_recommend():
     codes = set(re.findall(r"\bfreq_(\d{4})\b", ddl.read_text(encoding="utf-8")))
     assert len(codes) == 50
     assert codes - set(MCC_CATALOG) == set()
+
+
+def test_categories_offered_to_nobody_keep_their_names_for_the_history():
+    assert [lookup(mcc).name for mcc in NOT_OFFERED_MCC] == ["Алкоголь", "Табак", "Азартные игры"]
+    assert set(MCC_CATALOG) - set(OFFERED_CATEGORIES) == set(NOT_OFFERED_MCC)
