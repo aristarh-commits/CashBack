@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # after the offer expires, which must stay above this value.
     late_purchase_after_s: float = 60.0
 
+    # ---- Purchases dated in the future ----------------------------------
+    # The producer's clock may be this far ahead (the ETL validator allows the
+    # same 5 minutes). A purchase dated later goes to the DLQ; replayed after
+    # that time it is processed as usual.
+    future_purchase_tolerance_s: float = Field(default=300.0, ge=0)
+
     # ---- Outbox (cashback.accrued) --------------------------------------
     outbox_batch_size: int = 100
     # The engine wakes the relay after each accrual; the poll is for events a
