@@ -2,7 +2,7 @@
 // two-proportion z-test из /experiments/{id}/results, start/stop по FSM.
 // В демо-режиме — статичные mock-данные, чтобы страница жила без бэкенда.
 import { useState } from "react";
-import { Card, Button, Input, Modal, Toast, LiveStatus } from "../UI";
+import { Card, Button, Input, Modal, Select, Toast, LiveStatus } from "../UI";
 import { Icon } from "../Icon";
 import {
   useExperiments, useExperimentResults, useExperimentOps, panelState,
@@ -28,14 +28,14 @@ const MOCK_EXPERIMENTS: ABExperiment[] = [
   },
   {
     experiment_id: "mock-2",
-    name: "OST: вечерняя vs утренняя отправка push",
+    name: "Три предложения вместо пяти",
     status: "DRAFT",
-    target_metric: "open_rate",
+    target_metric: "acceptance_rate",
     start_date: "2026-07-09T00:00:00Z",
     end_date: null,
     variants: [
-      { variant_id: "m2a", name: "morning", traffic_weight: 0.5, strategy_class: "MorningSendStrategy", is_control: true },
-      { variant_id: "m2b", name: "evening", traffic_weight: 0.5, strategy_class: "EveningSendStrategy" },
+      { variant_id: "m2a", name: "five", traffic_weight: 0.5, strategy_class: "LightGBMRanker", strategy_params: { top_k: 5 }, is_control: true },
+      { variant_id: "m2b", name: "three", traffic_weight: 0.5, strategy_class: "LightGBMRanker", strategy_params: { top_k: 3 } },
     ],
   },
 ];
@@ -73,6 +73,21 @@ function abWinner(results: ABResults | null): ABResults["winner"] {
   if (results.winner !== undefined) return results.winner;
   return results.diff > 0 ? "treatment" : results.diff < 0 ? "control" : null;
 }
+
+// Что вариант меняет в выдаче: тот же список принимает API (schemas.ABStrategy).
+const STRATEGIES = [
+  { value: "LightGBMRanker",     label: "По модели, как обычно" },
+  { value: "SVDRanker",          label: "По отбору SVD, без модели" },
+  { value: "PopularityRanker",   label: "Популярные категории первыми" },
+  { value: "CashbackRateRanker", label: "Высокая ставка первой" },
+];
+const strategyLabel = (v: ABVariant) =>
+  STRATEGIES.find(s => s.value === v.strategy_class)?.label ?? v.strategy_class;
+const offersLabel = (v: ABVariant) =>
+  v.strategy_params?.top_k ? `предложений: ${v.strategy_params.top_k}` : "предложений: как обычно";
+
+// Метрика одна; у экспериментов прежних версий могла быть любая.
+const metricLabel = (m: string) => (m === "acceptance_rate" ? "доля принявших" : m);
 
 /** Контроль эксперимента: явная роль, для старых данных — первый вариант. */
 const isControlVariant = (exp: ABExperiment, v: ABVariant, i: number) =>
@@ -173,7 +188,7 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                 <StatusPill status={e.status} />
               </div>
               <div style={{ fontSize: 11, color: "#8896a8", marginTop: 6 }}>
-                метрика: <strong style={{ color: "#64748b" }}>{e.target_metric}</strong>
+                метрика: <strong style={{ color: "#64748b" }}>{metricLabel(e.target_metric)}</strong>
                 {" · "}{e.variants.length} варианта{" · "}с {fmtDate(e.start_date)}
               </div>
             </div>
@@ -193,7 +208,7 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                 <div>
                   <div style={{ fontSize: 17, fontWeight: 700, color: "#0d1929" }}>{selected.name}</div>
                   <div style={{ fontSize: 12, color: "#8896a8", marginTop: 4 }}>
-                    Целевая метрика: <strong>{selected.target_metric}</strong> · старт {fmtDate(selected.start_date)}
+                    Целевая метрика: <strong>{metricLabel(selected.target_metric)}</strong> · старт {fmtDate(selected.start_date)}
                     {isLive && <> · <strong style={{ color: "oklch(0.45 0.15 160)" }}>live API</strong></>}
                   </div>
                 </div>
@@ -226,7 +241,8 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                         <span data-testid="ab-control" style={{ fontSize: 11, color: "#94a3b8" }}>контроль</span>
                       )}
                     </div>
-                    <div style={{ fontSize: 11, color: "#8896a8", marginTop: 4, fontFamily: "'JetBrains Mono', monospace" }}>{v.strategy_class}</div>
+                    <div style={{ fontSize: 11, color: "#8896a8", marginTop: 4 }}>{strategyLabel(v)}</div>
+                    <div style={{ fontSize: 11, color: "#8896a8", marginTop: 2 }}>{offersLabel(v)}</div>
                     <div style={{ marginTop: 10, fontSize: 22, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace", color: "oklch(0.45 0.18 230)" }}>
                       {Math.round(v.traffic_weight * 100)}%
                     </div>
@@ -242,7 +258,7 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                 Результаты — two-proportion z-test
               </div>
               <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 18 }}>
-                Листинг 3.14 диссертации: сравнение конверсии control vs treatment
+                Доля клиентов, принявших хотя бы одно предложение, среди тех, кому их показали
               </div>
 
               {resultsState === "error" || resultsState === "loading" ? (
@@ -270,7 +286,7 @@ function Experiments({ currentUser, isLive }: { currentUser: CurrentUser; isLive
                           {(v.rate * 100).toFixed(2)}%
                         </div>
                         <div style={{ fontSize: 11, color: "#8896a8", marginTop: 2 }}>
-                          {v.successes.toLocaleString("ru")} конверсий из {v.n.toLocaleString("ru")}
+                          приняли {v.successes.toLocaleString("ru")} из {v.n.toLocaleString("ru")} клиентов
                         </div>
                       </div>
                     ))}
@@ -341,26 +357,33 @@ function CreateExperimentModal({ onSave, onClose }: {
 }) {
   const [form, setForm] = useState({
     name: "",
-    target_metric: "acceptance_rate",
     control: "control",
     treatment: "treatment",
-    controlStrategy: "BaselineStrategy",
-    treatmentStrategy: "CandidateStrategy",
+    controlStrategy: "LightGBMRanker",
+    treatmentStrategy: "CashbackRateRanker",
+    controlTopK: "",
+    treatmentTopK: "",
   });
   const set = (k: keyof typeof form, v: string) => setForm(f => ({ ...f, [k]: v }));
   const sameNames = form.control.trim() !== "" && form.control.trim() === form.treatment.trim();
-  const valid = form.name && form.target_metric && form.control && form.treatment && !sameNames;
+  // Одинаковые варианты сравнивать не с чем.
+  const sameVariants = form.controlStrategy === form.treatmentStrategy
+    && form.controlTopK === form.treatmentTopK;
+  const topKValid = [form.controlTopK, form.treatmentTopK]
+    .every(k => k === "" || (/^\d+$/.test(k) && +k >= 1 && +k <= 20));
+  const valid = form.name && form.control && form.treatment && !sameNames && !sameVariants && topKValid;
+  const params = (topK: string) => (topK === "" ? null : { top_k: +topK });
 
   function submit() {
     if (!valid) return;
     onSave({
       name: form.name,
-      target_metric: form.target_metric,
+      target_metric: "acceptance_rate",
       start_date: new Date().toISOString(),
       end_date: null,
       variants: [
-        { name: form.control, traffic_weight: 0.5, strategy_class: form.controlStrategy, is_control: true },
-        { name: form.treatment, traffic_weight: 0.5, strategy_class: form.treatmentStrategy },
+        { name: form.control, traffic_weight: 0.5, strategy_class: form.controlStrategy, strategy_params: params(form.controlTopK), is_control: true },
+        { name: form.treatment, traffic_weight: 0.5, strategy_class: form.treatmentStrategy, strategy_params: params(form.treatmentTopK) },
       ],
     });
   }
@@ -369,22 +392,35 @@ function CreateExperimentModal({ onSave, onClose }: {
     <Modal open title="Новый A/B-эксперимент" onClose={onClose} width={520}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <Input label="Название" value={form.name} onChange={v => set("name", v)}
-               placeholder="Например: LightGBM v4 vs v3" required />
-        <Input label="Целевая метрика" value={form.target_metric}
-               onChange={v => set("target_metric", v)} placeholder="acceptance_rate" required />
+               placeholder="Например: высокая ставка первой" required />
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <Input label="Вариант A (контроль)" value={form.control} onChange={v => set("control", v)} required />
           <Input label="Вариант B (тест)" value={form.treatment} onChange={v => set("treatment", v)} required />
         </div>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 12 }}>
+          <Select label="Порядок предложений A" value={form.controlStrategy}
+                  onChange={v => set("controlStrategy", v)} options={STRATEGIES} />
+          <Select label="Порядок предложений B" value={form.treatmentStrategy}
+                  onChange={v => set("treatmentStrategy", v)} options={STRATEGIES} />
+        </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <Input label="Стратегия A" value={form.controlStrategy} onChange={v => set("controlStrategy", v)} />
-          <Input label="Стратегия B" value={form.treatmentStrategy} onChange={v => set("treatmentStrategy", v)} />
+          <Input label="Сколько предложений A" value={form.controlTopK}
+                 onChange={v => set("controlTopK", v)} placeholder="как обычно" />
+          <Input label="Сколько предложений B" value={form.treatmentTopK}
+                 onChange={v => set("treatmentTopK", v)} placeholder="как обычно" />
         </div>
         {sameNames && (
           <div style={{ fontSize: 12, color: "#991b1b" }}>Названия вариантов должны различаться</div>
         )}
+        {sameVariants && (
+          <div style={{ fontSize: 12, color: "#991b1b" }}>Варианты одинаковые: измените порядок или число предложений</div>
+        )}
+        {!topKValid && (
+          <div style={{ fontSize: 12, color: "#991b1b" }}>Число предложений — от 1 до 20</div>
+        )}
         <div style={{ fontSize: 12, color: "#8896a8", background: "#f8fafc", borderRadius: 8, padding: "10px 12px" }}>
-          Трафик делится 50/50. Эксперимент создаётся в статусе DRAFT — запустите его из панели.
+          Клиенты делятся 50/50, ставка кэшбэка у всех прежняя. Эксперимент создаётся
+          черновиком: запустите его из панели. Одновременно идёт только один.
         </div>
         <div style={{ display: "flex", gap: 10 }}>
           <Button variant="primary" style={{ flex: 1 }} disabled={!valid} onClick={submit}>Создать</Button>

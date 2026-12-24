@@ -220,7 +220,7 @@ export interface ABVariantPayload {
   name: string;
   traffic_weight: number;
   strategy_class: string;
-  strategy_params?: Record<string, unknown> | null;
+  strategy_params?: { top_k?: number } | null;
   /** Контроль эксперимента (B34); не указан ни у одного — первый вариант. */
   is_control?: boolean;
 }

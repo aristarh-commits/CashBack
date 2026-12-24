@@ -123,6 +123,9 @@ class _FakeConn:
             row = None  # чужая строка под фильтром владельца не видна
         if sql.startswith("SELECT"):
             return _Result([self._db.view(rid)] if row else [])
+        if sql.startswith("INSERT INTO ab_events"):  # принятие — варианту эксперимента
+            assert row is not None and row["response_status"] == "ACCEPTED"
+            return _Result([])
         if not sql.startswith("UPDATE recommendations"):
             raise AssertionError(f"unexpected SQL: {sql}")
 

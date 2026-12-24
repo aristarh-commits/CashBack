@@ -133,6 +133,18 @@ COMPLETE_EXPIRED_SQL = text(
 )
 
 
+# A/B-эксперимент со сроком: выдача перестаёт учитывать его сама, здесь — статус.
+STOP_FINISHED_EXPERIMENTS_SQL = text(
+    """
+    UPDATE ab_experiments
+       SET status = 'STOPPED'
+     WHERE status = 'ACTIVE'
+       AND end_date <= now()
+    RETURNING experiment_id
+    """
+)
+
+
 # Кэшбэк выплачивают 1-го числа месяца, следующего за месяцем покупки:
 # созрело всё, что куплено до начала текущего месяца (:month_start). Время
 # покупки неизвестно только у начислений до миграции 015 — берём время
@@ -336,6 +348,14 @@ async def complete_expired_campaigns(db_engine: Any) -> int:
     return len(rows)
 
 
+async def stop_finished_experiments(db_engine: Any) -> int:
+    async with db_engine.begin() as conn:
+        rows = (await conn.execute(STOP_FINISHED_EXPERIMENTS_SQL)).fetchall()
+    if rows:
+        log.info("auto_stopped_experiments", count=len(rows))
+    return len(rows)
+
+
 def month_start(now: datetime, tz: tzinfo) -> datetime:
     return now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
@@ -406,6 +426,7 @@ class CampaignScheduler:
         every = {"minutes": self._interval}
         return [
             ("complete-expired-campaigns", lambda: complete_expired_campaigns(self._db), every),
+            ("stop-finished-experiments", lambda: stop_finished_experiments(self._db), every),
             ("export-budget-metrics", lambda: export_budget_metrics(self._db), every),
             ("export-online-ctr", lambda: export_online_ctr(self._db), every),
             ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),

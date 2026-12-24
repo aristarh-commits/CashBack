@@ -246,6 +246,7 @@ def test_campaign_foreign_keys_delete_rules(pg):
         "recommendations.campaign_id": "r",
         "campaign_categories.campaign_id": "c",
         "cashback_accruals.recommendation_id": "r",
+        "ab_events.recommendation_id": "n",  # 022: итоги эксперимента остаются
         # FK на users не менялись
         "cashback_accruals.user_id": "c",
         "recommendations.user_id": "c",

@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
     AfterValidator,
@@ -345,18 +345,31 @@ class TopCampaignItem(BaseModel):
 # ---------------------------------------------------------------------------
 # A/B testing
 # ---------------------------------------------------------------------------
+# Что вариант делает с выдачей — исполняет recommendation_api
+# (app/experiments.py, RANKING_STRATEGIES): другое имя ничего бы не изменило.
+ABStrategy = Literal["LightGBMRanker", "SVDRanker", "PopularityRanker", "CashbackRateRanker"]
+
+
+class ABStrategyParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Сколько предложений показывать; не задано — сколько обычно.
+    top_k: int | None = Field(default=None, ge=1, le=20)
+
+
 class ABVariantCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     traffic_weight: float = Field(ge=0.0, le=1.0)
-    strategy_class: str = Field(min_length=1, max_length=255)
-    strategy_params: dict[str, Any] | None = None
+    strategy_class: ABStrategy
+    strategy_params: ABStrategyParams | None = None
     # Контроль эксперимента (B34); не указан ни у одного — первый вариант.
     is_control: bool = False
 
 
 class ABExperimentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    target_metric: str = Field(min_length=1, max_length=64)
+    # Другой метрики эксперимент не измеряет: доля принявших предложение.
+    target_metric: Literal["acceptance_rate"] = "acceptance_rate"
     start_date: UtcDatetime
     end_date: UtcDatetime | None = None
     variants: list[ABVariantCreate] = Field(min_length=2, max_length=10)
@@ -409,8 +422,8 @@ class ABExperimentResponse(BaseModel):
 class ABVariantStats(BaseModel):
     variant_id: uuid.UUID
     name: str
-    n: int = 0
-    successes: int = 0
+    n: int = 0  # клиентов, которым показали хотя бы одно предложение
+    successes: int = 0  # из них приняли хотя бы одно
     rate: float = 0.0
 
 

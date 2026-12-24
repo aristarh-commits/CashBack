@@ -61,10 +61,10 @@ def _experiment(*variants, **over):
     return ABExperimentCreate(
         **{
             "name": "e",
-            "target_metric": "ctr",
+            "target_metric": "acceptance_rate",
             "start_date": NOW,
             "variants": [
-                {"name": n, "traffic_weight": w, "strategy_class": "s", **kw}
+                {"name": n, "traffic_weight": w, "strategy_class": "SVDRanker", **kw}
                 for n, w, kw in variants
             ],
             **over,

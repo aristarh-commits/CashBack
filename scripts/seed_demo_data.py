@@ -1257,7 +1257,8 @@ def seed_admin_users(cur, password: str) -> DemoLogins:
 # ---------------------------------------------------------------------------
 def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
     """Два эксперимента: ACTIVE с ~2000 назначений и заметным uplift
-    (p-value < 0.05 на странице) и DRAFT без данных.
+    (p-value < 0.05 на странице) и DRAFT без данных. ACTIVE настоящий: выдача
+    добавляет к демо-участникам своих.
 
     Возвращает (создано экспериментов, назначений, событий); уже
     существующие эксперименты (по имени) не трогаются."""
@@ -1275,14 +1276,22 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         if cur.fetchone() is None:  # эксперимент уже существует
             return None, []
         var_ids = []
-        for i, (vname, weight, strategy, conv_rate) in enumerate(variants):
+        for i, (vname, strategy, top_k, conv_rate) in enumerate(variants):
             vid = str(uuid.uuid4())
             # Первый вариант — контроль (B34, миграция 010).
             cur.execute(
                 "INSERT INTO ab_variants (variant_id, experiment_id, name, "
                 "traffic_weight, strategy_class, strategy_params, is_control) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (vid, exp_id, vname, weight, strategy, None, i == 0),
+                (
+                    vid,
+                    exp_id,
+                    vname,
+                    1 / len(variants),
+                    strategy,
+                    json.dumps({"top_k": top_k}) if top_k else None,
+                    i == 0,
+                ),
             )
             var_ids.append((vid, conv_rate))
         return exp_id, var_ids
@@ -1292,7 +1301,7 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         "acceptance_rate",
         "ACTIVE",
         21,
-        [("control", 0.5, "SVDRanker", 0.082), ("treatment", 0.5, "LightGBMRanker", 0.104)],
+        [("control", "SVDRanker", None, 0.082), ("treatment", "LightGBMRanker", None, 0.104)],
     )
     n_created = 0 if exp_id is None else 1
     n_assignments = n_events = 0
@@ -1331,14 +1340,11 @@ def seed_ab_experiments(cur, users, rng: random.Random) -> tuple[int, int, int]:
         n_events = len(events)
 
     draft_id, _ = insert_experiment(
-        "OST: вечерняя vs утренняя отправка push",
-        "open_rate",
+        "Три предложения вместо пяти",
+        "acceptance_rate",
         "DRAFT",
         2,
-        [
-            ("morning", 0.5, "MorningSendStrategy", 0.0),
-            ("evening", 0.5, "EveningSendStrategy", 0.0),
-        ],
+        [("five", "LightGBMRanker", 5, 0.0), ("three", "LightGBMRanker", 3, 0.0)],
     )
     if draft_id is not None:
         n_created += 1

@@ -33,6 +33,7 @@ from tests.unit.fakes import FakeRedis, FakeSession
 
 JOBS = {
     "complete-expired-campaigns",
+    "stop-finished-experiments",
     "export-budget-metrics",
     "export-online-ctr",
     "export-unpaid-purchases",
@@ -88,6 +89,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
         ran.append(f"pay in {tz}")
 
     monkeypatch.setattr(scheduling, "complete_expired_campaigns", _boom)
+    monkeypatch.setattr(scheduling, "stop_finished_experiments", _record("experiments"))
     monkeypatch.setattr(scheduling, "export_budget_metrics", _record("budget"))
     monkeypatch.setattr(scheduling, "export_online_ctr", _record("ctr"))
     monkeypatch.setattr(scheduling, "export_unpaid_purchases", _record("unpaid"))
@@ -103,7 +105,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     sched.start()  # все задачи стартуют сразу
     try:
         for _ in range(50):
-            if len(ran) == 9:
+            if len(ran) == 10:
                 break
             await asyncio.sleep(0.02)
     finally:
@@ -113,6 +115,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
         "budget",
         "ctr",
         "etl",
+        "experiments",
         "ledger",
         "ml",
         "pay in Asia/Omsk",

@@ -298,7 +298,7 @@ EXPERIMENTS = [
                  "z": 2.31, "p_value": 0.0209, "ci": [0.0033, 0.0407]}),
     # B34: значимо, но тест хуже — UI не должен советовать «катить в прод».
     _experiment("Промо-ранкер v2 vs v1", 14,
-                ("ranker-v1", "PromoRankerV1"), ("ranker-v2", "PromoRankerV2"),
+                ("ranker-v1", "LightGBMRanker"), ("ranker-v2", "CashbackRateRanker"),
                 {"control": (1000, 120), "treatment": (1000, 85),
                  "z": -2.59, "p_value": 0.0096, "ci": [-0.0613, -0.0087]}),
 ]
@@ -312,7 +312,7 @@ def experiment_results(exp):
     def side(v, key):
         n, ok = st[key]
         return {"variant_id": v["variant_id"], "name": v["name"],
-                "n": n, "successes": ok, "rate": ok / n}
+                "n": n, "successes": ok, "rate": ok / n if n else 0.0}
 
     control, treatment = side(c, "control"), side(t, "treatment")
     diff = round(treatment["rate"] - control["rate"], 6)
@@ -322,8 +322,8 @@ def experiment_results(exp):
         "control": control, "treatment": treatment,
         "diff": diff, "z": st["z"], "p_value": st["p_value"],
         "confidence_interval": st["ci"],
-        "significance": "significant",
-        "winner": "treatment" if diff > 0 else "control",
+        "significance": "significant" if diff else "no_data",
+        "winner": ("treatment" if diff > 0 else "control") if diff else None,
     }
 
 RECOMMENDATION = {
@@ -980,10 +980,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._create_user(user)
         if p == "/campaigns":
             return self._create_campaign()
+        if p == "/experiments":
+            return self._create_experiment()
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/archive", p)
         if m:
             return self._archive_campaign(m.group(1))
         return self._send(404, {"detail": "not found"})
+
+    def _create_experiment(self):
+        """Черновик; результатов у него ещё нет (GET …/results — нули)."""
+        body = self._read_body()
+        known = {"LightGBMRanker", "SVDRanker", "PopularityRanker", "CashbackRateRanker"}
+        if any(v["strategy_class"] not in known for v in body["variants"]):
+            return self._send(422, {"detail": "unknown strategy_class"})
+        exp = {
+            **body,
+            "experiment_id": str(uuid.uuid4()),
+            "status": "DRAFT",
+            "variants": [{"is_control": False, **v, "variant_id": str(uuid.uuid4())}
+                         for v in body["variants"]],
+        }
+        AB_STATS[exp["experiment_id"]] = {
+            "control": (0, 0), "treatment": (0, 0), "z": None, "p_value": None, "ci": None}
+        EXPERIMENTS.append(exp)
+        return self._send(201, exp)
 
     def _archive_campaign(self, campaign_id):
         """Архив PAUSED/COMPLETED (B24); повторный вызов ничего не меняет."""

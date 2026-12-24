@@ -2,6 +2,10 @@
 
 CRUD for experiments + variants, deterministic user assignment via
 hash bucketing, and a two-proportion z-test for results.
+
+The variants take effect in recommendation_api (app/experiments.py): it assigns
+the customers it serves, orders their offers by the variant's strategy and
+records the impressions; mobile_api records the acceptances.
 """
 
 from __future__ import annotations
@@ -13,8 +17,9 @@ from datetime import UTC, datetime, timezone
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import ValidationError
 from scipy.stats import norm
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +38,7 @@ from app.schemas import (
     ABExperimentCreate,
     ABExperimentResponse,
     ABResults,
+    ABVariantCreate,
     ABVariantResponse,
     ABVariantStats,
 )
@@ -132,7 +138,9 @@ async def create_experiment(
             name=v.name,
             traffic_weight=v.traffic_weight,
             strategy_class=v.strategy_class,
-            strategy_params=v.strategy_params,
+            strategy_params=(
+                v.strategy_params.model_dump(exclude_none=True) if v.strategy_params else None
+            ),
             is_control=v.is_control,
         )
         session.add(orm)
@@ -239,6 +247,55 @@ async def get_experiment(
     )
 
 
+# Один эксперимент за раз: два меняли бы порядок одной и той же выдачи.
+# Блокировка — чтобы два одновременных запуска не прошли оба.
+_START_LOCK_SQL = text("SELECT pg_advisory_xact_lock(hashtext('ab-experiment-start'))")
+
+
+async def _check_can_start(session: AsyncSession, exp: ABExperiment) -> None:
+    now = datetime.now(UTC)
+    if exp.end_date is not None and exp.end_date <= now:
+        raise HTTPException(status_code=409, detail="end_date has passed")
+    # Черновики до фазы 32 создавались с любым именем стратегии.
+    variants = await session.execute(
+        select(ABVariant.name, ABVariant.strategy_class, ABVariant.strategy_params).where(
+            ABVariant.experiment_id == exp.experiment_id
+        )
+    )
+    for row in variants.all():
+        name, strategy, params = row.name, row.strategy_class, row.strategy_params
+        try:
+            ABVariantCreate.model_validate(
+                {
+                    "name": name,
+                    "traffic_weight": 0,
+                    "strategy_class": strategy,
+                    "strategy_params": params,
+                }
+            )
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"variant {name!r}: strategy {strategy!r} with params {params!r} "
+                "is not supported, create a new experiment",
+            ) from exc
+    await session.execute(_START_LOCK_SQL)
+    running = (
+        await session.execute(
+            select(ABExperiment.name)
+            .where(
+                ABExperiment.status == "ACTIVE",
+                or_(ABExperiment.end_date.is_(None), ABExperiment.end_date > now),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if running is not None:
+        raise HTTPException(
+            status_code=409, detail=f"experiment {running!r} is already running, stop it first"
+        )
+
+
 _FSM_AB = {
     ("DRAFT", "start"): "ACTIVE",
     ("ACTIVE", "stop"): "STOPPED",
@@ -264,6 +321,10 @@ async def patch_experiment_status(
             status_code=409,
             detail=f"cannot {action} experiment in state {exp.status!r}",
         )
+    if action == "start":
+        await _check_can_start(session, exp)
+        # Черновик мог пролежать неделю: началом считается запуск.
+        exp.start_date = max(exp.start_date, datetime.now(UTC))
     exp.status = _FSM_AB[key]
     await session.commit()
     return await get_experiment(experiment_id, session)
@@ -437,40 +498,38 @@ async def experiment_results(
             )
     treatment = others[0]
 
+    # Участник — клиент, которому показали хотя бы одно предложение; успех —
+    # участник, принявший хотя бы одно. Считаются клиенты, а не события (B34:
+    # повторные CONVERSION давали долю > 1 и ValueError в sqrt → 500).
+    seen = func.bool_or(ABEvent.event_type == "IMPRESSION")
+    accepted = func.bool_or(ABEvent.event_type == "CONVERSION").label("accepted")
+    participants = (
+        select(ABAssignment.variant_id, accepted)
+        .join(ABEvent, ABEvent.assignment_id == ABAssignment.assignment_id)
+        .where(ABAssignment.experiment_id == experiment_id)
+        .group_by(ABAssignment.assignment_id, ABAssignment.variant_id)
+        .having(seen)
+        .subquery()
+    )
+    rows = await session.execute(
+        select(
+            participants.c.variant_id,
+            func.count().label("n"),
+            func.count().filter(participants.c.accepted).label("accepted"),
+        ).group_by(participants.c.variant_id)
+    )
+    counted = {row.variant_id: (row.n, row.accepted) for row in rows.all()}
     stats: dict[uuid.UUID, ABVariantStats] = {}
-    total_n = 0
     for v in (control, treatment):
-        n_count = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(ABAssignment)
-                    .where(ABAssignment.variant_id == v.variant_id)
-                )
-            ).scalar_one()
-        )
-        # Успех — назначение хотя бы с одной конверсией, а не число событий
-        # (B34: повторные CONVERSION давали долю > 1 и ValueError в sqrt → 500).
-        success_count = int(
-            (
-                await session.execute(
-                    select(func.count(func.distinct(ABEvent.assignment_id)))
-                    .join(ABAssignment, ABAssignment.assignment_id == ABEvent.assignment_id)
-                    .where(
-                        ABAssignment.variant_id == v.variant_id, ABEvent.event_type == "CONVERSION"
-                    )
-                )
-            ).scalar_one()
-        )
-        rate = (success_count / n_count) if n_count else 0.0
+        n_count, success_count = counted.get(v.variant_id, (0, 0))
         stats[v.variant_id] = ABVariantStats(
             variant_id=v.variant_id,
             name=v.name,
             n=n_count,
             successes=success_count,
-            rate=round(rate, 6),
+            rate=round(success_count / n_count, 6) if n_count else 0.0,
         )
-        total_n += n_count
+    total_n = sum(st.n for st in stats.values())
 
     z_res = two_proportion_z_test(
         stats[control.variant_id].successes,

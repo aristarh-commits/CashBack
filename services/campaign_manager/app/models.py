@@ -368,3 +368,9 @@ class ABEvent(Base):
     event_type: Mapped[str] = mapped_column(ab_event_type_enum)
     event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revenue: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    # Показанное или принятое предложение (миграция 022).
+    recommendation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("recommendations.recommendation_id", ondelete="SET NULL"),
+        nullable=True,
+    )

@@ -158,6 +158,11 @@
             "title": "Serving Group",
             "type": "string"
           },
+          "top_k": {
+            "default": 5,
+            "title": "Top K",
+            "type": "integer"
+          },
           "user_id": {
             "title": "User Id",
             "type": "string"
@@ -332,6 +337,26 @@
               "minimum": 1,
               "title": "Top K",
               "type": "integer"
+            }
+          },
+          {
+            "description": "hard cap: an experiment may not exceed it",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 20,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "hard cap: an experiment may not exceed it",
+              "title": "Limit"
             }
           },
           {

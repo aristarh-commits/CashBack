@@ -177,10 +177,13 @@ class RecommendationClient:
         user_id: str,
         *,
         top_k: int = 5,
+        limit: int | None = None,
         transaction_amount: float | None = None,
         channel: str | None = None,
     ) -> dict:
         params: dict[str, Any] = {"top_k": top_k}
+        if limit is not None:
+            params["limit"] = limit
         if transaction_amount is not None:
             params["transaction_amount"] = transaction_amount
         if channel is not None:

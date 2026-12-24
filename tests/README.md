@@ -94,7 +94,8 @@ stage C (the money rules, `docs/adr/0014-money-integrity.md`):
    **no** `model_score`) and an offer of the test campaign
 5. `POST /respond {ACCEPTED}` with another customer's token → 404 and the
    offer stays `PENDING`; with the owner's token → assert
-   `accepted_offers:*` SETEX; a repeated response → 409
+   `accepted_offers:*` SETEX; a running A/B experiment records the show and the
+   acceptance once each; a repeated response → 409
 6. publish to `transactions.raw` as **Avro via Schema Registry**, exactly
    like tx_simulator (`tests/e2e/avro_producer.py`) — the listener decodes
    nothing else: a 500 ₽ purchase (below the category minimum), then 1500 ₽
