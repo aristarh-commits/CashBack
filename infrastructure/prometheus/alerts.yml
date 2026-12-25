@@ -210,12 +210,12 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Планировщик campaign-manager: {{ $labels.task }} не выполняется {{ $value | humanizeDuration }}"
+          summary: "Планировщик {{ $labels.job }}: {{ $labels.task }} не выполняется {{ $value | humanizeDuration }}"
           description: >-
             Задача падает, зависла или планировщик ({{ $labels.instance }}) не
             запустился. pay-due-cashback — созревший кэшбэк не выплачивается;
             export-* — другие алерты смотрят на старые числа. Что стоит и что
-            делать — README, раздел «Планировщик campaign_manager».
+            делать — README, раздел «Планировщики сервисов».
 
       - alert: ServiceDown
         expr: up == 0

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from aiokafka import TopicPartition
 from app import (
+    airflow_history,
     feature_eng,
     kafka_consumer,
     quarantine,
@@ -73,6 +74,7 @@ def env(tmp_path, monkeypatch):
         "report",
         lambda staging, dsn: quarantine.count_by_kind(quarantine.open_files(staging)),
     )
+    monkeypatch.setattr(airflow_history, "clean", lambda *, keep: {"runs": 0})
     succeeded: list[str] = []
     monkeypatch.setattr(stages, "succeeded", lambda stage, dsn: succeeded.append(stage))
 
@@ -166,7 +168,7 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
     _results, failed = _run(nodes, LAG)
 
     assert {"load_to_clickhouse", "commit_kafka_offsets"} <= failed
-    assert env.stages == ["cleanup"]  # everything else becomes overdue
+    assert env.stages == ["cleanup", "history"]  # everything else becomes overdue
     assert env.kafka.commits == []  # the old extract committed right after staging
     [manifest] = env.staging.rglob("manifest_*.json")
     assert ExtractManifest.read(manifest).committed_at is None  # its batches must stay
@@ -355,14 +357,18 @@ def test_rows_clickhouse_rejects_are_quarantined_and_offsets_commit(nodes, env):
 def test_cleanup_runs_even_when_the_rest_fails(nodes, env, monkeypatch):
     calls = []
     monkeypatch.setattr(staging_cleanup, "clean", lambda d, *, keep: calls.append((d, keep)) or {})
+    monkeypatch.setattr(
+        airflow_history, "clean", lambda *, keep: calls.append(("airflow", keep)) or {}
+    )
     env.registry.error = ConnectionRefusedError(111, "Connection refused")
     env.kafka.batches = [_batch(_records(1))]
 
     _results, failed = _run(nodes, LAG)
 
-    assert "extract_transactions" in failed and "clean_staging" not in failed
-    assert calls == [(env.staging, timedelta(days=30))]
-    assert env.stages == ["cleanup"]
+    assert "extract_transactions" in failed
+    assert not {"clean_staging", "clean_airflow_history"} & set(failed)
+    assert calls == [(env.staging, timedelta(days=30)), ("airflow", timedelta(days=30))]
+    assert env.stages == ["cleanup", "history"]
 
 
 def test_every_stage_of_a_good_run_is_noted_once(nodes, env):
@@ -377,8 +383,9 @@ def test_failed_report_or_cleanup_is_not_noted(nodes, env, monkeypatch):
 
     monkeypatch.setattr(quarantine, "report", boom)
     monkeypatch.setattr(staging_cleanup, "clean", boom)
+    monkeypatch.setattr(airflow_history, "clean", boom)
     _results, failed = _run(nodes, LAG)
-    assert failed == {"report_quarantine", "clean_staging"}
+    assert failed == {"report_quarantine", "clean_staging", "clean_airflow_history"}
     assert set(env.stages) == {"load", "features", "reconcile"}
 
 

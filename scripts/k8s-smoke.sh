@@ -440,6 +440,26 @@ check_etl() {
     started=$(date +%s)
     run="smoke-$started"
     airflow() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- airflow "$@" 2>/dev/null; }
+    airflow_python() { k exec -i "deploy/$FULL-etl-scheduler" -c scheduler -- python - 2>/dev/null; }
+    # Запуск и журнал сорокадневной давности: их удалит этап history.
+    airflow_python <<'PY' || die "старый запуск Airflow не создан"
+import datetime as dt
+import os
+from pathlib import Path
+
+from airflow.configuration import conf
+from airflow.models import DagRun
+from airflow.utils.session import create_session
+
+old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40)
+with create_session() as session:
+    session.add(DagRun(dag_id="cashback_operations", run_id="smoke-old", run_type="manual",
+                       execution_date=old, start_date=old, state="success", external_trigger=True))
+log = Path(conf.get("logging", "base_log_folder"), "dag_id=cashback_operations/run_id=smoke-old/a.log")
+log.parent.mkdir(parents=True)
+log.write_text("smoke")
+os.utime(log, (old.timestamp(), old.timestamp()))
+PY
     log "Airflow: cashback_daily_etl ($run)"
     [ "$(airflow dags list-import-errors -o json | tail -1)" = "[]" ] || die "DAG'и не импортируются"
     airflow dags trigger cashback_daily_etl -r "$run" >/dev/null
@@ -472,6 +492,19 @@ print(overdue or ("" if total else "таблица пуста"))
 PY
     ) || die "отметки этапов ETL не прочитаны"
     [ -z "$overdue" ] || die "этапы ETL не отметили успех: $overdue"
+    airflow_python <<'PY' || die "старая история Airflow не удалена или удалена вместе с новой"
+from pathlib import Path
+
+from airflow.configuration import conf
+from airflow.models import DagRun
+from airflow.utils.session import create_session
+
+logs = Path(conf.get("logging", "base_log_folder"))
+with create_session() as session:
+    runs = {run_id for (run_id,) in session.query(DagRun.run_id)}
+old = "smoke-old" in runs or (logs / "dag_id=cashback_operations/run_id=smoke-old").exists()
+raise SystemExit(old or not runs or not any(logs.rglob("attempt=1.log")))
+PY
 
     # Возвраты сквозного теста дошли до ClickHouse: по ним считаются признаки.
     python3 - <<'PY' || die "возвраты не попали в признаки"

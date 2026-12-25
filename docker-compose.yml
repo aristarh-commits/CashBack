@@ -273,6 +273,7 @@ services:
         POSTGRES_DSN: postgresql://${POSTGRES_USER:-cashback}:${POSTGRES_PASSWORD:-cashback}@postgres:5432/${POSTGRES_DB:-cashback}
         STAGING_DIR: /data/staging
         STAGING_RETENTION_DAYS: ${STAGING_RETENTION_DAYS:-30}
+        AIRFLOW_HISTORY_DAYS: ${AIRFLOW_HISTORY_DAYS:-30}
       ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?run make env}
       ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@cashback.local}

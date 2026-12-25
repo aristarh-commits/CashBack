@@ -33,8 +33,9 @@ Every stage ends by noting that it succeeded (``etl_stage_success``, Postgres).
 Prometheus alerts when a note is older than a nightly run allows, whether the
 stage failed, was never reached or the whole run did not start.
 
-``clean_staging`` deletes old files that are loaded or resolved. It waits for
-nothing: a volume that is already full must not keep it from running.
+``clean_staging`` deletes old files that are loaded or resolved and
+``clean_airflow_history`` — old runs of all the DAGs with their logs. They wait
+for nothing: a volume that is already full must not keep them from running.
 """
 
 from __future__ import annotations
@@ -407,6 +408,17 @@ def cashback_daily_etl() -> None:
         stages.succeeded("cleanup", cfg.postgres_dsn)
         return summary
 
+    # ---------- 10) old runs of Airflow itself ------------------------
+    @task(on_failure_callback=_alert_on_failure)
+    def clean_airflow_history() -> dict:
+        from app import airflow_history, stages
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        summary = airflow_history.clean(keep=timedelta(days=cfg.airflow_history_days))
+        stages.succeeded("history", cfg.postgres_dsn)
+        return summary
+
     # ---------- DAG wiring -------------------------------------------
     lag = check_kafka_lag()
     manifest = extract_transactions(lag)
@@ -419,6 +431,7 @@ def cashback_daily_etl() -> None:
     check_quarantine(manifest, loaded, committed)
     report_quarantine(committed)
     clean_staging()
+    clean_airflow_history()
 
 
 dag = cashback_daily_etl()

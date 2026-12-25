@@ -7,15 +7,16 @@
 * ``features`` — RFM-признаки и ``users.rfm_score``;
 * ``reconcile`` — ночная сверка;
 * ``quarantine`` — число отложенных записей для алерта;
-* ``cleanup`` — старые файлы staging.
+* ``cleanup`` — старые файлы staging;
+* ``history`` — старые запуски и журналы самого Airflow.
 """
 
 from __future__ import annotations
 
 from app.rfm_score import libpq_dsn
 
-# Строки таблицы создаёт миграция 018: новому этапу нужна новая миграция.
-STAGES = ("load", "features", "reconcile", "quarantine", "cleanup")
+# Строки таблицы создают миграции 018 и 026: новому этапу нужна новая миграция.
+STAGES = ("load", "features", "reconcile", "quarantine", "cleanup", "history")
 
 SUCCEEDED_SQL = """
 INSERT INTO etl_stage_success (stage) VALUES (%s)
