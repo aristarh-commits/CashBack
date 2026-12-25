@@ -1,0 +1,52 @@
+# Traefik — ingress-контроллер системы. Файл настроек для официального чарта
+# traefik/traefik; версия и команда установки — docs/DEPLOYMENT.md, шаг 4.
+# С этим же файлом чарт cashback проверяет scripts/k8s-smoke.sh.
+
+providers:
+  # Читает аннотации nginx.ingress.kubernetes.io/* чарта cashback.
+  kubernetesIngressNGINX:
+    enabled: true
+    ingressClass: nginx
+    ingressClassByName: true
+    publishService: { enabled: true }
+  # Этот завёл бы на те же Ingress вторые маршруты, уже без аннотаций: мимо
+  # лимита размера, а запросы потока событий — с записью в лог.
+  kubernetesIngress: { enabled: false }
+  kubernetesCRD: { enabled: false }
+
+ingressClass:
+  enabled: true
+  name: nginx                      # ingress.className чарта cashback
+  isDefaultClass: false
+
+ingressRoute:
+  dashboard: { enabled: false }
+
+service:
+  spec:
+    # Сервисы видят адрес клиента. С Cluster все клиенты пришли бы с адреса
+    # узла, и 30 неудачных входов закрыли бы админку для всех.
+    externalTrafficPolicy: Local
+
+# Два пода на разных узлах: выкат и потеря узла не закрывают вход.
+deployment:
+  replicas: 2
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+topologySpreadConstraints:
+  - labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: '{{ template "traefik.name" . }}'
+    maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+
+accessLog:
+  enabled: true
+  fields:
+    # Токен потока событий едет в адресе (?token=): запросы — без параметров.
+    queryParameters: { defaultMode: drop }

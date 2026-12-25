@@ -60,9 +60,11 @@ Resource requests/limits + HPA targets per **table 27** of chapter 3.3.
   every change of the chart).
 * + GitHub Actions builds and pushes to `ghcr.io/<repo>/<service>:{sha,latest}`
   on every push to `main`.
-* − The routing annotations are those of ingress-nginx, which the
-  Kubernetes project retired in March 2026 (no more releases or security
-  fixes): a public cluster needs another controller or Gateway API.
+* + Traefik replaced ingress-nginx, which the Kubernetes project retired in
+  March 2026: it reads the same routing annotations, so the chart kept them.
+  cert-manager issues and renews the HTTPS certificate.
+* − Those annotations remain the dialect of a retired controller. Gateway API
+  would drop them; nothing in the chart needs that yet.
 * − Helm template language is rough; we hide complexity in `_helpers.tpl`.
 * − Cluster ops cost (control plane + workers + monitoring) is non-trivial
   for a thesis project — the `make up` Compose fallback exists for

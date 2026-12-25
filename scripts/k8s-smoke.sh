@@ -3,8 +3,9 @@
 # scripts/k8s-smoke.sh — чарт helm/cashback на настоящем Kubernetes (kind).
 #
 #   scripts/k8s-smoke.sh            # up, затем test; кластер остаётся
-#   scripts/k8s-smoke.sh up         # кластер, образы, ingress-nginx, релиз
-#   scripts/k8s-smoke.sh test       # данные, модель, e2e, upgrade, ingress, ETL
+#   scripts/k8s-smoke.sh up         # кластер, образы, Traefik, релиз
+#   scripts/k8s-smoke.sh test       # данные, модель, e2e, upgrade, ingress, ETL;
+#                                   # в конце релиз остаётся на HTTPS
 #   scripts/k8s-smoke.sh down       # удалить кластер и каталог с секретами
 #
 # Нужны docker, kind, kubectl, helm, python3; для test — ещё
@@ -17,7 +18,8 @@
 #   K8S_SMOKE_CLUSTER    имя кластера kind          (cashback-smoke)
 #   K8S_SMOKE_IMAGE_TAG  готовый тег образов: сборка и загрузка пропускаются
 #   K8S_SMOKE_VALUES     ещё один values-файл для helm (например, зеркала)
-#   K8S_SMOKE_INGRESS    манифест ingress-nginx: URL или файл
+#   K8S_SMOKE_TRAEFIK    чарт Traefik: каталог или архив вместо официального
+#   K8S_SMOKE_CERT_MANAGER  манифест cert-manager: URL или файл
 # =====================================================================
 set -euo pipefail
 
@@ -26,7 +28,9 @@ cd "$ROOT_DIR"
 
 CLUSTER="${K8S_SMOKE_CLUSTER:-cashback-smoke}"
 STATE="${K8S_SMOKE_DIR:-${TMPDIR:-/tmp}/cashback-k8s-smoke}"
-INGRESS_MANIFEST="${K8S_SMOKE_INGRESS:-https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.1/deploy/static/provider/kind/deploy.yaml}"
+# Версии — те же, что в docs/DEPLOYMENT.md, шаг 4.
+TRAEFIK_CHART_VERSION=43.4.0
+CERT_MANAGER_MANIFEST="${K8S_SMOKE_CERT_MANAGER:-https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml}"
 NS=cashback
 RELEASE=cashback
 FULL=cashback-cashback            # <release>-<chart>, как в _helpers.tpl
@@ -176,23 +180,18 @@ up() {
         kind create cluster --name "$CLUSTER" --wait 120s
     fi
     kind export kubeconfig --name "$CLUSTER" 2>/dev/null
-    kubectl label node --all ingress-ready=true --overwrite >/dev/null
 
     # Новый тег на каждый up: иначе поды остались бы на старом образе.
     local tag="${K8S_SMOKE_IMAGE_TAG:-smoke-$(date +%s)}"
     [ -n "${K8S_SMOKE_IMAGE_TAG:-}" ] || build_images "$tag"
     echo "image: { registry: localhost, repository: cashback, tag: \"$tag\" }" >"$STATE/images.yaml"
 
-    log "ingress-nginx"
-    kubectl apply -f "$INGRESS_MANIFEST" >/dev/null
-    kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s
-    # Под готов раньше, чем до его вебхука доходят запросы: helm получил бы отказ.
-    local try
-    for try in $(seq 1 30); do
-        kubectl create ingress probe --rule="probe.local/=probe:80" --dry-run=server >/dev/null 2>&1 && break
-        [ "$try" -lt 30 ] || die "вебхук ingress-nginx не отвечает"
-        sleep 2
-    done
+    log "Traefik"
+    local traefik=(traefik --repo https://traefik.github.io/charts --version "$TRAEFIK_CHART_VERSION")
+    [ -n "${K8S_SMOKE_TRAEFIK:-}" ] && traefik=("$K8S_SMOKE_TRAEFIK")
+    helm upgrade --install traefik "${traefik[@]}" -n traefik --create-namespace --skip-crds \
+        -f infrastructure/traefik/values.yaml >/dev/null
+    kubectl -n traefik rollout status deploy/traefik --timeout=300s
 
     write_secrets
     kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -301,6 +300,9 @@ PY
 
 BASE="http://$HOST:18080"
 web() { curl -sS -m 20 --resolve "$HOST:18080:127.0.0.1" "$@"; }
+traefik_log() { # строки всех подов Traefik с момента $1
+    kubectl -n traefik logs -l app.kubernetes.io/name=traefik --since-time="$1" --tail=-1
+}
 expect() { # expect <код> <curl args…>; URL — последним
     local code
     code=$(web -o /dev/null -w '%{http_code}' "${@:2}")
@@ -337,7 +339,8 @@ print(next(("{status} {result}".format(**r) for r in json.load(sys.stdin)["reque
 
 check_ingress() {
     log "UI и API через ingress"
-    local index asset token stream leaked started
+    local index asset token stream seen started
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     index=$(web "$BASE/")
     grep -q '<div id="root">' <<<"$index" || die "/ — не index.html"
     asset=$(grep -oE '/assets/[^"]+\.js' <<<"$index" | head -1)
@@ -345,10 +348,12 @@ check_ingress() {
     [[ $(web -o /dev/null -w '%{content_type}' "$BASE$asset") == *javascript* ]] ||
         die "$asset — не JavaScript"
     expect 200 "$BASE/campaigns/new"
-    # Снаружи этих путей нет.
+    # Снаружи этих путей нет, как их ни напиши.
     for path in /api/campaigns/metrics /api/campaigns/docs /api/campaigns/openapi.json \
-        /api/mobile/metrics /api/recommendations/health/live; do
-        expect 404 "$BASE$path"
+        /api/mobile/metrics /api/recommendations/health/live /api/campaigns//metrics \
+        /api/campaigns/%6Detrics /api/campaigns/%2Fmetrics /api/campaigns/x/../metrics \
+        /api/campaigns/events/%2e%2e/metrics /api/campaigns/events/..%2Fmetrics; do
+        expect 404 --path-as-is "$BASE$path"
     done
     expect 200 "$BASE/api/campaigns/health/live"
     expect 200 "$BASE/api/mobile/health/live"
@@ -362,15 +367,14 @@ check_ingress() {
     expect 401 "$BASE/api/campaigns/events/stream"
     token=$(web -X POST -H "Authorization: Bearer $token" "$BASE/api/campaigns/events/token" |
         python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     stream=$(web -N -m 20 "$BASE/api/campaigns/events/stream?token=$token" 2>/dev/null || true)
     [ -n "$stream" ] || die "SSE: за 20 с не пришло ни байта"
     log "SSE: $(head -1 <<<"$stream")"
     # Строка появляется в логе, когда поток закрыт.
     sleep 3
-    leaked=$(kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since-time="$started" |
-        grep -c "events/stream?token=" || true)
-    [ "$leaked" = 0 ] || die "SSE-токен попал в access-лог ingress"
+    seen=$(traefik_log "$started")
+    grep -q '/api/campaigns/analytics/funnel ' <<<"$seen" || die "Traefik не пишет access-лог"
+    ! grep -qF "$token" <<<"$seen" || die "SSE-токен попал в access-лог Traefik"
 }
 
 # Под из чужого namespace: до сервисов релиза напрямую не достаёт, а через
@@ -410,7 +414,7 @@ for target in targets:
     except OSError:
         print("closed", target)
 request = urllib.request.Request(
-    "http://ingress-nginx-controller.ingress-nginx.svc/api/campaigns/auth/login",
+    "http://traefik.traefik.svc/api/campaigns/auth/login",
     data=b"""{"email": "probe@bank.ru", "password": "wrong-password"}""",
     headers={"Host": host, "Content-Type": "application/json"},
 )
@@ -810,6 +814,101 @@ else:
 PY
 }
 
+# HTTPS включают на работающем релизе. Сертификат cert-manager получает у Pebble —
+# тестового центра Let's Encrypt: тот проверяет домен запросом через Traefik.
+check_certificate() {
+    local ns=cashback-smoke-acme traefik acme code
+    log "сертификат HTTPS: cert-manager и проверка домена"
+    traefik=$(kubectl -n traefik get service traefik -o 'jsonpath={.spec.clusterIP}')
+    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl -n "$ns" delete pod acme --ignore-not-found >/dev/null
+    # dns отвечает адресом Traefik на любое имя: домен стенда есть только здесь.
+    kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: pebble }
+data:
+  config.json: |
+    {"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+     "certificate": "/test/certs/localhost/cert.pem", "privateKey": "/test/certs/localhost/key.pem",
+     "httpPort": 80, "tlsPort": 443}}
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: acme, labels: { app: acme } }
+spec:
+  containers:
+    - name: pebble
+      image: ghcr.io/letsencrypt/pebble:2.10.3
+      args: [-config, /config/config.json, -dnsserver, "127.0.0.1:8053"]
+      env: [{ name: PEBBLE_VA_NOSLEEP, value: "1" }]
+      readinessProbe: { httpGet: { path: /dir, port: 14000, scheme: HTTPS } }
+      volumeMounts: [{ name: config, mountPath: /config }]
+    - name: dns
+      image: ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3
+      args: [-defaultIPv4, "$traefik", -defaultIPv6, "", -http01, "", -https01, "", -tlsalpn01, "", -doh, ""]
+  volumes: [{ name: config, configMap: { name: pebble } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: acme }
+spec:
+  selector: { app: acme }
+  ports:
+    - { name: acme, port: 14000 }
+    - { name: roots, port: 15000 }
+    - { name: dns, port: 8053, protocol: UDP }
+    - { name: dns-tcp, port: 8053 }
+YAML
+    acme=$(kubectl -n "$ns" get service acme -o 'jsonpath={.spec.clusterIP}')
+    kubectl apply -f "$CERT_MANAGER_MANIFEST" >/dev/null
+    kubectl -n cert-manager patch deployment cert-manager --type=json -p "[{\"op\": \"add\",
+        \"path\": \"/spec/template/spec/containers/0/args/-\",
+        \"value\": \"--acme-http01-solver-nameservers=$acme:8053\"}]" >/dev/null
+    kubectl -n cert-manager rollout status deploy/cert-manager --timeout=180s
+    kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=180s
+    kubectl -n "$ns" wait pod/acme --for=condition=Ready --timeout=120s >/dev/null
+    # Вебхук cert-manager отвечает не сразу после готовности пода.
+    local try
+    for try in $(seq 1 30); do
+        kubectl apply -f - >"$STATE/issuer.log" 2>&1 <<YAML && break
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: { name: acme }
+spec:
+  acme:
+    server: https://acme.$ns.svc:14000/dir
+    skipTLSVerify: true
+    privateKeySecretRef: { name: acme-account }
+    solvers: [{ http01: { ingress: { ingressClassName: nginx } } }]
+YAML
+        [ "$try" -lt 30 ] || die "ClusterIssuer не создан: $(cat "$STATE/issuer.log")"
+        sleep 2
+    done
+    helm_release --atomic --timeout 10m \
+        --set ingress.tls.enabled=true --set ingress.tls.clusterIssuer=acme
+    wait_migrations
+    if ! k wait certificate/cashback-tls --for=condition=Ready --timeout=180s >/dev/null; then
+        k describe certificate,certificaterequest,order,challenge | tail -80
+        die "сертификат не выпущен"
+    fi
+    forward "$ns" acme 15000:15000
+    forward traefik traefik 18443:443
+    curl -sSf -m 10 -k https://127.0.0.1:15000/roots/0 >"$STATE/acme-root.pem"
+    # Без -k: клиенту хватает корневого сертификата центра, цепочка полная.
+    for try in $(seq 1 15); do
+        code=$(curl -sS -m 10 --cacert "$STATE/acme-root.pem" -o /dev/null -D "$STATE/https.headers" \
+            -w '%{http_code}' --resolve "$HOST:18443:127.0.0.1" "https://$HOST:18443/" \
+            2>"$STATE/https.log") || true
+        [ "$code" != 200 ] || break
+        sleep 2
+    done
+    [ "$code" = 200 ] || die "HTTPS не отвечает: $code $(cat "$STATE/https.log")"
+    grep -qi '^strict-transport-security:' "$STATE/https.headers" || die "HTTPS без HSTS"
+    printf '   200 https://%s/ — сертификат выпущен\n' "$HOST"
+    expect 308 "$BASE/campaigns"
+}
+
 run_tests() {
     [ -f "$STATE/secrets.yaml" ] || die "сначала: $0 up"
     trap stop_forwards EXIT
@@ -869,13 +968,14 @@ if not total or skipped:
 PY
     stop_forwards
 
-    forward ingress-nginx ingress-nginx-controller 18080:80
+    forward traefik traefik 18080:80
     check_ingress
     check_network
     check_etl
     check_set_aside
     check_backup
     check_monitoring
+    check_certificate
     log "готово: чарт работает"
 }
 

@@ -23,7 +23,7 @@ helm/cashback/
 ## Try it on a laptop
 
 ```bash
-make k8s-smoke        # kind + images + ingress-nginx + release, then checks it all
+make k8s-smoke        # kind + images + Traefik + release, then checks it all
 make k8s-smoke-down
 ```
 
@@ -31,7 +31,8 @@ Needs docker, kind, kubectl, helm, ~8 GB of memory and
 `pip install -r tests/requirements-integration.txt`. The script installs the
 chart with `values-demo.yaml` and random secrets, seeds demo data, trains the
 first model, runs the e2e money path, upgrades the release and checks the UI,
-the API and the event stream through the ingress. CI runs the same script
+the API and the event stream through the ingress. Last it turns HTTPS on with
+a certificate from a test CA. CI runs the same script
 (`.github/workflows/k8s-smoke.yml`).
 
 ## Prerequisites (production)
@@ -51,12 +52,12 @@ file is the reference.
   database).
 * **Redis, Kafka, Schema Registry, ClickHouse, MLflow** at the addresses in
   `config.*`, with or without TLS — see “Encrypted connections”.
-* **An ingress controller that understands `nginx.ingress.kubernetes.io/*`
-  annotations.** The chart is tested with ingress-nginx, which the
-  Kubernetes project **retired in March 2026**: no releases, no security
-  fixes. Fine for a demo cluster; for a public one plan a maintained
-  controller or Gateway API. What a replacement must do is listed under
-  “Routing”.
+* **Traefik 3.8** installed with `infrastructure/traefik/values.yaml` (its
+  chart needs Kubernetes 1.30+). It reads the `nginx.ingress.kubernetes.io/*`
+  annotations of this chart; other controllers that do are untested. What the
+  chart expects from one is listed under “Routing”.
+* **[cert-manager](https://cert-manager.io)**, if the chart is to request the
+  certificate (`ingress.tls.clusterIssuer`). Not needed with your own one.
 * For the `kafka_consumergroup_lag` HPA on `transaction-listener`: a working
   `prometheus-adapter` (or KEDA) exposing the metric to the
   `external.metrics.k8s.io` API.
@@ -151,7 +152,9 @@ Airflow's own metadata DB is migrated by the scheduler pod
 | `transactionListener.hpa.kafkaConsumerLagThreshold` | `5000`             | scales out when avg lag > 5k records |
 | `mlTraining.schedule`                         | `0 3 * * 1` (Mon 03:00)  | `concurrencyPolicy: Forbid` |
 | `webFrontend.hpa.{min,max}Replicas`           | `2 / 6`                  |       |
-| `ingress.host`                                | `cashback.example.com`   | TLS via cert-manager + `cashback-tls` secret |
+| `ingress.host`                                | `cashback.example.com`   | the only public host: UI and API |
+| `ingress.tls.secretName`                      | `cashback-tls`           | Secret with the certificate |
+| `ingress.tls.clusterIssuer`                   | empty                    | cert-manager's ClusterIssuer that fills that Secret and renews it; empty — you create the Secret |
 | `networkPolicy.enabled`                       | `true`                   | default-deny baseline + scrape allow |
 | `networkPolicy.egress.{cidrs,ports}`          | any address, known ports | narrow the CIDRs to your datastores; add their ports if they differ |
 | `etlWorker.env`                               | `{}`                     | extra Airflow variables, e.g. `AIRFLOW_HISTORY_DAYS` (runs and task logs older than 30 days are deleted) |
@@ -207,16 +210,32 @@ from `demoDatastores.tlsSecret`, a Secret with `tls.crt` and `tls.key`
 
 ## Routing
 
-One host, three Ingress objects, because annotations apply to a whole object:
+One host, four Ingress objects, because annotations apply to a whole object:
 
 | Ingress    | Path | Goes to | Special |
 |------------|------|---------|---------|
-| `…-api`    | `/api/campaigns/*`, `/api/mobile/*` | campaign-manager, mobile-api | prefix cut off; `/metrics`, `/docs`, `/openapi.json` excluded |
+| `…-closed` | `/api/{campaigns,mobile}/{metrics,docs,redoc,openapi.json}` | the same service | prefix left on: no such route, 404 |
+| `…-api`    | `/api/campaigns/*`, `/api/mobile/*` | campaign-manager, mobile-api | prefix cut off, 30 s read timeout |
 | `…-events` | `/api/campaigns/events/*` | campaign-manager | 1 h read timeout, no buffering, no access log (token in the URL) |
 | `…`        | `/`  | frontend | no rewrite: with one, `/assets/*.js` returned `index.html` |
 
-Excluded paths and `/api/recommendations/` end up in the frontend's nginx,
-which answers 404. recommendation-api is internal on purpose.
+`/api/recommendations/` ends up in the frontend's nginx, which answers 404:
+recommendation-api is internal on purpose.
+
+What the chart expects from the controller:
+
+* **the longest matching path wins across all four objects** — otherwise closed
+  paths open up and the event stream gets the API's timeout and access log;
+* paths are regular expressions **without lookahead** (`(?!…)`): Traefik drops
+  a route it cannot compile, and requests silently go to the UI;
+* `proxy-body-size` is enforced — in Traefik only together with
+  `proxy-request-buffering: "on"`;
+* the client's address reaches the services: `externalTrafficPolicy: Local` on
+  the controller's Service and `campaignManager.forwardedAllowIps`.
+
+The Certificate is an object of its own. Do not add the
+`cert-manager.io/cluster-issuer` annotation: the four Ingress objects share a
+Secret, and each would claim it.
 
 ## Secrets
 
