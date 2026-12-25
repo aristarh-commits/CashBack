@@ -139,6 +139,13 @@ up() {
     log "ingress-nginx"
     kubectl apply -f "$INGRESS_MANIFEST" >/dev/null
     kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s
+    # Под готов раньше, чем до его вебхука доходят запросы: helm получил бы отказ.
+    local try
+    for try in $(seq 1 30); do
+        kubectl create ingress probe --rule="probe.local/=probe:80" --dry-run=server >/dev/null 2>&1 && break
+        [ "$try" -lt 30 ] || die "вебхук ingress-nginx не отвечает"
+        sleep 2
+    done
 
     write_secrets
     kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null

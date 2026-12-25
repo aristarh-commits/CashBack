@@ -29,7 +29,15 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
-from app import feature_eng, quarantine, reconcile, refunds, rfm_score, stages
+from app import (
+    airflow_history,
+    feature_eng,
+    quarantine,
+    reconcile,
+    refunds,
+    rfm_score,
+    stages,
+)
 from app import settings as settings_mod
 from app.ch_loader import ClickHouseLoader, SchemaMismatchError
 from app.kafka_consumer import ExtractManifest, StagingWriter
@@ -439,6 +447,7 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
         lambda staging, dsn: quarantine.count_by_kind(quarantine.open_files(staging)),
     )
     monkeypatch.setattr(stages, "succeeded", lambda stage, dsn: None)
+    monkeypatch.setattr(airflow_history, "clean", lambda *, keep: {})  # needs Airflow itself
     return load_dag(monkeypatch), {"check_kafka_lag": {"lag_per_partition": {}, "topic": topic}}
 
 
