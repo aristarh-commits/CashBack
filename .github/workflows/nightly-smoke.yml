@@ -7,9 +7,9 @@
 # пути раз в сутки и по ручному запуску.
 #
 # Набор сервисов: горячий путь без Airflow. recommendation-api грузит
-# модель только из стадии Production реестра MLflow: без неё
-# /health/ready и /recommendations отвечают 503 (mobile-api — 502), и
-# e2e невозможен. Поэтому после сида ml-training (профиль compose `ml`,
+# модель только из стадии Production реестра MLflow: без неё предложения
+# идут по популярности, а объяснений модели, которые проверяет e2e, нет.
+# Поэтому после сида ml-training (профиль compose `ml`,
 # как `make train-models`) обучает модель на данных сидера и продвигает
 # её в Production, а ModelWatcher подхватывает её за
 # MODEL_POLL_INTERVAL_SECONDS (60 с в docker-compose.yml).
@@ -124,8 +124,9 @@ jobs:
       - name: Wait for recommendation-api to load the model (/health/ready)
         run: |
           for i in $(seq 1 36); do
-            if curl -sf http://localhost:8001/health/ready; then
-              echo; echo "recommendation-api ready"; exit 0
+            # Готов сервис и без модели (первый запуск системы) — ждём её саму.
+            if curl -sf http://localhost:8001/health/ready | grep -E '"model_loaded": ?true'; then
+              echo "model loaded"; exit 0
             fi
             echo "waiting for the model ($i/36)"; sleep 5
           done
