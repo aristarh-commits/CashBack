@@ -29,6 +29,9 @@ what should have been paid and was not goes to ``unpaid_purchases`` (Postgres).
 Findings do not fail the run — campaign_manager exports their number and
 Prometheus alerts on it.
 
+``rank_categories`` counts the buyers of every category (``category_popularity``,
+Postgres): recommendation_api shows offers to new customers in that order.
+
 Every stage ends by noting that it succeeded (``etl_stage_success``, Postgres).
 Prometheus alerts when a note is older than a nightly run allows, whether the
 stage failed, was never reached or the whole run did not start.
@@ -307,7 +310,26 @@ def cashback_daily_etl() -> None:
         stages.succeeded("features", cfg.postgres_dsn)
         return changed
 
-    # ---------- 5c) purchases that should have been paid --------------
+    # ---------- 5c) what customers buy: order for the new ones --------
+    @task(on_failure_callback=_alert_on_failure)
+    def rank_categories(_loaded: dict, _refunds: int) -> int:
+        import clickhouse_connect
+        from app import popularity, stages
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        ch = clickhouse_connect.get_client(
+            host=cfg.clickhouse_host,
+            port=cfg.clickhouse_http_port,
+            username=cfg.clickhouse_user,
+            password=cfg.clickhouse_password,
+            database=cfg.clickhouse_db,
+        )
+        categories = popularity.update(ch, cfg.postgres_dsn, window_days=cfg.rfm_window_days)
+        stages.succeeded("popularity", cfg.postgres_dsn)
+        return categories
+
+    # ---------- 5d) purchases that should have been paid --------------
     @task(on_failure_callback=_alert_on_failure)
     def find_unpaid_purchases(_loaded: dict) -> dict:
         import clickhouse_connect
@@ -424,7 +446,9 @@ def cashback_daily_etl() -> None:
     manifest = extract_transactions(lag)
     cleansed = validate_and_cleanse(manifest)
     loaded = load_to_clickhouse(cleansed)
-    update_rfm_scores(compute_rfm_features(loaded, load_refunds()))
+    refunds_loaded = load_refunds()
+    update_rfm_scores(compute_rfm_features(loaded, refunds_loaded))
+    rank_categories(loaded, refunds_loaded)
     find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
     note_load(committed)

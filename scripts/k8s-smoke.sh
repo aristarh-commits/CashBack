@@ -439,7 +439,7 @@ PY
 }
 
 check_etl() {
-    local run state lost findings started overdue token
+    local run state lost findings started overdue token popular
     forward "$NS" "$FULL-postgres" 15432:5432
     forward "$NS" "$FULL-clickhouse" 18123:8123
     lost=$(lose_accrual)
@@ -535,6 +535,18 @@ loaded = int(urllib.request.urlopen(request, timeout=30).read())
 print(f"возвраты: {recorded} в Postgres, {loaded} в ClickHouse")
 raise SystemExit(not recorded or recorded != loaded)
 PY
+
+    # Порядок категорий для новых клиентов посчитан по покупкам, и сервис выдачи
+    # его перечитал (раз в минуту; порядок из кода с демо-покупками не совпадает).
+    log "популярность категорий: ETL посчитал, recommendation-api подхватил"
+    for _ in $(seq 1 18); do
+        popular=$(k logs -l app.kubernetes.io/component=recommendation-api --tail=-1 |
+            grep popular_categories_updated | tail -1 || true)
+        [ -z "$popular" ] || break
+        sleep 5
+    done
+    [ -n "$popular" ] || die "recommendation-api не подхватил популярность категорий"
+    printf '%s\n' "$popular"
 
     # Ночная сверка — задача этого же DAG'а. Остальные демо-данные начислены по
     # правилам движка: находка — только потерянное начисление, его и платим.

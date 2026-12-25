@@ -18,7 +18,12 @@ import faiss
 import numpy as np
 import pandas as pd
 import pytest
-from app.candidate_gen import NOT_OFFERED_MCC, CandidateGenerator, latest_finished_run_id
+from app.candidate_gen import (
+    NOT_OFFERED_MCC,
+    POPULAR_FALLBACK,
+    CandidateGenerator,
+    latest_finished_run_id,
+)
 from app.model_registry import LoadedModel, ModelWatcher, model_feature_names
 
 
@@ -263,3 +268,33 @@ def test_alcohol_tobacco_and_gambling_are_never_candidates(tmp_path):
         found = gen.retrieve("u1", k=k)
         assert len(found) == k and set(found) <= offered
     assert not set(NOT_OFFERED_MCC) & set(gen.popular(k=100))
+
+
+def test_popular_categories_follow_the_number_of_buyers():
+    """Меняется только порядок: набор категорий — те, что умеем предлагать."""
+    gen = CandidateGenerator()
+    default = gen.popular(k=100)
+    assert default == list(POPULAR_FALLBACK)
+
+    bought = {"7011": 900, "5411": 800, "5942": 800, "4900": 5000, "5921": 5000}
+    assert gen.set_buyers(bought) is True
+    ranked = gen.popular(k=100)
+    # Поровну — по порядку из кода; ЖКХ (4900) не предлагаем, алкоголь (5921) — никому.
+    assert ranked[:3] == ["7011", "5411", "5942"]
+    assert ranked[3:] == [m for m in default if m not in ("7011", "5411", "5942")]
+    assert gen.retrieve("new", k=2) == ["7011", "5411"]
+    assert gen.set_buyers(bought) is False  # то же самое — не изменение
+
+    assert gen.set_buyers({}) is True  # ETL ещё не считал
+    assert gen.popular(k=100) == default
+
+
+async def test_unread_popularity_keeps_the_order():
+    class NoTable:
+        def connect(self):
+            raise ConnectionRefusedError(111, "postgres is down")
+
+    gen = CandidateGenerator()
+    gen.set_buyers({"7011": 1})
+    assert await gen.refresh_popular(NoTable()) is False
+    assert gen.popular(k=1) == ["7011"]
