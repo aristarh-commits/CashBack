@@ -9,12 +9,14 @@ Redis, Postgres и ClickHouse подключаются лениво, поэто�
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import types
 
 import aiokafka
 import pytest
 from app.config import get_settings
 from app.main import create_app
-from app.model_registry import ModelWatcher
+from app.model_registry import MODEL_MISSING, ModelWatcher, export_model_missing
 from httpx import ASGITransport, AsyncClient
 
 MODEL = "unit_ranker"
@@ -114,7 +116,7 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
 
     assert _Producer.made[0].stopped
     leftovers = {t.get_name() for t in asyncio.all_tasks()}
-    assert not leftovers & {"model-watcher", "retrieval-watcher", "popular-watcher"}
+    assert not leftovers & {"model-watcher", "retrieval-watcher", "postgres-watcher"}
 
 
 @pytest.mark.parametrize(("level", "printed"), [("INFO", False), ("DEBUG", True)])
@@ -169,6 +171,62 @@ async def test_unanswered_registry_is_not_a_first_launch(env, monkeypatch):
     await w.start()
     assert not w.loaded and not w.no_model_yet
     await w.stop()
+
+
+class _History:
+    """Postgres, у которого спрашивают одно: показывала ли предложения модель."""
+
+    def __init__(self, served: bool | None) -> None:
+        self.served, self.asked = served, 0
+
+    @contextlib.asynccontextmanager
+    async def connect(self):
+        self.asked += 1
+        if self.served is None:
+            raise ConnectionRefusedError(111, "postgres is down")
+        yield self
+
+    async def execute(self, _sql):
+        return types.SimpleNamespace(scalar=lambda: self.served)
+
+
+async def test_missing_model_is_told_from_the_first_launch(env):
+    """Рабочую версию убрали из реестра. Загруженная модель работает дальше, а новая
+    копия сервиса перешла бы на популярное молча: об этом говорит метрика алерта."""
+    from mlflow.tracking import MlflowClient
+
+    async def _missing(watcher: ModelWatcher, history: _History) -> float:
+        await export_model_missing(watcher, history)  # type: ignore[arg-type]
+        return MODEL_MISSING._value.get()
+
+    async def _started() -> ModelWatcher:
+        w = ModelWatcher(env, MODEL)
+        await w._refresh()
+        return w
+
+    # Первый запуск: реестр пуст, но и модели ещё не было.
+    assert await _missing(await _started(), _History(served=False)) == 0
+
+    version = await asyncio.to_thread(_publish, env)
+    running, history = await _started(), _History(served=True)
+    assert await _missing(running, history) == 0
+
+    client = MlflowClient(env)
+    client.transition_model_version_stage(MODEL, version, "Archived")
+    await running._refresh()
+    assert running.version == version and not running.no_model_yet
+    assert await _missing(running, history) == 1
+    assert history.asked == 0  # модель в реестре была: спрашивать незачем
+
+    fresh = await _started()
+    assert fresh.no_model_yet
+    assert await _missing(fresh, history) == 1
+    assert await _missing(fresh, _History(served=None)) == 1  # не знаем — не гасим
+
+    client.transition_model_version_stage(MODEL, version, "Production")
+    await fresh._refresh()
+    assert fresh.version == version
+    assert await _missing(fresh, history) == 0
 
 
 async def test_registry_failure_keeps_the_loaded_model(env):

@@ -199,6 +199,21 @@ groups:
             «Переобучение модели». Гаснет после удачного обучения или ручного
             промоушена.
 
+      - alert: ProductionModelMissing
+        # Новая версия вытесняет прежнюю одним действием: реестр без Production —
+        # не смена модели.
+        expr: max(ml_production_model_missing) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Рабочая модель рекомендаций пропала из реестра MLflow"
+          description: >-
+            Копии recommendation_api, которые успели её загрузить, работают на
+            ней, но после перезапуска каждая молча перейдёт на популярные
+            категории. Не перезапускайте их и верните версию — README, раздел
+            «Переобучение модели».
+
   - name: cashback-liveness
     rules:
       - alert: SchedulerJobOverdue

@@ -12,11 +12,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from prometheus_client import Gauge
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
 log = logging.getLogger(__name__)
 
 # Тег версии, который ставит ml_training при промоушене (B44): какая версия
 # была Production до неё — предшественник для holdout (B41).
 PREVIOUS_TAG = "previous_production_version"
+
+# По ней срабатывает алерт ProductionModelMissing.
+MODEL_MISSING = Gauge(
+    "ml_production_model_missing",
+    "The registry has no Production version although a model has already served customers (1 - yes)",
+)
+_SERVED_SQL = text("SELECT EXISTS (SELECT 1 FROM recommendations WHERE model_version IS NOT NULL)")
 
 
 @dataclass
@@ -114,6 +125,11 @@ class ModelWatcher:
         без неё. Недоступный реестр и версия, которая не загрузилась, — другое:
         модель есть, и показывать вместо неё популярное нельзя."""
         return self._loaded is None and self._registry_empty
+
+    @property
+    def registry_empty(self) -> bool:
+        """Последний ответ реестра — Production-версии нет."""
+        return self._registry_empty
 
     @property
     def version(self) -> str | None:
@@ -290,6 +306,26 @@ class ModelWatcher:
             f"model version {version.version}: feature columns unknown "
             "(no names in the model, no usable training_fingerprint.json)"
         )
+
+
+async def export_model_missing(watcher: ModelWatcher, db_engine: AsyncEngine) -> None:
+    """Обновляет ``ml_production_model_missing``.
+
+    Пустой реестр до первого обучения — обычное дело (``no_model_yet``), а после
+    него — авария: новые копии сервиса молча перейдут на популярные категории.
+    Различает их история показов в Postgres: она переживёт и потерю всей базы
+    MLflow. Не прочиталась — остаётся прежнее значение."""
+    missing = watcher.registry_empty
+    if missing and not watcher.loaded:  # загруженная модель — сама доказательство
+        try:
+            async with db_engine.connect() as conn:
+                missing = bool((await conn.execute(_SERVED_SQL)).scalar())
+        except Exception as exc:  # noqa: BLE001
+            log.warning("served_models_check_failed: %s", exc)
+            return
+    if missing:
+        log.warning("production_model_missing serving_version=%s", watcher.version)
+    MODEL_MISSING.set(missing)
 
 
 def model_feature_names(model) -> list[str]:
