@@ -32,6 +32,7 @@ from aiokafka import AIOKafkaConsumer, TopicPartition
 from app import (
     airflow_history,
     feature_eng,
+    popularity,
     quarantine,
     reconcile,
     refunds,
@@ -440,6 +441,7 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
     monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
+    monkeypatch.setattr(popularity, "update", lambda ch, dsn, *, window_days: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {})
     monkeypatch.setattr(
         quarantine,

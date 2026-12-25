@@ -20,6 +20,7 @@ from app import (
     airflow_history,
     feature_eng,
     kafka_consumer,
+    popularity,
     quarantine,
     reconcile,
     refunds,
@@ -68,6 +69,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
+    monkeypatch.setattr(popularity, "update", lambda ch, dsn, *, window_days: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
     monkeypatch.setattr(
         quarantine,
@@ -197,7 +199,8 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
 
 def test_features_wait_for_the_refunds(nodes, env, monkeypatch):
     """Without them returned purchases would be back in the features for a day."""
-    assert nodes["compute_rfm_features"].upstream() == {"load_to_clickhouse", "load_refunds"}
+    for task_id in ("compute_rfm_features", "rank_categories"):
+        assert nodes[task_id].upstream() == {"load_to_clickhouse", "load_refunds"}
     env.kafka.batches = [_batch(_records(2))]
 
     def boom(_ch, _dsn):
@@ -205,9 +208,36 @@ def test_features_wait_for_the_refunds(nodes, env, monkeypatch):
 
     monkeypatch.setattr(refunds, "load_refunds", boom)
     _results, failed = _run(nodes, LAG)
-    assert failed == {"load_refunds", "compute_rfm_features", "update_rfm_scores"}
-    assert set(env.stages) == set(stages.STAGES) - {"features"}
+    assert failed == {
+        "load_refunds",
+        "compute_rfm_features",
+        "update_rfm_scores",
+        "rank_categories",
+    }
+    assert set(env.stages) == set(stages.STAGES) - {"features", "popularity"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
+
+
+def test_categories_are_ranked_over_the_feature_window(nodes, env, monkeypatch):
+    calls = []
+
+    def _update(ch, dsn, *, window_days):
+        calls.append((ch, dsn, window_days))
+        return 19
+
+    monkeypatch.setattr(popularity, "update", _update)
+    results, failed = _run(nodes, LAG)
+    assert failed == set() and results["rank_categories"] == 19
+    assert calls == [(env.ch, env.cfg.postgres_dsn, 90)]
+
+    def boom(*_a, **_kw):  # e.g. migration 027 is not there yet
+        raise RuntimeError("no table")
+
+    env.stages.clear()
+    monkeypatch.setattr(popularity, "update", boom)
+    _results, failed = _run(nodes, LAG)
+    assert failed == {"rank_categories"}
+    assert set(env.stages) == set(stages.STAGES) - {"popularity"}
 
 
 def test_reconciliation_runs_after_the_load_even_when_nothing_was_loaded(nodes, env, monkeypatch):
@@ -386,7 +416,7 @@ def test_failed_report_or_cleanup_is_not_noted(nodes, env, monkeypatch):
     monkeypatch.setattr(airflow_history, "clean", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"report_quarantine", "clean_staging", "clean_airflow_history"}
-    assert set(env.stages) == {"load", "features", "reconcile"}
+    assert set(env.stages) == {"load", "features", "popularity", "reconcile"}
 
 
 def test_postgres_outage_does_not_stop_the_load(nodes, env, monkeypatch):

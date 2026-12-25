@@ -785,7 +785,7 @@ async def test_etl_stage_metric_is_the_time_of_the_last_success(stack):
 
     e = stack.engine
     # ETL ещё не запускался: отсчёт идёт от миграции, а не с пустого места.
-    assert await scheduling.export_etl_stages(e) == 6
+    assert await scheduling.export_etl_stages(e) == 7
     assert time.time() - 3600 < _at("load") <= time.time() + 60
 
     await _sql(

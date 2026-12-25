@@ -114,7 +114,7 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
 
     assert _Producer.made[0].stopped
     leftovers = {t.get_name() for t in asyncio.all_tasks()}
-    assert not leftovers & {"model-watcher", "retrieval-watcher"}
+    assert not leftovers & {"model-watcher", "retrieval-watcher", "popular-watcher"}
 
 
 @pytest.mark.parametrize(("level", "printed"), [("INFO", False), ("DEBUG", True)])

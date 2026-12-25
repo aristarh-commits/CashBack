@@ -9,7 +9,8 @@ returns the top-``k`` MCC codes whose item-embedding has the highest
 inner product with the user's user-embedding.
 
 A safe fall-back returns the ``POPULAR_FALLBACK`` MCC list for users not
-seen during SVD++ training.
+seen during SVD++ training, ordered by how many of the bank's customers buy in
+each category (``category_popularity``, counted by the nightly ETL).
 """
 
 from __future__ import annotations
@@ -18,11 +19,14 @@ import asyncio
 import logging
 import os
 import tempfile
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import faiss
 import numpy as np
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 log = logging.getLogger(__name__)
 
@@ -32,8 +36,11 @@ log = logging.getLogger(__name__)
 # (test_reference_mcc_vocabulary there compares the three).
 NOT_OFFERED_MCC: tuple[str, ...] = ("5921", "5993", "7995")
 
-# Default popular MCC fallback — overlaps with the explicit weights in the
-# TX simulator so cold-start users get a reasonable list out of the box.
+_BUYERS_SQL = text("SELECT mcc_code, buyers FROM category_popularity")
+
+# What cold-start users are offered. The order is only a default: it holds until
+# the nightly ETL has counted the buyers, and between categories with as many.
+# It overlaps with the explicit weights in the TX simulator.
 POPULAR_FALLBACK: tuple[str, ...] = (
     "5411",
     "5812",
@@ -66,6 +73,7 @@ class CandidateGenerator:
         self._index: faiss.Index | None = None
         self._user_to_idx: dict[str, int] = {}
         self._items: list[str] = []
+        self._offerable: tuple[str, ...] = popular
         self._popular: tuple[str, ...] = popular
         self._loaded: bool = False
         self._run_id: str | None = None
@@ -168,6 +176,29 @@ class CandidateGenerator:
             return False
 
     # ------------------------------------------------------------------
+    def set_buyers(self, buyers: Mapping[str, int]) -> bool:
+        """Order the popular list by the number of buyers; True if it changed.
+
+        Only the order: a category bought by everyone but unknown to the
+        campaign directory must not push out one that can be offered."""
+        ranked = tuple(sorted(self._offerable, key=lambda mcc: -buyers.get(mcc, 0)))
+        changed = ranked != self._popular
+        self._popular = ranked
+        return changed
+
+    async def refresh_popular(self, db_engine: AsyncEngine) -> bool:
+        """Read the counts of the last nightly ETL; on any error keep the order."""
+        try:
+            async with db_engine.connect() as conn:
+                rows = (await conn.execute(_BUYERS_SQL)).all()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("popular_categories_refresh_failed: %s", exc)
+            return False
+        changed = self.set_buyers({row.mcc_code: row.buyers for row in rows})
+        if changed:
+            log.info("popular_categories_updated top=%s", ",".join(self._popular[:5]))
+        return changed
+
     def popular(self, k: int = 20) -> list[str]:
         """Popular MCCs, most popular first — the cold-start list (B30)."""
         return list(self._popular[:k])
@@ -208,19 +239,14 @@ def latest_finished_run_id(mlflow_client: Any, experiment: str) -> str | None:
     return runs[0].info.run_id if runs else None
 
 
-async def watch_retrieval(
-    candidate_gen: CandidateGenerator,
-    mlflow_client: Any,
-    experiment: str,
-    *,
-    interval: float,
-    stop: asyncio.Event,
+async def watch(
+    refresh: Callable[[], Awaitable[Any]], *, interval: float, stop: asyncio.Event
 ) -> None:
-    """Poll for a newer finished SVD++ run until ``stop`` is set."""
+    """Call ``refresh`` every ``interval`` seconds until ``stop`` is set."""
     while not stop.is_set():
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
             return
         except TimeoutError:
             pass
-        await candidate_gen.refresh(mlflow_client, experiment)
+        await refresh()

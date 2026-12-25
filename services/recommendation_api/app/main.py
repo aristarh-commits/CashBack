@@ -20,7 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.api import health as health_router
 from app.api import recommendations as recommendations_router
 from app.bre.engine import BusinessRulesEngine
-from app.candidate_gen import CandidateGenerator, watch_retrieval
+from app.candidate_gen import CandidateGenerator, watch
 from app.config import Settings, get_settings
 from app.connections import LazyClickHouse, ProducerConnector, clickhouse_factory
 from app.feature_store import FeatureStoreClient
@@ -138,9 +138,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await model_watcher.start()
 
+    # ---- Popular categories: the ETL recounts them every night -------
+    stop_watching = asyncio.Event()
+
+    async def _refresh_popular() -> None:
+        await candidate_gen.refresh_popular(db_engine)
+
+    async def _watch_popular() -> None:
+        # The first read is here and not in the start-up: the default order is
+        # good enough to serve while Postgres is slow or down.
+        await _refresh_popular()
+        await watch(
+            _refresh_popular, interval=settings.model_poll_interval_seconds, stop=stop_watching
+        )
+
+    watchers = [asyncio.create_task(_watch_popular(), name="popular-watcher")]
+
     # ---- SVD++ embeddings: latest finished run, then poll (B41) ------
-    retrieval_stop = asyncio.Event()
-    retrieval_task: asyncio.Task | None = None
     try:
         import mlflow
         from mlflow.tracking import MlflowClient
@@ -150,15 +164,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await candidate_gen.refresh(mc, settings.retrieval_experiment)
         if not candidate_gen.loaded:
             log.warning("candidate_gen_running_with_popular_fallback_only")
-        retrieval_task = asyncio.create_task(
-            watch_retrieval(
-                candidate_gen,
-                mc,
-                settings.retrieval_experiment,
-                interval=settings.model_poll_interval_seconds,
-                stop=retrieval_stop,
-            ),
-            name="retrieval-watcher",
+        watchers.append(
+            asyncio.create_task(
+                watch(
+                    lambda: candidate_gen.refresh(mc, settings.retrieval_experiment),
+                    interval=settings.model_poll_interval_seconds,
+                    stop=stop_watching,
+                ),
+                name="retrieval-watcher",
+            )
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("candidate_gen_init_failed", error=str(exc))
@@ -197,11 +211,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         log.info("shutting_down")
         await model_watcher.stop()
-        retrieval_stop.set()
-        if retrieval_task is not None:
-            retrieval_task.cancel()
+        stop_watching.set()
+        for task in watchers:
+            task.cancel()
             try:
-                await retrieval_task
+                await task
             except (asyncio.CancelledError, Exception):
                 pass
         await producer_connector.stop()

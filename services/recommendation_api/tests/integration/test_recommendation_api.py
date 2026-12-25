@@ -380,6 +380,7 @@ async def stack(pg_dsn, redis_container, kafka_bootstrap, mlflow_uri):
         "RECOMMENDATIONS_TOPIC": TOPIC,
         "MLFLOW_TRACKING_URI": mlflow_uri,
         "MODEL_NAME": MODEL_NAME,
+        "MODEL_POLL_INTERVAL_SECONDS": "1",
         "HOLDOUT_ENABLED": "false",
         # ClickHouse не нужен: признаки лежат в Redis (горячий путь).
         "CLICKHOUSE_HOST": "127.0.0.1",
@@ -895,6 +896,45 @@ async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     resp = await _call(client, f"/recommendations/{unknown}/explain", CAMPAIGN_MANAGER)
     assert resp.status_code == 404
     assert "feature store" in resp.json()["detail"]
+
+
+async def test_new_customers_see_first_what_the_bank_customers_buy(stack, client):
+    """Порядок считает ночной ETL (category_popularity), сервис подхватывает его сам."""
+    from app.candidate_gen import POPULAR_FALLBACK
+    from sqlalchemy import text
+
+    unknown = await _seed_user(stack, with_features=False)
+
+    async def _order() -> list[str]:
+        resp = await _call(client, f"/recommendations/{unknown}?top_k=20", MOBILE)
+        assert resp.status_code == 200, resp.text
+        return [it["mcc_code"] for it in resp.json()["recommendations"]]
+
+    async def _set(rows: list[dict]) -> None:
+        async with stack["engine"].begin() as conn:
+            await conn.execute(text("DELETE FROM category_popularity"))
+            if rows:
+                await conn.execute(
+                    text("INSERT INTO category_popularity (mcc_code, buyers) VALUES (:mcc, :n)"),
+                    rows,
+                )
+
+    async def _until_order(expected: list[str]) -> None:
+        for _ in range(50):
+            if stack["app"].state.candidate_gen.popular(100)[: len(expected)] == expected:
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError(stack["app"].state.candidate_gen.popular(100))
+
+    offered = [m for m in POPULAR_FALLBACK if m in CAMPAIGN_MCCS]
+    ranked = offered[::-1]
+    try:
+        await _set([{"mcc": m, "n": 100 - i} for i, m in enumerate(ranked)])
+        await _until_order(ranked)
+        assert await _order() == ranked
+    finally:
+        await _set([])
+        await _until_order(list(POPULAR_FALLBACK))
 
 
 async def test_concurrent_serving_shows_each_offer_once(stack, client):
