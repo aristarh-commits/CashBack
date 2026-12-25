@@ -24,7 +24,7 @@ from app.candidate_gen import CandidateGenerator, watch
 from app.config import Settings, get_settings
 from app.connections import LazyClickHouse, ProducerConnector, clickhouse_factory
 from app.feature_store import FeatureStoreClient
-from app.model_registry import ModelWatcher
+from app.model_registry import ModelWatcher, export_model_missing
 
 log = structlog.get_logger("app.main")
 
@@ -138,21 +138,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await model_watcher.start()
 
-    # ---- Popular categories: the ETL recounts them every night -------
+    # ---- Popular categories (the ETL recounts them every night) and the
+    #      metric of the alert that the working model is gone -----------
     stop_watching = asyncio.Event()
 
-    async def _refresh_popular() -> None:
+    async def _read_postgres() -> None:
         await candidate_gen.refresh_popular(db_engine)
+        await export_model_missing(model_watcher, db_engine)
 
-    async def _watch_popular() -> None:
+    async def _watch_postgres() -> None:
         # The first read is here and not in the start-up: the default order is
         # good enough to serve while Postgres is slow or down.
-        await _refresh_popular()
+        await _read_postgres()
         await watch(
-            _refresh_popular, interval=settings.model_poll_interval_seconds, stop=stop_watching
+            _read_postgres, interval=settings.model_poll_interval_seconds, stop=stop_watching
         )
 
-    watchers = [asyncio.create_task(_watch_popular(), name="popular-watcher")]
+    watchers = [asyncio.create_task(_watch_postgres(), name="postgres-watcher")]
 
     # ---- SVD++ embeddings: latest finished run, then poll (B41) ------
     try:

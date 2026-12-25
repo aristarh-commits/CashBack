@@ -36,12 +36,14 @@ Marked ``integration`` — the unit gate runs with ``-m "not integration"``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+import types
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -935,6 +937,36 @@ async def test_new_customers_see_first_what_the_bank_customers_buy(stack, client
     finally:
         await _set([])
         await _until_order(list(POPULAR_FALLBACK))
+
+
+async def test_history_of_offers_tells_a_missing_model_from_the_first_launch(stack, user_id):
+    """Пустой реестр — авария, только если предложения уже показывала модель."""
+    from app.model_registry import MODEL_MISSING, export_model_missing
+    from sqlalchemy import text
+
+    empty_registry = types.SimpleNamespace(registry_empty=True, loaded=False, version=None)
+    async with stack["engine"].connect() as conn, conn.begin() as tx:
+
+        @contextlib.asynccontextmanager
+        async def same_transaction():
+            yield conn
+
+        engine = types.SimpleNamespace(connect=same_transaction)
+        await conn.execute(text("UPDATE recommendations SET model_version = NULL"))
+        await conn.execute(
+            text(
+                "INSERT INTO recommendations (user_id, campaign_id, mcc_code, model_score, "
+                "expires_at) VALUES (:uid, :cid, :mcc, 0, now() + interval '1 day')"
+            ),
+            {"uid": user_id, "cid": stack["campaigns"][CAMPAIGN_MCCS[0]], "mcc": CAMPAIGN_MCCS[0]},
+        )
+        await export_model_missing(empty_registry, engine)
+        assert MODEL_MISSING._value.get() == 0
+
+        await conn.execute(text("UPDATE recommendations SET model_version = '1'"))
+        await export_model_missing(empty_registry, engine)
+        assert MODEL_MISSING._value.get() == 1
+        await tx.rollback()
 
 
 async def test_concurrent_serving_shows_each_offer_once(stack, client):
