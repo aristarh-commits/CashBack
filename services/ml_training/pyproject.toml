@@ -17,6 +17,9 @@ dependencies = [
     "lightgbm==4.3.*",
     "scikit-learn==1.5.*",
     "mlflow==2.13.*",
+    # Сам сервис в S3 не ходит: на этом образе работает сервер MLflow из чарта
+    # (mlflow.enabled), модели он хранит в S3.
+    "boto3>=1.36",
     "shap==0.45.*",
     "pandas>=2.1.0",
     "numpy>=1.26.0,<2.0",

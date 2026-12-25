@@ -1,0 +1,15 @@
+{{- $name := "mlflow" -}}
+{{- if .Values.mlflow.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cashback.componentName" (dict "root" . "name" $name) }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" $name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - { name: http, port: 5000, targetPort: http, protocol: TCP }
+  selector:
+    {{- include "cashback.componentSelector" (dict "root" . "component" $name) | nindent 4 }}
+{{- end }}

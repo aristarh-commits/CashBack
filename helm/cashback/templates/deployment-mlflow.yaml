@@ -1,0 +1,104 @@
+{{- $svc := .Values.mlflow -}}
+{{- $name := "mlflow" -}}
+{{- if $svc.enabled }}
+{{- if include "cashback.demoStore" (dict "root" . "store" "mlflow" "name" $name) }}
+{{- fail "mlflow.enabled and demoDatastores.mlflow.enabled are two MLflow servers: turn one off" }}
+{{- end }}
+{{- if not (hasPrefix "s3://" $svc.artifactsDestination) }}
+{{- fail "mlflow.artifactsDestination is required with mlflow.enabled=true: s3://<bucket>/<path>" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cashback.componentName" (dict "root" . "name" $name) }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" $name) | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      {{- include "cashback.componentSelector" (dict "root" . "component" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cashback.commonLabels" (dict "root" . "component" $name) | nindent 8 }}
+      annotations:
+        {{- include "cashback.configChecksum" . | nindent 8 }}
+    spec:
+      {{- include "cashback.podDefaults" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.global.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          # The trainer's image: it has the server, and of the version that
+          # writes the models.
+          image: {{ include "cashback.image" (dict "root" . "name" "ml-training" "image" $svc.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["mlflow", "server"]
+          args:
+            - --host=0.0.0.0
+            - --port=5000
+            - --workers=2
+            # Clients send and get models through the server, without S3 keys.
+            - --serve-artifacts
+          ports:
+            - { containerPort: 5000, name: http, protocol: TCP }
+          envFrom:
+            - secretRef: { name: {{ include "cashback.mlflowSecretName" . }} }
+          env:
+            - name: MLFLOW_ARTIFACTS_DESTINATION
+              value: {{ $svc.artifactsDestination | quote }}
+            # A worker is killed after 30 s by default, a large model on its
+            # way to S3 may take longer.
+            - name: MLFLOW_GUNICORN_OPTS
+              value: --timeout 300
+            # uid 1000 has no home directory in the image.
+            - name: HOME
+              value: /tmp
+            {{- with $svc.s3.region }}
+            - name: AWS_DEFAULT_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $svc.s3.endpointUrl }}
+            - name: MLFLOW_S3_ENDPOINT_URL
+              value: {{ . | quote }}
+            # New boto3 adds checksums that only AWS itself is sure to accept.
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: when_required
+            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+              value: when_required
+            {{- end }}
+            {{- with include "cashback.postgresTlsEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          # By port: both workers may be busy with models for a while.
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # Models pass through here on their way.
+            - { name: tmp, mountPath: /tmp }
+            {{- with include "cashback.datastoreCaMount" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- with include "cashback.datastoreCaVolume" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
+{{- end }}

@@ -65,11 +65,14 @@ config:
   kafkaSecurityProtocol: PLAINTEXT
   kafkaSaslMechanism: SCRAM-SHA-512   # SCRAM-SHA-256, PLAIN
   schemaRegistryUrl: http://schema-registry:8081   # https:// — TLS
-  mlflowTrackingUri: http://mlflow:5000
+  mlflowTrackingUri: http://mlflow:5000   # your own server; ignored with mlflow.enabled
   pushgatewayUrl: ""           # empty: http://pushgateway:9091; a failed push is only logged
   # Airflow's metadata DB: its own database and role on the same Postgres.
   airflowPostgresDb: airflow
   airflowPostgresUser: airflow
+  # The same for MLflow, with mlflow.enabled.
+  mlflowPostgresDb: mlflow
+  mlflowPostgresUser: mlflow
   # Topics must exist unless the broker creates them (README → Kafka topics).
   kafkaTopicTransactions: transactions.raw
   kafkaTopicRefunds: transactions.refunds   # created by the listener unless it exists
@@ -120,6 +123,10 @@ secrets:
   airflowPostgresPassword: ""
   airflowSecretKey: ""
   airflowAdminPassword: ""
+  # Required with mlflow.enabled: password of its Postgres role and the S3 key.
+  mlflowPostgresPassword: ""
+  mlflowS3AccessKey: ""
+  mlflowS3SecretKey: ""
   fcmToken: ""
 
 # ---- DB migrations ---------------------------------------------------
@@ -306,6 +313,28 @@ mlTraining:
   # also when a gate refuses (JSON says why), non-zero on errors.
   command: ["python", "-m", "app.cli", "train-all"]
   env: {}                        # e.g. ML_MIN_CV_AUC: "0.7" — AUC floor (default 0.5)
+
+# ---- MLflow ----------------------------------------------------------
+# The model registry inside the release: metadata in Postgres
+# (config.mlflowPostgresDb), models in S3-compatible storage. It has no login
+# of its own, so it gets no Ingress. Off — the services use your server at
+# config.mlflowTrackingUri.
+mlflow:
+  enabled: false
+  image:
+    repository: ""               # defaults to {image.registry}/{image.repository}/ml-training
+    tag: ""
+  replicas: 1                    # training and starting pods need it, serving does not
+  artifactsDestination: ""       # required: s3://<bucket>/<path>
+  s3:
+    endpointUrl: ""              # empty — AWS; e.g. https://storage.yandexcloud.net
+    region: ""
+  resources:
+    requests: { cpu: "100m", memory: "768Mi" }
+    limits:   { cpu: "1000m", memory: "1536Mi" }
+  # S3 certificate of your own CA, given in config.datastoreCaCert:
+  #   AWS_CA_BUNDLE: /etc/cashback/datastore-ca/ca.crt
+  env: {}
 
 # ---- Frontend (web) -------------------------------------------------
 webFrontend:

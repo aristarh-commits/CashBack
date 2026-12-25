@@ -5,7 +5,8 @@
 #   scripts/k8s-smoke.sh            # up, затем test; кластер остаётся
 #   scripts/k8s-smoke.sh up         # кластер, образы, Traefik, релиз
 #   scripts/k8s-smoke.sh test       # данные, модель, e2e, upgrade, ingress, ETL;
-#                                   # в конце релиз остаётся на HTTPS
+#                                   # в конце релиз остаётся на HTTPS и на
+#                                   # MLflow с Postgres и S3
 #   scripts/k8s-smoke.sh down       # удалить кластер и каталог с секретами
 #
 # Нужны docker, kind, kubectl, helm, python3; для test — ещё
@@ -100,6 +101,7 @@ helm_release() {
     [ -n "${K8S_SMOKE_VALUES:-}" ] && args+=(-f "$K8S_SMOKE_VALUES")
     args+=(--set backup.enabled=true --set backup.existingClaim=backups)
     [ -f "$STATE/tls.yaml" ] && args+=(-f "$STATE/tls.yaml")
+    [ -f "$STATE/mlflow.yaml" ] && args+=(-f "$STATE/mlflow.yaml")
     helm upgrade --install "$RELEASE" helm/cashback "${args[@]}" "$@" >/dev/null
 }
 
@@ -276,6 +278,11 @@ seed_and_train() {
     log "демо-данные"
     python3 scripts/seed_demo_data.py --users 200 --tx-per-user 20
     check_first_launch
+    train_model
+    k rollout status "deploy/$FULL-recommendation-api" --timeout=300s
+}
+
+train_model() {
     local job
     job="train-$(date +%s)"
     log "обучение модели (Job $job из CronJob)"
@@ -295,7 +302,6 @@ outcome = cur.fetchone()[0]
 print(f"   исход обучения: {outcome}")
 raise SystemExit(outcome is None)
 PY
-    k rollout status "deploy/$FULL-recommendation-api" --timeout=300s
 }
 
 BASE="http://$HOST:18080"
@@ -816,6 +822,81 @@ PY
 
 # HTTPS включают на работающем релизе. Сертификат cert-manager получает у Pebble —
 # тестового центра Let's Encrypt: тот проверяет домен запросом через Traefik.
+# MLflow рабочей установки (mlflow.enabled) вместо демонстрационного:
+# метаданные — в своей базе Postgres, модели — в S3. Реестр пуст, а поды
+# выдачи после обучения новые, поэтому их модель прошла весь путь:
+# обучение → MLflow → S3 → MLflow → выдача.
+check_mlflow() {
+    local ns=cashback-smoke-s3 password name pod version
+    log "MLflow рабочей установки: Postgres и S3"
+    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl -n "$ns" apply -f - >/dev/null <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: { name: s3, labels: { app: s3 } }
+spec:
+  containers:
+    - name: moto
+      image: ghcr.io/getmoto/motoserver:5.2.7
+      # Иначе из адреса s3.<namespace>.svc он берёт «s3» за имя корзины.
+      env: [{ name: S3_IGNORE_SUBDOMAIN_BUCKETNAME, value: "true" }]
+      readinessProbe: { httpGet: { path: /moto-api/, port: 5000 } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: s3 }
+spec:
+  selector: { app: s3 }
+  ports: [{ port: 5000 }]
+YAML
+    kubectl -n "$ns" wait pod/s3 --for=condition=Ready --timeout=120s >/dev/null
+    forward "$ns" s3 15001:5000
+    curl -sSf -m 10 -X PUT http://127.0.0.1:15001/models >/dev/null
+
+    if [ ! -f "$STATE/mlflow.yaml" ]; then
+        password="ml @/%:#?+$(openssl rand -hex 8)"
+        k exec -i "$FULL-postgres-0" -- sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" \
+            -d "$POSTGRES_DB" -v password="$1"' sh "$password" <<'SQL'
+CREATE ROLE mlflow LOGIN PASSWORD :'password';
+CREATE DATABASE mlflow OWNER mlflow;
+SQL
+        cat >"$STATE/mlflow.yaml" <<YAML
+demoDatastores: { mlflow: { enabled: false } }
+mlflow:
+  enabled: true
+  artifactsDestination: s3://models/mlflow
+  s3: { endpointUrl: "http://s3.$ns.svc:5000", region: ru-central1 }
+secrets:
+  mlflowPostgresPassword: "$password"
+  mlflowS3AccessKey: smoke
+  mlflowS3SecretKey: smoke-secret
+YAML
+    fi
+    helm_release --atomic --timeout 10m
+    wait_migrations
+    forward "$NS" "$FULL-postgres" 15432:5432
+    train_model
+    # Ключи S3 — только у сервера MLflow: обучению и выдаче они не нужны.
+    for name in "cronjob/$FULL-ml-training" "deploy/$FULL-recommendation-api"; do
+        k get "$name" -o yaml >"$STATE/workload.yaml"
+        ! grep -q "name: $FULL-mlflow\$" "$STATE/workload.yaml" || die "$name получил ключи S3"
+    done
+    curl -sSf -m 10 "http://127.0.0.1:15001/models?list-type=2&prefix=mlflow/" >"$STATE/s3.xml"
+    grep -q '<Key>mlflow/[^<]*/MLmodel</Key>' "$STATE/s3.xml" || die "модели нет в S3"
+    k rollout restart "deploy/$FULL-recommendation-api" >/dev/null
+    k rollout status "deploy/$FULL-recommendation-api" --timeout=300s
+    pod=$(k get pod -l app.kubernetes.io/component=recommendation-api \
+        --sort-by=.metadata.creationTimestamp -o name | tail -1)
+    for _ in $(seq 1 20); do
+        k logs "$pod" -c recommendation-api >"$STATE/reco.log"
+        version=$(grep -o 'model_refresh done version=[0-9]*' "$STATE/reco.log" | tail -1) || true
+        [ -z "$version" ] || break
+        sleep 4
+    done
+    [ -n "$version" ] || die "recommendation-api не взял модель из нового MLflow"
+    printf '   модель в S3, выдача: %s\n' "$version"
+}
+
 check_certificate() {
     local ns=cashback-smoke-acme traefik acme code
     log "сертификат HTTPS: cert-manager и проверка домена"
@@ -975,6 +1056,7 @@ PY
     check_set_aside
     check_backup
     check_monitoring
+    check_mlflow
     check_certificate
     log "готово: чарт работает"
 }

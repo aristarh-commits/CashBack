@@ -213,7 +213,11 @@ initContainers:
 {{- end -}}
 
 {{- define "cashback.mlflowTrackingUri" -}}
-{{- with include "cashback.demoStore" (dict "root" . "store" "mlflow" "name" "mlflow") }}http://{{ . }}:5000{{ else }}{{ .Values.config.mlflowTrackingUri }}{{ end -}}
+{{- if or .Values.mlflow.enabled (include "cashback.demoStore" (dict "root" . "store" "mlflow" "name" "mlflow")) -}}
+http://{{ include "cashback.componentName" (dict "root" . "name" "mlflow") }}:5000
+{{- else -}}
+{{- .Values.config.mlflowTrackingUri -}}
+{{- end -}}
 {{- end -}}
 
 {{/* A value inside a URL: a password may hold any character. */}}
@@ -233,6 +237,11 @@ initContainers:
 {{/* Airflow's metadata DB, session key and admin password: only its pods. */}}
 {{- define "cashback.airflowSecretName" -}}
 {{- printf "%s-airflow" (include "cashback.fullname" .) -}}
+{{- end -}}
+
+{{/* MLflow's metadata DB and S3 keys: only the MLflow server. */}}
+{{- define "cashback.mlflowSecretName" -}}
+{{- printf "%s-mlflow" (include "cashback.fullname" .) -}}
 {{- end -}}
 
 {{/* Auth keys live in their own Secret (B19): the shared one above is

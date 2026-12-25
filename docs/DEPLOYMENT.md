@@ -25,14 +25,18 @@
 | Что | Требования |
 |---|---|
 | Kubernetes | 1.30+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
-| Postgres 16 | две базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
+| Postgres 16 | три базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
 | ClickHouse 24.3+ | доступ по HTTPS (порт 8443) или HTTP |
 | Redis 7 | `maxmemory-policy noeviction`, сохранение на диск (AOF) |
 | Kafka 3.x и Schema Registry | три брокера; вход по паролю — SCRAM или PLAIN |
-| MLflow 2.13 | сервер с `--serve-artifacts` и `--artifacts-destination` на постоянном диске или в S3 |
+| Хранилище S3 | пустая корзина для моделей и ключ, которому в ней можно смотреть список, читать, писать и удалять |
 | Хранилище секретов | с [external-secrets operator](https://external-secrets.io) в кластере |
 | Домен | A-запись, которую вы направите на адрес системы на шаге 4; порты 80 и 443 открыты из интернета |
 | Prometheus и Alertmanager | иначе о потерянных покупках и вставших выплатах никто не узнает |
+
+Реестр моделей MLflow ставит сам чарт: ему нужны корзина S3 и база в Postgres. Если у вас уже есть
+MLflow 2.13 с `--serve-artifacts`, вместо блока `mlflow` в настройках задайте `config.mlflowTrackingUri`;
+корзина и база `mlflow` тогда не нужны.
 
 **Решите до запуска:**
 
@@ -59,6 +63,8 @@ CREATE ROLE cashback LOGIN PASSWORD '…';
 CREATE DATABASE cashback OWNER cashback;
 CREATE ROLE airflow LOGIN PASSWORD '…';
 CREATE DATABASE airflow OWNER airflow;
+CREATE ROLE mlflow LOGIN PASSWORD '…';
+CREATE DATABASE mlflow OWNER mlflow;
 ```
 
 **ClickHouse:**
@@ -133,7 +139,8 @@ Traefik (`campaignManager.forwardedAllowIps`), и сети баз (`networkPolic
 сервера только с `config.postgresSslMode: verify-full`, с `require` он лишь шифрует.
 
 **Секреты** положите в хранилище под именами из README чарта, раздел Secrets: пароли
-Postgres, Redis, ClickHouse, Kafka и Airflow, четыре ключа и два первых пароля администраторов.
+Postgres, Redis, ClickHouse, Kafka, Airflow и MLflow, ключ S3, четыре ключа и два первых пароля
+администраторов.
 
 ```bash
 openssl rand -hex 32
@@ -156,7 +163,7 @@ helm template cashback helm/cashback -n cashback -f prod-values.yaml --set image
 Базы видны из кластера (подставьте все адреса из `prod-values.yaml`):
 
 ```bash
-kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a in postgres:5432 redis:6379 kafka-1:9093 clickhouse:8443 schema-registry:443 mlflow:5000; do h=${a%:*}.bank.example; nc -z -w 3 $h ${a#*:} && echo "есть $h" || echo "НЕТ $h"; done'
+kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a in postgres:5432 redis:6379 kafka-1:9093 clickhouse:8443 schema-registry:443 s3:443; do h=${a%:*}.bank.example; nc -z -w 3 $h ${a#*:} && echo "есть $h" || echo "НЕТ $h"; done'
 ```
 
 ## 4. Установка
