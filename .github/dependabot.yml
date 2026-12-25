@@ -148,3 +148,10 @@ updates:
     labels: ["deps", "docker"]
     commit-message:
       prefix: "docker(fe)"
+
+  - package-ecosystem: "terraform"
+    directory: "/infrastructure/yandex"
+    schedule: { interval: "monthly" }
+    labels: ["deps", "terraform"]
+    commit-message:
+      prefix: "deps(terraform)"

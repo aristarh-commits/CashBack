@@ -1,0 +1,6 @@
+# cp terraform.tfvars.example terraform.tfvars
+folder_id         = "b1g..." # yc resource-manager folder list
+domain            = "cashback.bank.example"
+mobile_jwt_issuer = "https://idp.bank.example"
+image_repository  = "aristarh-commits/cashback"
+admin_cidrs       = ["203.0.113.10/32"] # откуда управляют кластером

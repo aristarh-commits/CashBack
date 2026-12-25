@@ -533,6 +533,12 @@ def test_network_policy_lets_pods_reach_managed_datastores(render):
     external = [r for r in rules if any("ipBlock" in peer for peer in r.get("to", []))]
     ports = {port["port"] for rule in external for port in rule["ports"]}
     assert {5432, 6379, 9092, 9093, 8123, 8443, 443} <= ports
+    # Pushgateway рядом с Prometheus: Cilium не считает поды частью ipBlock.
+    monitoring = {"kubernetes.io/metadata.name": "monitoring"}
+    [pushgateway] = [
+        r for r in rules if {"namespaceSelector": {"matchLabels": monitoring}} in r.get("to", [])
+    ]
+    assert pushgateway["ports"] == [{"protocol": "TCP", "port": 9091}]
 
 
 def test_demo_datastores_replace_the_external_addresses(render):
@@ -628,6 +634,106 @@ def test_production_example_has_no_typos_and_no_secrets():
     example = _values(PROD_EXAMPLE)
     assert _unknown_keys(example, _values("values.yaml")) == []
     assert "secrets" not in example
+
+
+# ---------------------------------------------------------------------------
+# Yandex Cloud: values-yandex.yaml и infrastructure/yandex (docs/YANDEX_CLOUD.md)
+# ---------------------------------------------------------------------------
+YANDEX = CHART.parents[1] / "infrastructure" / "yandex"
+# То, что отдаёт `terraform output prod_values`; состав сверяет тест ниже.
+YANDEX_ADDRESSES = {
+    "image.repository": "owner/cashback",
+    "config.postgresHost": "c-1.rw.mdb.yandexcloud.net",
+    "config.redisHost": "c-2.rw.mdb.yandexcloud.net",
+    "config.clickhouseHost": "rc1a-3.mdb.yandexcloud.net",
+    "config.kafkaBootstrapServers": "rc1a-4.mdb.yandexcloud.net:9091",
+    "config.schemaRegistryUrl": "https://rc1a-4.mdb.yandexcloud.net",
+    "config.mobileJwtIssuer": "https://idp.bank.example",
+    "mlflow.artifactsDestination": "s3://cashback-mlflow/models",
+    "ingress.host": "cashback.bank.example",
+    "campaignManager.forwardedAllowIps": INGRESS_CIDR,
+    "networkPolicy.egress.cidrs": "{10.10.0.0/20}",
+}
+
+
+@pytest.fixture(scope="module")
+def yandex(render):
+    return render(
+        files=("values-yandex.yaml",), defaults={"image.tag": "abc123", **YANDEX_ADDRESSES}
+    )
+
+
+def _yandex(name: str) -> str:
+    return (YANDEX / name).read_text(encoding="utf-8")
+
+
+def test_yandex_terraform_gives_the_chart_every_address(yandex):
+    assert _unknown_keys(_values("values-yandex.yaml"), _values("values.yaml")) == []
+    output = _yandex("outputs.tf").split('output "prod_values"')[1].split("\n}\n")[0]
+    for key in YANDEX_ADDRESSES:
+        assert re.search(rf"\b{key.rsplit('.', 1)[-1]}\b", output), key
+    # Адрес из values.yaml («postgres», «kafka:9092») в этом кластере не существует.
+    config = yandex["ConfigMap", "config"]["data"]
+    demo = _values("values.yaml")["config"]
+    for key, name in (
+        ("CLICKHOUSE_HOST", "clickhouseHost"),
+        ("KAFKA_BOOTSTRAP_SERVERS", "kafkaBootstrapServers"),
+        ("SCHEMA_REGISTRY_URL", "schemaRegistryUrl"),
+    ):
+        assert config[key] != demo[name], key
+
+
+def test_yandex_network_policy_opens_every_port_in_use(yandex):
+    config = yandex["ConfigMap", "config"]["data"]
+    dsn = yandex["ExternalSecret", "secrets"]["spec"]["target"]["template"]["data"]
+    used = {
+        int(re.search(r":(\d+)/", dsn["POSTGRES_DSN"].rsplit("@", 1)[1])[1]),
+        int(re.search(r":(\d+)", dsn["REDIS_URL"].rsplit("@", 1)[1])[1]),
+        int(config["CLICKHOUSE_HTTP_PORT"]),
+        *(int(a.rsplit(":", 1)[1]) for a in config["KAFKA_BOOTSTRAP_SERVERS"].split(",")),
+        443,
+    }
+    [rule] = [
+        rule
+        for (kind, _), o in yandex.items()
+        if kind == "NetworkPolicy"
+        for rule in o["spec"].get("egress", [])
+        if any("ipBlock" in peer for peer in rule.get("to", []))
+    ]
+    assert {port["port"] for port in rule["ports"]} == used
+
+
+def test_yandex_lockbox_has_every_secret_of_the_chart(yandex):
+    """Забытый ключ — это под в CreateContainerConfigError уже на кластере."""
+    declared = _yandex("secrets.tf")
+    refs = {
+        (item["remoteRef"]["key"], item["remoteRef"]["property"])
+        for (kind, _), o in yandex.items()
+        if kind == "ExternalSecret"
+        for item in o["spec"]["data"]
+    }
+    assert ("cashback/schema-registry", "password") in refs
+    for key, name in refs:
+        block = re.search(rf'"{key}"\s*= \{{(.*?)\}}', declared, re.DOTALL)
+        assert block and re.search(rf"\b{name}\s*=", block[1]), (key, name)
+
+
+def test_yandex_topics_match_the_deployment_guide():
+    guide = (CHART.parents[1] / "docs" / "DEPLOYMENT.md").read_text(encoding="utf-8")
+    documented = {
+        name: (int(partitions), int(retention))
+        for name, partitions, retention in re.findall(r"^create (\S+) (\d+) (-?\d+)$", guide, re.M)
+    }
+    day = 24 * 60 * 60 * 1000
+    declared = {
+        name: (int(partitions), int(days) * day if days else -1)
+        for name, partitions, days in re.findall(
+            r'"([\w.]+)"\s*= \{ partitions = (\d+), retention = (?:(\d+) \* local\.days|-1) \}',
+            _yandex("databases.tf"),
+        )
+    }
+    assert len(documented) == 6
+    assert declared == documented
 
 
 # ---------------------------------------------------------------------------

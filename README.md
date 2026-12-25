@@ -268,6 +268,7 @@ CashBack/
 │   └── tests/                    # SQL money rules of 009 on a real Postgres
 ├── docs/
 │   ├── DEPLOYMENT.md             # первая рабочая установка по шагам
+│   ├── YANDEX_CLOUD.md           # то же в Yandex Cloud: облако создаёт Terraform
 │   ├── BACKUP.md                 # резервные копии Postgres и восстановление
 │   ├── architecture/             # PlantUML diagrams (rendered to PNG)
 │   ├── adr/                      # 14 Architecture Decision Records (Nygard)
@@ -389,7 +390,8 @@ make migrate
 ### Kubernetes (Helm)
 
 Рабочая установка по шагам, от пустых баз до первого кэшбэка, —
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Коротко:
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md); в Yandex Cloud, вместе с базами, —
+[`docs/YANDEX_CLOUD.md`](docs/YANDEX_CLOUD.md). Коротко:
 
 ```bash
 make k8s-smoke      # чарт целиком на локальном kind: установка, модель, e2e

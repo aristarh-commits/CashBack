@@ -122,8 +122,12 @@ tmp/
 .tmp/
 
 # ---------- Terraform / Helm ----------
+# В состоянии и переменных — пароли и адреса установки.
 *.tfstate
-*.tfstate.backup
+*.tfstate.*
+*.tfvars
 .terraform/
+prod-values.yaml
+secret-store-key.json
 dist/
 *.tgz
