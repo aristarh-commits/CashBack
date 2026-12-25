@@ -69,5 +69,8 @@ EXPOSE 8001
 HEALTHCHECK --interval=15s --timeout=3s --retries=10 --start-period=30s \
     CMD curl -fsS http://localhost:8001/health/live || exit 1
 
+# --timeout-keep-alive is longer than any client keeps an idle connection: httpx in
+# the services 5 s, nginx 60 s, Traefik 90 s. With the default 5 s the server closed
+# it at the very moment a client was sending a request over it, which gave a 502.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", \
-     "--proxy-headers", "--no-access-log"]
+     "--proxy-headers", "--no-access-log", "--timeout-keep-alive", "95"]

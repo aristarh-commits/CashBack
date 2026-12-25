@@ -59,7 +59,10 @@ EXPOSE 8002
 HEALTHCHECK --interval=15s --timeout=3s --retries=10 --start-period=20s \
     CMD curl -fsS http://localhost:8002/health/live || exit 1
 
+# --timeout-keep-alive больше, чем держат простаивающее соединение клиенты: httpx
+# сервисов — 5 с, nginx — 60 с, Traefik — 90 с. С обычными 5 с сервер закрывал
+# соединение в ту же секунду, когда клиент слал по нему запрос, — ответ 502.
 # --timeout-graceful-shutdown: открытые SSE-потоки не держат остановку
 # контейнера дольше 10 с (B36); обычно они закрываются сразу по SIGTERM.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002", \
-     "--proxy-headers", "--no-access-log", "--timeout-graceful-shutdown", "10"]
+     "--proxy-headers", "--no-access-log", "--timeout-keep-alive", "95", "--timeout-graceful-shutdown", "10"]
