@@ -48,7 +48,13 @@ spec:
               volumeMounts:
                 # ARTIFACT_DIR: root's in the image, the pod runs as uid 1000.
                 - { name: artifacts, mountPath: /data/ml-artifacts }
+                {{- with include "cashback.datastoreCaMount" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
           volumes:
             - name: artifacts
               emptyDir: {}
+            {{- with include "cashback.datastoreCaVolume" $ }}
+            {{- . | nindent 12 }}
+            {{- end }}
 {{- end }}

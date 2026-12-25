@@ -130,7 +130,7 @@ class NotificationConsumer:
     async def start(self) -> None:
         self._consumer = AIOKafkaConsumer(
             self._settings.recommendations_topic,
-            bootstrap_servers=self._settings.kafka_bootstrap_servers,
+            **self._settings.kafka_options(),
             group_id=self._settings.consumer_group_notify,
             enable_auto_commit=True,
             auto_offset_reset="latest",

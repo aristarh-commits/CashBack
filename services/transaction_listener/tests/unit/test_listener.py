@@ -34,6 +34,7 @@ from app.listener import (
 )
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.serialization import SerializationError
+from pydantic import SecretStr
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.exc import TimeoutError as SaPoolTimeout
 
@@ -291,9 +292,14 @@ async def test_accrual_group_starts_from_the_earliest_offset(monkeypatch):
             created.update(kwargs, topics=topics)
 
     monkeypatch.setattr(mod, "AIOKafkaConsumer", Consumer)
-    monkeypatch.setattr(mod, "SchemaRegistryClient", lambda conf: conf)
+    registry: dict[str, Any] = {}
+    monkeypatch.setattr(mod, "SchemaRegistryClient", registry.update)
     monkeypatch.setattr(mod, "AvroDeserializer", lambda registry: FakeDeserializer())
-    lst = TransactionListener(settings(), FakeEngine(), FakeRedis())
+    cfg = settings()
+    cfg.schema_registry_url = "https://registry"
+    cfg.schema_registry_username, cfg.schema_registry_password = "reader", SecretStr("p:w")
+    cfg.tls_ca_file = "/ca.crt"
+    lst = TransactionListener(cfg, FakeEngine(), FakeRedis())
     ensured: list[str] = []
 
     async def ensure(topic: str, config: Any = None) -> bool:
@@ -311,6 +317,11 @@ async def test_accrual_group_starts_from_the_earliest_offset(monkeypatch):
     assert created["group_id"] == "cashback-accrual-group"
     assert created["topics"] == (TOPIC, REFUNDS)
     assert lst._consumer.started
+    assert registry == {
+        "url": "https://registry",
+        "ssl.ca.location": "/ca.crt",
+        "basic.auth.user.info": "reader:p:w",
+    }
 
 
 # ---------------------------------------------------------------------------

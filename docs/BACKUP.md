@@ -96,7 +96,8 @@ kubectl -n cashback logs -f job/restore-1
 снята 25.12.2026 в 01:00 UTC.
 
 **4. Верните сервис начислений к моменту копии.** Покупки после неё он уже прочитал, а начислений
-за них в восстановленной базе нет. Укажите время копии; повторно ни одна покупка не оплатится.
+за них в восстановленной базе нет. Укажите время копии; повторно ни одна покупка не оплатится. Если Kafka с
+паролем, добавьте `--command-config admin.properties`, как в [`DEPLOYMENT.md`](DEPLOYMENT.md#2-базы-и-топики).
 
 ```bash
 kafka-consumer-groups.sh --bootstrap-server <kafka> --group cashback-accrual-group --all-topics --reset-offsets --to-datetime 2026-12-25T01:00:00.000Z --execute

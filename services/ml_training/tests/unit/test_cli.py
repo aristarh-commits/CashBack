@@ -175,3 +175,16 @@ def test_train_svdpp_and_lgbm_commands(pipeline):
 
     pipeline["rfm"] = pd.DataFrame()  # ETL ещё не отработал — ошибка джоба
     assert CliRunner().invoke(cli.cli, ["train-svdpp"]).exit_code == 1
+
+
+@pytest.mark.parametrize("secure", [False, True])
+def test_clickhouse_connection_follows_the_settings(monkeypatch, secure):
+    import clickhouse_connect
+
+    seen: dict = {}
+    monkeypatch.setattr(clickhouse_connect, "get_client", lambda **kw: seen.update(kw))
+    if secure:
+        monkeypatch.setenv("CLICKHOUSE_SECURE", "true")
+        monkeypatch.setenv("TLS_CA_FILE", "/ca.crt")
+    cli._ch_client()
+    assert (seen["secure"], seen["ca_cert"]) == ((True, "/ca.crt") if secure else (False, None))

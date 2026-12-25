@@ -110,10 +110,17 @@ initContainers:
       - name: POSTGRES_DSN
         valueFrom:
           secretKeyRef: { name: {{ include "cashback.secretName" . }}, key: POSTGRES_DSN }
+      {{- with include "cashback.postgresTlsEnv" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
     resources:
       {{- toYaml .Values.migrations.resources | nindent 6 }}
     securityContext:
       {{- toYaml .Values.global.containerSecurityContext | nindent 6 }}
+    {{- with include "cashback.datastoreCaMount" . }}
+    volumeMounts:
+      {{- . | nindent 6 }}
+    {{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -138,7 +145,67 @@ initContainers:
 {{- end -}}
 
 {{- define "cashback.kafkaBootstrapServers" -}}
-{{- with include "cashback.demoStore" (dict "root" . "store" "kafka" "name" "kafka") }}{{ . }}:9092{{ else }}{{ .Values.config.kafkaBootstrapServers }}{{ end -}}
+{{- $port := ternary "9092" "9095" (eq .Values.config.kafkaSecurityProtocol "PLAINTEXT") -}}
+{{- with include "cashback.demoStore" (dict "root" . "store" "kafka" "name" "kafka") }}{{ . }}:{{ $port }}{{ else }}{{ .Values.config.kafkaBootstrapServers }}{{ end -}}
+{{- end -}}
+
+{{/* config.kafkaSecurityProtocol, checked together with everything it and
+     clickhouseSecure need: a mistake stops `helm upgrade`, not the pods. */}}
+{{- define "cashback.kafkaSecurityProtocol" -}}
+{{- $config := .Values.config -}}
+{{- $protocol := $config.kafkaSecurityProtocol -}}
+{{- if not (has $protocol (list "PLAINTEXT" "SSL" "SASL_PLAINTEXT" "SASL_SSL")) -}}
+{{- fail (printf "config.kafkaSecurityProtocol: %q is not PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL" $protocol) -}}
+{{- end -}}
+{{- if not (has $config.kafkaSaslMechanism (list "SCRAM-SHA-512" "SCRAM-SHA-256" "PLAIN")) -}}
+{{- fail (printf "config.kafkaSaslMechanism: %q is not SCRAM-SHA-512, SCRAM-SHA-256 or PLAIN" $config.kafkaSaslMechanism) -}}
+{{- end -}}
+{{- if and $config.clickhouseSecure (eq (toString $config.clickhouseHttpPort) "8123") -}}
+{{- fail "config.clickhouseSecure needs config.clickhouseHttpPort of the HTTPS interface (8443), not 8123" -}}
+{{- end -}}
+{{- if and (ne $protocol "PLAINTEXT") (include "cashback.demoStore" (dict "root" . "store" "kafka" "name" "kafka")) -}}
+{{- if or (ne $protocol "SASL_SSL") (ne $config.kafkaSaslMechanism "PLAIN") (not .Values.demoDatastores.tlsSecret) -}}
+{{- fail "the demo Kafka offers only SASL_SSL with kafkaSaslMechanism PLAIN, and needs demoDatastores.tlsSecret" -}}
+{{- end -}}
+{{- end -}}
+{{- $protocol -}}
+{{- end -}}
+
+{{/* config.datastoreCaCert as a file, in every container that connects to a
+     datastore: items of its volumeMounts and of the pod's volumes. */}}
+{{- define "cashback.datastoreCaFile" -}}
+/etc/cashback/datastore-ca/ca.crt
+{{- end -}}
+
+{{- define "cashback.datastoreCaMount" -}}
+{{- if .Values.config.datastoreCaCert -}}
+- { name: datastore-ca, mountPath: {{ dir (include "cashback.datastoreCaFile" .) }}, readOnly: true }
+{{- end }}
+{{- end -}}
+
+{{- define "cashback.datastoreCaVolume" -}}
+{{- if .Values.config.datastoreCaCert -}}
+- name: datastore-ca
+  configMap: { name: {{ include "cashback.componentName" (dict "root" . "name" "datastore-ca") }} }
+{{- end }}
+{{- end -}}
+
+{{/* PGSSLROOTCERT, only for the modes that verify: libpq turns `require`
+     into verify-ca as soon as it is given a CA. */}}
+{{- define "cashback.postgresCaFile" -}}
+{{- if and .Values.config.datastoreCaCert (hasPrefix "verify-" .Values.config.postgresSslMode) -}}
+{{- include "cashback.datastoreCaFile" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The same for a container that reads only POSTGRES_DSN, not the ConfigMap. */}}
+{{- define "cashback.postgresTlsEnv" -}}
+{{- with .Values.config.postgresSslMode -}}
+- { name: PGSSLMODE, value: {{ . | quote }} }
+{{- end }}
+{{- with include "cashback.postgresCaFile" . }}
+- { name: PGSSLROOTCERT, value: {{ . | quote }} }
+{{- end }}
 {{- end -}}
 
 {{- define "cashback.schemaRegistryUrl" -}}

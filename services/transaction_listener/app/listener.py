@@ -334,7 +334,7 @@ class TransactionListener:
 
     # ------------------------------------------------------------------
     def connect_registry(self) -> None:
-        self._registry = SchemaRegistryClient({"url": self._settings.schema_registry_url})
+        self._registry = SchemaRegistryClient(self._settings.registry_options())
         self._deserializer = AvroDeserializer(self._registry)
 
     async def start(self) -> None:
@@ -346,7 +346,7 @@ class TransactionListener:
         self._consumer = AIOKafkaConsumer(
             self._settings.transactions_topic,
             self._settings.refunds_topic,
-            bootstrap_servers=self._settings.kafka_bootstrap_servers,
+            **self._settings.kafka_options(),
             group_id=self._settings.consumer_group_accrual,
             enable_auto_commit=False,
             auto_offset_reset="earliest",
@@ -585,7 +585,7 @@ class TransactionListener:
     async def _dlq(self) -> Any:
         if self._dlq_producer is None:
             producer = AIOKafkaProducer(
-                bootstrap_servers=self._settings.kafka_bootstrap_servers,
+                **self._settings.kafka_options(),
                 acks="all",
             )
             await producer.start()
@@ -600,7 +600,7 @@ class TransactionListener:
 
     async def _ensure_topic(self, topic: str, config: Optional[dict[str, str]] = None) -> bool:
         """Create ``topic`` unless it exists; ``False`` if that is not certain."""
-        admin = AIOKafkaAdminClient(bootstrap_servers=self._settings.kafka_bootstrap_servers)
+        admin = AIOKafkaAdminClient(**self._settings.kafka_options())
         try:
             await admin.start()
             response = await admin.create_topics(

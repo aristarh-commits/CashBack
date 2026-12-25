@@ -17,14 +17,18 @@ image:
 config:
   # Postgres 16: база cashback и отдельная база airflow на том же сервере.
   postgresHost: postgres.bank.example
-  postgresSslMode: require                   # verify-full — если CA есть в образе
+  postgresSslMode: require                   # verify-full — вместе с datastoreCaCert
   redisHost: redis.bank.example
   redisTls: true                             # false, если Redis без TLS
-  # ClickHouse и Kafka — без TLS и SASL: шифрование для них не сделано,
-  # держите их в закрытой сети.
   clickhouseHost: clickhouse.bank.example
-  kafkaBootstrapServers: kafka-1.bank.example:9092,kafka-2.bank.example:9092,kafka-3.bank.example:9092
-  schemaRegistryUrl: http://schema-registry.bank.example:8081
+  clickhouseHttpPort: "8443"                 # 8123 и false, если ClickHouse без TLS
+  clickhouseSecure: true
+  kafkaBootstrapServers: kafka-1.bank.example:9093,kafka-2.bank.example:9093,kafka-3.bank.example:9093
+  kafkaSecurityProtocol: SASL_SSL            # PLAINTEXT — только в закрытой сети
+  kafkaSaslMechanism: SCRAM-SHA-512
+  schemaRegistryUrl: https://schema-registry.bank.example
+  # Сертификаты баз и Kafka подписал ваш собственный центр сертификации —
+  # добавьте к команде установки: --set-file config.datastoreCaCert=ca.crt
   mlflowTrackingUri: http://mlflow.bank.example:5000
   # Нужен только алерту ModelDriftDetected; пусто — метрики обучения теряются.
   pushgatewayUrl: http://pushgateway.bank.example:9091

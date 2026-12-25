@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 import subprocess
 import sys
 import threading
@@ -138,8 +139,35 @@ def test_password_with_url_special_characters(fresh_dsn):
         conn.close()
 
 
+@pytest.fixture
+def certificate(tmp_path):
+    """Самоподписанный сертификат для localhost: он же — свой центр сертификации."""
+    cert, key = tmp_path / "tls.crt", tmp_path / "tls.key"
+    command = "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost"
+    names = ["-addext", "subjectAltName=DNS:localhost", "-out", str(cert), "-keyout", str(key)]
+    subprocess.run([*command.split(), *names], check=True, capture_output=True)
+    return cert, key
+
+
+def test_clickhouse_certificate_is_checked(certificate, monkeypatch, capsys):
+    server = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*certificate)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("CLICKHOUSE_HOST", "localhost")
+    monkeypatch.setenv("CLICKHOUSE_HTTP_PORT", str(server.server_port))
+    monkeypatch.setenv("CLICKHOUSE_SECURE", "true")
+    try:
+        assert migrate.clickhouse_answers() is False  # публичные центры его не подписывали
+    finally:
+        server.shutdown()
+    assert "CERTIFICATE_VERIFY_FAILED" in capsys.readouterr().out
+
+
 @pytest.mark.integration
-def test_clickhouse_gets_one_statement_per_request(fresh_dsn):
+@pytest.mark.parametrize("secure", [False, True], ids=["http", "https"])
+def test_clickhouse_gets_one_statement_per_request(fresh_dsn, certificate, secure):
     seen: list[tuple[str, str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -153,15 +181,22 @@ def test_clickhouse_gets_one_statement_per_request(fresh_dsn):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
+    tls = {}
+    if secure:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        tls = {"CLICKHOUSE_SECURE": "true", "TLS_CA_FILE": str(certificate[0])}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         done = run_migrate(
             fresh_dsn,
             "upgrade",
-            CLICKHOUSE_HOST="127.0.0.1",
+            CLICKHOUSE_HOST="localhost" if secure else "127.0.0.1",
             CLICKHOUSE_HTTP_PORT=str(server.server_port),
             CLICKHOUSE_USER="etl",
             CLICKHOUSE_DB="bank",
+            **tls,
         )
     finally:
         server.shutdown()

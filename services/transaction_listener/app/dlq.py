@@ -116,7 +116,7 @@ def letter_id(record: Any) -> str:
 async def read_topic(settings: Settings) -> list[Any]:
     """Every record of the DLQ topic, oldest first; no topic — no dead letters."""
     topic = settings.dlq_topic
-    admin = AIOKafkaAdminClient(bootstrap_servers=settings.kafka_bootstrap_servers)
+    admin = AIOKafkaAdminClient(**settings.kafka_options())
     await admin.start()
     try:
         # Asking for one topic by name could make the broker create it.
@@ -130,7 +130,7 @@ async def read_topic(settings: Settings) -> list[Any]:
     records: list[Any] = []
     # No group: reading leaves no trace and takes nothing from the listener.
     consumer = AIOKafkaConsumer(
-        bootstrap_servers=settings.kafka_bootstrap_servers,
+        **settings.kafka_options(),
         group_id=None,
         enable_auto_commit=False,
         auto_offset_reset="earliest",
@@ -306,7 +306,7 @@ class DeadLetterCopier:
         """The listener creates the topic with the first dead letter, for ever.
         Subscribing earlier could make the broker create it with its default
         retention instead, and the messages would be lost in a week."""
-        admin = AIOKafkaAdminClient(bootstrap_servers=self._settings.kafka_bootstrap_servers)
+        admin = AIOKafkaAdminClient(**self._settings.kafka_options())
         await admin.start()
         try:
             while not self._stop.is_set():
@@ -361,7 +361,7 @@ class DeadLetterCopier:
             return
         consumer = AIOKafkaConsumer(
             self._settings.dlq_topic,
-            bootstrap_servers=self._settings.kafka_bootstrap_servers,
+            **self._settings.kafka_options(),
             group_id=self._settings.consumer_group_dlq,
             enable_auto_commit=False,
             auto_offset_reset="earliest",

@@ -48,6 +48,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import structlog
 
+from app import clickhouse
 from app.ch_loader import ClickHouseLoader
 from app.jsonl import write_jsonl
 from app.kafka_consumer import StagingWriter, TransactionConsumer, UndecodableMessageError
@@ -385,18 +386,10 @@ def close(staging_dir: Path, wanted: Sequence[str], why: str, journal: Journal) 
 
 
 def build_replayer(cfg: Settings) -> Replayer:
-    import clickhouse_connect
-
-    ch = clickhouse_connect.get_client(
-        host=cfg.clickhouse_host,
-        port=cfg.clickhouse_http_port,
-        username=cfg.clickhouse_user,
-        password=cfg.clickhouse_password,
-        database=cfg.clickhouse_db,
-    )
+    ch = clickhouse.connect(cfg)
     consumer = TransactionConsumer(
-        bootstrap_servers=cfg.kafka_bootstrap_servers,  # не подключается: только декодер
-        schema_registry_url=cfg.schema_registry_url,
+        kafka=cfg.kafka_options(),  # не подключается: только декодер
+        registry=cfg.registry_options(),
         topic=cfg.kafka_topic_transactions,
         staging=StagingWriter(cfg.staging_dir),
     )

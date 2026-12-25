@@ -85,7 +85,7 @@ class OutboxRelay:
     async def _start(self) -> None:
         if self._producer is None:
             producer = AIOKafkaProducer(
-                bootstrap_servers=self._settings.kafka_bootstrap_servers,
+                **self._settings.kafka_options(),
                 compression_type="zstd",
                 acks="all",
             )

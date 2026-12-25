@@ -141,7 +141,7 @@ async def _until(predicate, timeout=2.0):
 def test_accrual_delivered_twice_is_counted_once(monkeypatch):
     """Outbox доставляет событие хотя бы один раз — дашборд не должен расти дважды."""
     monkeypatch.setattr(events, "SEEN_ACCRUALS", 2)
-    bridge = AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(EventBroker(), kafka={"bootstrap_servers": "kafka:9092"})
 
     for accrual_id in ("a1", "a2", "a1"):
         bridge._ingest(_accrual_event(accrual_id), "cashback.accrued")
@@ -165,7 +165,7 @@ async def test_bridge_aggregates_accruals_into_batched_stats(monkeypatch):
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
 
     await bridge.start()
     got = await _drain(q, timeout=0.3)
@@ -206,7 +206,7 @@ async def test_bridge_counts_accepted_offers_from_offer_accepted(monkeypatch):
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
 
     await bridge.start()
     got = await _drain(q, timeout=0.3)
@@ -227,7 +227,7 @@ async def test_bridge_uses_own_consumer_group_per_process(monkeypatch):
     видел SSE-клиент только одного пода. Оффсеты не коммитятся."""
     factory = _ConsumerFactory([])
     _install_fake_kafka(monkeypatch, factory)
-    bridge = AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(EventBroker(), kafka={"bootstrap_servers": "kafka:9092"})
     await bridge.start()
     await _until(lambda: factory.created and factory.created[0].started)
     await bridge.stop()
@@ -250,7 +250,7 @@ async def test_bridge_flush_is_silent_without_events(monkeypatch):
     _install_fake_kafka(monkeypatch, _ConsumerFactory([]))
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
     await bridge.start()
     await asyncio.sleep(0.05)  # несколько пустых окон
     await bridge.stop()
@@ -273,7 +273,7 @@ async def test_bridge_retries_start_with_exponential_backoff(monkeypatch):
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
 
     with capture_logs() as logs:
         await bridge.start()
@@ -297,7 +297,7 @@ async def test_bridge_reconnects_after_consumer_failure(monkeypatch):
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
     with capture_logs() as logs:
         await bridge.start()
         event = await asyncio.wait_for(q.get(), timeout=2)
@@ -318,7 +318,7 @@ async def test_bridge_reconnects_when_consumer_iteration_ends(monkeypatch):
     _install_fake_kafka(monkeypatch, factory)
     broker = EventBroker()
     q = broker.subscribe()
-    bridge = AccrualStreamBridge(broker, bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(broker, kafka={"bootstrap_servers": "kafka:9092"})
     await bridge.start()
     assert (await asyncio.wait_for(q.get(), timeout=2))["campaign_id"] == "c3"
     await bridge.stop()
@@ -330,7 +330,7 @@ async def test_bridge_stop_interrupts_backoff(monkeypatch):
     monkeypatch.setattr(events, "RECONNECT_MIN_DELAY", 60.0)
     factory = _ConsumerFactory("fail")
     _install_fake_kafka(monkeypatch, factory)
-    bridge = AccrualStreamBridge(EventBroker(), bootstrap="nowhere:9092")
+    bridge = AccrualStreamBridge(EventBroker(), kafka={"bootstrap_servers": "nowhere:9092"})
     await bridge.start()
     await _until(lambda: factory.created and factory.created[0].stopped)
     await asyncio.wait_for(bridge.stop(), timeout=1)  # не ждёт 60 с паузы
@@ -340,13 +340,13 @@ async def test_bridge_stop_interrupts_backoff(monkeypatch):
 @pytest.mark.asyncio
 async def test_bridge_tolerates_missing_aiokafka(monkeypatch):
     monkeypatch.setitem(sys.modules, "aiokafka", None)  # import → ImportError
-    bridge = AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092")
+    bridge = AccrualStreamBridge(EventBroker(), kafka={"bootstrap_servers": "kafka:9092"})
     await asyncio.wait_for(bridge._consume_loop(), timeout=1)
 
 
 @pytest.mark.asyncio
 async def test_bridge_stop_before_start_is_noop():
-    await AccrualStreamBridge(EventBroker(), bootstrap="kafka:9092").stop()
+    await AccrualStreamBridge(EventBroker(), kafka={"bootstrap_servers": "kafka:9092"}).stop()
 
 
 # ── sse_response_stream ───────────────────────────────────────────────────────

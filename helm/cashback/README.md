@@ -50,8 +50,7 @@ file is the reference.
   `config.airflowPostgresDb` (`config.airflowPostgresUser`, owner of its
   database).
 * **Redis, Kafka, Schema Registry, ClickHouse, MLflow** at the addresses in
-  `config.*`. The clients speak PLAINTEXT Kafka and HTTP ClickHouse: SASL/TLS
-  for these two is not implemented.
+  `config.*`, with or without TLS — see “Encrypted connections”.
 * **An ingress controller that understands `nginx.ingress.kubernetes.io/*`
   annotations.** The chart is tested with ingress-nginx, which the
   Kubernetes project **retired in March 2026**: no releases, no security
@@ -175,13 +174,36 @@ this off there.
 
 Production points `config.*` at managed or operator-run services.
 `demoDatastores.enabled=true` adds single-replica ones to the release, on the
-images of `docker-compose.yml`: no replication, backups or TLS. Each can be
+images of `docker-compose.yml`: no replication or backups. Each can be
 switched off separately (`demoDatastores.kafka.enabled=false`), its address
 then comes from `config.*`. The Bitnami subcharts used before are gone: their
 images were moved to the frozen `bitnamilegacy` archive in 2025.
 
 Outside the cluster the demo Kafka answers on `localhost:9094`:
 `kubectl -n cashback port-forward svc/cashback-cashback-kafka 9094`.
+
+### Encrypted connections
+
+| Datastore       | Values |
+|-----------------|--------|
+| Kafka           | `config.kafkaSecurityProtocol` (`SASL_SSL`, `SSL`, `SASL_PLAINTEXT`; default `PLAINTEXT`), `config.kafkaSaslMechanism` (`SCRAM-SHA-512`, `SCRAM-SHA-256`, `PLAIN`), `secrets.kafkaUsername`, `secrets.kafkaPassword` |
+| Schema Registry | `https://` in `config.schemaRegistryUrl`, `secrets.schemaRegistryUsername`, `secrets.schemaRegistryPassword` |
+| ClickHouse      | `config.clickhouseSecure: true` with the HTTPS port in `config.clickhouseHttpPort` (8443) |
+| Redis           | `config.redisTls: true` |
+| Postgres        | `config.postgresSslMode`: `require` encrypts, `verify-full` also verifies the server |
+
+Certificates signed by your own CA: `--set-file config.datastoreCaCert=ca.crt`
+— one PEM file for all of the above, mounted into every pod that connects. It
+does not apply to MLflow and the Pushgateway. There is no switch that turns
+verification off. Client certificates, Kerberos and OAuth for Kafka are not
+supported.
+
+To encrypt a running installation, open the new ports next to the old ones and
+change the values: pods of both kinds work side by side during the rollout.
+
+The demo Kafka and ClickHouse get encrypted ports (9095 with `PLAIN`, 8443)
+from `demoDatastores.tlsSecret`, a Secret with `tls.crt` and `tls.key`
+(PKCS#8) for the names of their Services; `scripts/k8s-smoke.sh` shows how.
 
 ## Routing
 
@@ -203,7 +225,7 @@ The chart has no built-in secrets (stage B, `docs/adr/0013-auth-hardening.md`).
 
 | Secret                       | Keys | Read by |
 |------------------------------|------|---------|
-| `<release>-cashback-secrets` | `POSTGRES_DSN`, `REDIS_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `FCM_TOKEN` | every backend workload (`envFrom`) |
+| `<release>-cashback-secrets` | `POSTGRES_DSN`, `REDIS_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `FCM_TOKEN`; when used, `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `SCHEMA_REGISTRY_USERNAME`, `SCHEMA_REGISTRY_PASSWORD` | every backend workload (`envFrom`) |
 | `<release>-cashback-auth`    | `JWT_SECRET`, `SERVICE_JWT_SECRET`, `MOBILE_JWT_SECRET`, `ADMIN_BOOTSTRAP_PASSWORD` | key by key (`secretKeyRef`), see below |
 | `<release>-cashback-airflow` | `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`, `AIRFLOW__WEBSERVER__SECRET_KEY`, `AIRFLOW_ADMIN_PASSWORD` | Airflow pods |
 
@@ -243,6 +265,8 @@ Two modes:
    Secrets Manager, Vault, …) named via `externalSecrets.secretStoreRef`
    holding `cashback/postgres.password`, `cashback/redis.password` (may be
    empty), `cashback/clickhouse.password`, `cashback/fcm.token`,
+   `cashback/kafka.password` (with `SASL_*`), `cashback/schema-registry.password`
+   (with `secrets.schemaRegistryUsername`),
    `cashback/jwt.secret`, `cashback/service-jwt.secret`,
    `cashback/mobile-jwt.secret`, `cashback/admin-bootstrap.password` and
    `cashback/airflow.{db_password,secret_key,admin_password}`. The three keys

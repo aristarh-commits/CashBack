@@ -95,7 +95,54 @@ helm_release() {
         -f "$STATE/images.yaml")
     [ -n "${K8S_SMOKE_VALUES:-}" ] && args+=(-f "$K8S_SMOKE_VALUES")
     args+=(--set backup.enabled=true --set backup.existingClaim=backups)
+    [ -f "$STATE/tls.yaml" ] && args+=(-f "$STATE/tls.yaml")
     helm upgrade --install "$RELEASE" helm/cashback "${args[@]}" "$@" >/dev/null
+}
+
+# Свой центр сертификации, сертификат демо-хранилищ и настройки чарта для
+# шифрования. С этого места helm_release ставит релиз с ними.
+encrypt_connections() {
+    local tls="$STATE/tls"
+    if [ ! -f "$STATE/tls.yaml" ]; then
+        mkdir -p "$tls"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=cashback smoke CA" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout "$tls/ca.key" -out "$tls/ca.crt" 2>/dev/null
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=cashback demo datastores" \
+            -keyout "$tls/tls.key" -out "$tls/tls.csr" 2>/dev/null
+        printf 'subjectAltName=DNS:%s,DNS:%s\n' "$FULL-kafka" "$FULL-clickhouse" >"$tls/san.cnf"
+        openssl x509 -req -in "$tls/tls.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+            -CAcreateserial -days 30 -extfile "$tls/san.cnf" -out "$tls/tls.crt" 2>/dev/null
+        cat >"$STATE/tls.yaml" <<YAML
+demoDatastores: { tlsSecret: demo-tls }
+config:
+  kafkaSecurityProtocol: SASL_SSL
+  kafkaSaslMechanism: PLAIN
+  clickhouseSecure: true
+  clickhouseHttpPort: "8443"
+  datastoreCaCert: |
+$(sed 's/^/    /' "$tls/ca.crt")
+secrets:
+  kafkaPassword: "kf @/%:#?+$(openssl rand -hex 8)"
+YAML
+    fi
+    k create secret generic demo-tls --from-file="$tls/tls.crt" --from-file="$tls/tls.key" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+}
+
+# На этих портах демо-хранилища говорят только по TLS: всё, что проверено
+# дальше, прошло по зашифрованным соединениям.
+check_encryption() {
+    local workload seen
+    for workload in campaign-manager mobile-api recommendation-api transaction-listener etl-scheduler; do
+        # shellcheck disable=SC2016
+        seen=$(k exec "deploy/$FULL-$workload" -- sh -c \
+            'echo "$KAFKA_SECURITY_PROTOCOL $KAFKA_BOOTSTRAP_SERVERS $CLICKHOUSE_SECURE $CLICKHOUSE_HTTP_PORT"' \
+            2>/dev/null)
+        [ "$seen" = "SASL_SSL $FULL-kafka:9095 true 8443" ] ||
+            die "$workload работает без шифрования: $seen"
+    done
+    log "Kafka и ClickHouse: сервисы ходят только по TLS"
 }
 
 # wait_job <имя> <секунды>: ждёт и успеха, и провала (kubectl wait — только одного).
@@ -789,7 +836,19 @@ run_tests() {
     forward "$NS" "$FULL-redis" 16379:6379
     forward "$NS" "$FULL-clickhouse" 18123:8123
     seed_and_train
+    stop_forwards
 
+    # Работающий релиз переводят на шифрование обычным выкатом; e2e и все
+    # проверки ниже идут уже по нему.
+    log "helm upgrade --atomic: шифрование соединений с Kafka и ClickHouse"
+    encrypt_connections
+    helm_release --atomic --timeout 10m
+    wait_migrations
+    check_encryption
+
+    forward "$NS" "$FULL-postgres" 15432:5432
+    forward "$NS" "$FULL-redis" 16379:6379
+    forward "$NS" "$FULL-clickhouse" 18123:8123
     forward "$NS" "$FULL-kafka" 9094:9094
     forward "$NS" "$FULL-schema-registry" 18081:8081
     forward "$NS" "$FULL-recommendation-api" 18001:8001
@@ -809,10 +868,6 @@ if not total or skipped:
     sys.exit(f"!! e2e: tests={total}, skipped={skipped} — пропуск здесь тоже провал")
 PY
     stop_forwards
-
-    log "helm upgrade --atomic: повторный выкат рабочего релиза"
-    helm_release --atomic --timeout 10m
-    wait_migrations
 
     forward ingress-nginx ingress-nginx-controller 18080:80
     check_ingress

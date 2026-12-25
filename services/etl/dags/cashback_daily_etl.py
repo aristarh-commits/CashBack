@@ -104,7 +104,7 @@ def cashback_daily_etl() -> None:
             consumer_group_lag(
                 cfg.kafka_topic_transactions,
                 cfg.kafka_consumer_group,
-                cfg.kafka_bootstrap_servers,
+                cfg.kafka_options(),
             )
         )
         total = sum(lag.values())
@@ -126,8 +126,8 @@ def cashback_daily_etl() -> None:
         cfg = get_settings()
         staging = StagingWriter(cfg.staging_dir)
         consumer = TransactionConsumer(
-            bootstrap_servers=cfg.kafka_bootstrap_servers,
-            schema_registry_url=cfg.schema_registry_url,
+            kafka=cfg.kafka_options(),
+            registry=cfg.registry_options(),
             topic=cfg.kafka_topic_transactions,
             staging=staging,
             group_id=cfg.kafka_consumer_group,
@@ -159,9 +159,9 @@ def cashback_daily_etl() -> None:
         """Write ``*.clean.parquet`` (valid records) and ``rejected_*.jsonl`` per batch."""
         from collections import Counter
 
-        import clickhouse_connect
         import pyarrow as pa
         import pyarrow.parquet as pq
+        from app import clickhouse
         from app.jsonl import write_jsonl
         from app.kafka_consumer import ExtractManifest
         from app.settings import get_settings
@@ -172,13 +172,7 @@ def cashback_daily_etl() -> None:
             return []
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         validator = DataValidator(ch_client=ch)
 
         async def _validate_all() -> list[str]:
@@ -229,18 +223,12 @@ def cashback_daily_etl() -> None:
         """Load the cleansed files; rows ClickHouse rejects are quarantined, not fatal."""
         if not clean_paths:
             return {"rows": 0, "quarantined_rows": 0, "quarantine_files": []}
-        import clickhouse_connect
+        from app import clickhouse
         from app.ch_loader import ClickHouseLoader
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         loader = ClickHouseLoader(ch)
         rows = loader.load_paths(clean_paths)
         log.info("loaded total_rows=%d quarantined_rows=%d", rows, loader.quarantined_rows)
@@ -253,36 +241,23 @@ def cashback_daily_etl() -> None:
     # ---------- 5) refunds: Postgres -> ClickHouse --------------------
     @task(on_failure_callback=_alert_on_failure)
     def load_refunds() -> int:
-        import clickhouse_connect
-        from app import refunds
+        from app import clickhouse, refunds
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         return refunds.load_refunds(ch, cfg.postgres_dsn)
 
     # ---------- 5a) compute RFM features -----------------------------
     @task(on_failure_callback=_alert_on_failure)
     def compute_rfm_features(_loaded: dict, _refunds: int) -> int:
-        import clickhouse_connect
         import redis
+        from app import clickhouse
         from app.feature_eng import RFMComputer
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         rds = redis.Redis.from_url(cfg.redis_url, decode_responses=True)
         rfm = RFMComputer(ch, rds, ttl_seconds=cfg.feature_ttl_seconds)
         users = rfm.run(window_days=cfg.rfm_window_days)
@@ -292,19 +267,12 @@ def cashback_daily_etl() -> None:
     # ---------- 5b) RFM quintile → users.rfm_score (campaign filter) --
     @task(on_failure_callback=_alert_on_failure)
     def update_rfm_scores(_users: int) -> int:
-        import clickhouse_connect
-        from app import stages
+        from app import clickhouse, stages
         from app.rfm_score import update_users
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         changed = update_users(ch, cfg.postgres_dsn)
         log.info("rfm_scores_changed=%d", changed)
         stages.succeeded("features", cfg.postgres_dsn)
@@ -313,18 +281,11 @@ def cashback_daily_etl() -> None:
     # ---------- 5c) what customers buy: order for the new ones --------
     @task(on_failure_callback=_alert_on_failure)
     def rank_categories(_loaded: dict, _refunds: int) -> int:
-        import clickhouse_connect
-        from app import popularity, stages
+        from app import clickhouse, popularity, stages
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         categories = popularity.update(ch, cfg.postgres_dsn, window_days=cfg.rfm_window_days)
         stages.succeeded("popularity", cfg.postgres_dsn)
         return categories
@@ -332,18 +293,11 @@ def cashback_daily_etl() -> None:
     # ---------- 5d) purchases that should have been paid --------------
     @task(on_failure_callback=_alert_on_failure)
     def find_unpaid_purchases(_loaded: dict) -> dict:
-        import clickhouse_connect
-        from app import reconcile, stages
+        from app import clickhouse, reconcile, stages
         from app.settings import get_settings
 
         cfg = get_settings()
-        ch = clickhouse_connect.get_client(
-            host=cfg.clickhouse_host,
-            port=cfg.clickhouse_http_port,
-            username=cfg.clickhouse_user,
-            password=cfg.clickhouse_password,
-            database=cfg.clickhouse_db,
-        )
+        ch = clickhouse.connect(cfg)
         summary = reconcile.find_unpaid_purchases(
             ch,
             cfg.postgres_dsn,
@@ -365,7 +319,7 @@ def cashback_daily_etl() -> None:
 
         cfg = get_settings()
         manifest = ExtractManifest.read(manifest_path)
-        committed = asyncio.run(commit_offsets(manifest, cfg.kafka_bootstrap_servers))
+        committed = asyncio.run(commit_offsets(manifest, cfg.kafka_options()))
         manifest.committed_at = datetime.now(UTC).isoformat(timespec="seconds")
         manifest.write(Path(manifest_path))
         return {str(p): o for p, o in committed.items()}

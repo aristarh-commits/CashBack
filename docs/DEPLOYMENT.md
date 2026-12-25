@@ -26,9 +26,9 @@
 |---|---|
 | Kubernetes | 1.27+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
 | Postgres 16 | две базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
-| ClickHouse 24.3+ | доступ по HTTP |
+| ClickHouse 24.3+ | доступ по HTTPS (порт 8443) или HTTP |
 | Redis 7 | `maxmemory-policy noeviction`, сохранение на диск (AOF) |
-| Kafka 3.x и Schema Registry | три брокера; без SASL и TLS |
+| Kafka 3.x и Schema Registry | три брокера; вход по паролю — SCRAM или PLAIN |
 | MLflow 2.13 | сервер с `--serve-artifacts` и `--artifacts-destination` на постоянном диске или в S3 |
 | Хранилище секретов | с [external-secrets operator](https://external-secrets.io) в кластере |
 | Ingress-контроллер | понимает аннотации `nginx.ingress.kubernetes.io/*`; TLS-сертификат для домена |
@@ -36,8 +36,10 @@
 
 **Решите до запуска:**
 
-- **Шифрование.** Соединения с Kafka и ClickHouse не шифруются, это не реализовано. Держите их в
-  закрытой сети.
+- **Шифрование.** В примере настроек соединения с базами и Kafka зашифрованы. Если сертификаты
+  подписал ваш собственный центр сертификации, понадобится его корневой сертификат. Без шифрования
+  Kafka и ClickHouse можно держать только в закрытой сети. Вход в Kafka по клиентским сертификатам,
+  Kerberos и OAuth не поддерживается.
 - **Ingress-контроллер.** Чарт проверен с ingress-nginx, а его поддержка прекращена в марте 2026.
   Для системы в интернете нужен другой контроллер, требования к нему — в README чарта, раздел Routing.
 - **Резервные копии Postgres.** Журнал начислений хранится только в нём. Либо копии делает сама база,
@@ -76,8 +78,8 @@ GRANT ALL ON cashback.* TO cashback;
 | `offer.accepted` | 3 | 7 дней | принятые предложения |
 
 ```bash
-KAFKA=kafka-1.bank.example:9092
-create() { kafka-topics.sh --bootstrap-server "$KAFKA" --create --if-not-exists --replication-factor 3 --config min.insync.replicas=2 --topic "$1" --partitions "$2" --config retention.ms="$3"; }
+KAFKA=kafka-1.bank.example:9093
+create() { kafka-topics.sh --bootstrap-server "$KAFKA" --command-config admin.properties --create --if-not-exists --replication-factor 3 --config min.insync.replicas=2 --topic "$1" --partitions "$2" --config retention.ms="$3"; }
 create transactions.raw 8 1209600000
 create transactions.refunds 3 1209600000
 create transactions.accrual.dlq 1 -1
@@ -86,8 +88,30 @@ create recommendations.created 3 604800000
 create offer.accepted 3 604800000
 ```
 
-**Проверка:** `kafka-topics.sh --bootstrap-server "$KAFKA" --describe` показывает шесть топиков, у всех
-`ReplicationFactor: 3`.
+`admin.properties` — вход администратора Kafka с вашей стороны (`security.protocol`,
+`sasl.mechanism`, `sasl.jaas.config`). Если Kafka без пароля, уберите `--command-config` из всех команд.
+
+**Проверка:** `kafka-topics.sh --bootstrap-server "$KAFKA" --command-config admin.properties --describe`
+показывает шесть топиков, у всех `ReplicationFactor: 3`.
+
+**Пользователь Kafka.** Один на все сервисы, имя — `secrets.kafkaUsername`, по умолчанию `cashback`:
+
+```bash
+kafka-configs.sh --bootstrap-server "$KAFKA" --command-config admin.properties --alter --entity-type users --entity-name cashback --add-config 'SCRAM-SHA-512=[password=…]'
+```
+
+Если в Kafka включены права доступа (ACL), сервисам хватит чтения и записи своих топиков и чтения
+своих групп:
+
+```bash
+allow() { kafka-acls.sh --bootstrap-server "$KAFKA" --command-config admin.properties --add --allow-principal User:cashback "$@"; }
+allow --operation Read --operation Write --topic transactions.raw --topic transactions.refunds --topic transactions.accrual.dlq --topic cashback.accrued --topic recommendations.created --topic offer.accepted
+allow --operation Read --resource-pattern-type prefixed --group cashback- --group campaign-manager-sse-
+```
+
+Создавать топики сервисам при этом нельзя, и `transaction_listener` пишет в лог предупреждение
+`topic_create_failed`. Если топики созданы командой выше, оно безвредно. Системе, которая присылает
+покупки, нужен отдельный пользователь с правом записи в `transactions.raw` и `transactions.refunds`.
 
 ## 3. Настройки и секреты
 
@@ -99,8 +123,14 @@ cp helm/cashback/values-prod.example.yaml prod-values.yaml
 (`campaignManager.forwardedAllowIps`) и сети баз (`networkPolicy.egress.cidrs`). Паролей в этом
 файле нет.
 
+**Свой центр сертификации.** Если сертификаты Postgres, Redis, Kafka, Schema Registry или ClickHouse
+подписал не публичный центр, добавляйте ко всем командам `helm` ниже
+`--set-file config.datastoreCaCert=ca.crt`: это его корневой сертификат в формате PEM, один на все
+базы. Если центров несколько, сложите их сертификаты в один файл. Postgres проверяет сертификат
+сервера только с `config.postgresSslMode: verify-full`, с `require` он лишь шифрует.
+
 **Секреты** положите в хранилище под именами из README чарта, раздел Secrets: пароли
-Postgres, Redis, ClickHouse и Airflow, четыре ключа и два первых пароля администраторов.
+Postgres, Redis, ClickHouse, Kafka и Airflow, четыре ключа и два первых пароля администраторов.
 
 ```bash
 openssl rand -hex 32
@@ -123,7 +153,7 @@ helm template cashback helm/cashback -n cashback -f prod-values.yaml --set image
 Базы видны из кластера (подставьте все адреса из `prod-values.yaml`):
 
 ```bash
-kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a in postgres:5432 redis:6379 kafka-1:9092 clickhouse:8123 schema-registry:8081 mlflow:5000; do h=${a%:*}.bank.example; nc -z -w 3 $h ${a#*:} && echo "есть $h" || echo "НЕТ $h"; done'
+kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a in postgres:5432 redis:6379 kafka-1:9093 clickhouse:8443 schema-registry:443 mlflow:5000; do h=${a%:*}.bank.example; nc -z -w 3 $h ${a#*:} && echo "есть $h" || echo "НЕТ $h"; done'
 ```
 
 ## 4. Установка

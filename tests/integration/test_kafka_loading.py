@@ -194,8 +194,8 @@ async def test_consumer_stages_batch_and_tracks_offsets(tmp_path):
 
     # The Schema Registry client is created lazily — nothing connects here.
     consumer = TransactionConsumer(
-        bootstrap_servers="unused:9092",
-        schema_registry_url="http://unused:8081",
+        kafka={"bootstrap_servers": "unused:9092"},
+        registry={"url": "http://unused:8081"},
         topic="transactions.raw",
         staging=StagingWriter(tmp_path),
     )

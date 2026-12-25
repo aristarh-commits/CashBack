@@ -1,6 +1,7 @@
 {{- /* Datastores for a self-contained demo cluster: single replicas on the
-       images of docker-compose.yml, no backups, no TLS. Production points
-       config.* at managed or operator-run services and leaves this off. */ -}}
+       images of docker-compose.yml, no backups; TLS for Kafka and ClickHouse
+       with demoDatastores.tlsSecret. Production points config.* at managed or
+       operator-run services and leaves this off. */ -}}
 {{- $demo := .Values.demoDatastores }}
 {{- if $demo.enabled }}
 {{- $root := . }}
@@ -9,6 +10,12 @@
 {{- fail "demoDatastores need the inline secrets.* values (externalSecrets.enabled=false)" }}
 {{- end }}
 {{- $stores := dict }}
+{{- $kafkaPorts := list (dict "name" "kafka" "port" 9092) (dict "name" "external" "port" 9094) }}
+{{- $clickhousePorts := list (dict "name" "http" "port" 8123) (dict "name" "native" "port" 9000) }}
+{{- if $demo.tlsSecret }}
+{{- $kafkaPorts = append $kafkaPorts (dict "name" "secure" "port" 9095) }}
+{{- $clickhousePorts = append $clickhousePorts (dict "name" "https" "port" 8443) }}
+{{- end }}
 {{- if $demo.postgres.enabled }}
 {{- $_ := set $stores "postgres" (dict "image" $demo.postgres.image "uid" 70 "mount" "/var/lib/postgresql/data" "resources" $demo.postgres.resources "ports" (list (dict "name" "postgres" "port" 5432))) }}
 {{- end }}
@@ -16,13 +23,13 @@
 {{- $_ := set $stores "redis" (dict "image" $demo.redis.image "uid" 999 "mount" "/data" "resources" $demo.redis.resources "ports" (list (dict "name" "redis" "port" 6379))) }}
 {{- end }}
 {{- if $demo.kafka.enabled }}
-{{- $_ := set $stores "kafka" (dict "image" $demo.kafka.image "uid" 1000 "mount" "/var/lib/kafka/data" "resources" $demo.kafka.resources "ports" (list (dict "name" "kafka" "port" 9092) (dict "name" "external" "port" 9094))) }}
+{{- $_ := set $stores "kafka" (dict "image" $demo.kafka.image "uid" 1000 "mount" "/var/lib/kafka/data" "resources" $demo.kafka.resources "ports" $kafkaPorts) }}
 {{- end }}
 {{- if $demo.schemaRegistry.enabled }}
 {{- $_ := set $stores "schema-registry" (dict "image" $demo.schemaRegistry.image "uid" 1000 "mount" "" "resources" $demo.schemaRegistry.resources "ports" (list (dict "name" "http" "port" 8081))) }}
 {{- end }}
 {{- if $demo.clickhouse.enabled }}
-{{- $_ := set $stores "clickhouse" (dict "image" $demo.clickhouse.image "uid" 101 "mount" "/var/lib/clickhouse" "resources" $demo.clickhouse.resources "ports" (list (dict "name" "http" "port" 8123) (dict "name" "native" "port" 9000))) }}
+{{- $_ := set $stores "clickhouse" (dict "image" $demo.clickhouse.image "uid" 101 "mount" "/var/lib/clickhouse" "resources" $demo.clickhouse.resources "ports" $clickhousePorts) }}
 {{- end }}
 {{- if $demo.mlflow.enabled }}
 {{- $_ := set $stores "mlflow" (dict "image" $demo.mlflow.image "uid" 1000 "mount" "/mlflow" "resources" $demo.mlflow.resources "ports" (list (dict "name" "http" "port" 5000))) }}
@@ -62,7 +69,27 @@ data:
     CREATE DATABASE :"db" OWNER :"user";
     SQL
 {{- end }}
+{{- if and $demo.clickhouse.enabled $demo.tlsSecret }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cashback.fullname" . }}-demo-clickhouse-tls
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" . "component" "demo-datastores") | nindent 4 }}
+data:
+  tls.xml: |
+    <clickhouse>
+      <https_port>8443</https_port>
+      <openSSL><server>
+        <certificateFile>/tls/tls.crt</certificateFile>
+        <privateKeyFile>/tls/tls.key</privateKeyFile>
+        <verificationMode>none</verificationMode>
+      </server></openSSL>
+    </clickhouse>
+{{- end }}
 {{- range $name, $store := $stores }}
+{{- $tls := and $demo.tlsSecret (has $name (list "kafka" "clickhouse")) }}
 {{- $full := include "cashback.componentName" (dict "root" $root "name" $name) }}
 ---
 apiVersion: v1
@@ -104,6 +131,19 @@ spec:
         runAsNonRoot: true
         runAsUser: {{ $store.uid }}
         fsGroup: {{ $store.uid }}
+      {{- if and $tls (eq $name "kafka") }}
+      initContainers:
+        # Kafka reads the key and the certificate from one PEM file.
+        - name: keystore
+          image: {{ $store.image }}
+          imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          command: ["sh", "-c", "umask 077; cat /tls/tls.key /tls/tls.crt > /keystore/kafka.pem"]
+          securityContext:
+            {{- toYaml $root.Values.global.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tls, mountPath: /tls, readOnly: true }
+            - { name: keystore, mountPath: /keystore }
+      {{- end }}
       containers:
         - name: {{ $name }}
           image: {{ $store.image }}
@@ -140,10 +180,28 @@ spec:
             - { name: KAFKA_NODE_ID,                 value: "1" }
             - { name: KAFKA_PROCESS_ROLES,           value: "broker,controller" }
             - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093" }
-            - { name: KAFKA_LISTENERS,               value: "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094" }
+            - { name: KAFKA_LISTENERS,               value: "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094{{ if $tls }},SECURE://:9095{{ end }}" }
             # EXTERNAL is for `kubectl port-forward svc/{{ $full }} 9094`.
-            - { name: KAFKA_ADVERTISED_LISTENERS,    value: "INTERNAL://{{ $full }}:9092,EXTERNAL://localhost:9094" }
-            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT" }
+            - { name: KAFKA_ADVERTISED_LISTENERS,    value: "INTERNAL://{{ $full }}:9092,EXTERNAL://localhost:9094{{ if $tls }},SECURE://{{ $full }}:9095{{ end }}" }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT{{ if $tls }},SECURE:SASL_SSL{{ end }}" }
+            {{- if $tls }}
+            - { name: KAFKA_SSL_KEYSTORE_TYPE,       value: PEM }
+            - { name: KAFKA_SSL_KEYSTORE_LOCATION,   value: /keystore/kafka.pem }
+            - { name: KAFKA_SASL_ENABLED_MECHANISMS, value: PLAIN }
+            {{- if ne $root.Values.config.kafkaSecurityProtocol "PLAINTEXT" }}
+            {{- range list "KAFKA_USERNAME" "KAFKA_PASSWORD" }}
+            - name: DEMO_{{ . }}
+              valueFrom:
+                secretKeyRef: { name: {{ $secret }}, key: {{ . }} }
+            {{- end }}
+            - name: KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG
+              value: org.apache.kafka.common.security.plain.PlainLoginModule required user_$(DEMO_KAFKA_USERNAME)="$(DEMO_KAFKA_PASSWORD)";
+            {{- else }}
+            # Nobody may log in until config.kafkaSecurityProtocol asks for it.
+            - name: KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG
+              value: org.apache.kafka.common.security.plain.PlainLoginModule required;
+            {{- end }}
+            {{- end }}
             - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER" }
             - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: "INTERNAL" }
             - { name: KAFKA_LOG_DIRS,                value: /var/lib/kafka/data/logs }
@@ -160,7 +218,7 @@ spec:
           env:
             - { name: SCHEMA_REGISTRY_HOST_NAME, value: {{ $full }} }
             - { name: SCHEMA_REGISTRY_LISTENERS, value: "http://0.0.0.0:8081" }
-            - { name: SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS, value: "PLAINTEXT://{{ include "cashback.kafkaBootstrapServers" $root }}" }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS, value: "PLAINTEXT://{{ default $root.Values.config.kafkaBootstrapServers (and $demo.kafka.enabled (printf "%s:9092" (include "cashback.componentName" (dict "root" $root "name" "kafka")))) }}" }
             - { name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC, value: _schemas }
             - { name: SCHEMA_REGISTRY_HEAP_OPTS, value: "-Xms128m -Xmx256m" }
           readinessProbe:
@@ -204,12 +262,29 @@ spec:
             {{- if eq $name "postgres" }}
             - { name: init, mountPath: /docker-entrypoint-initdb.d }
             {{- end }}
+            {{- if and $tls (eq $name "kafka") }}
+            - { name: keystore, mountPath: /keystore, readOnly: true }
+            {{- else if $tls }}
+            - { name: tls, mountPath: /tls, readOnly: true }
+            - { name: tls-config, mountPath: /etc/clickhouse-server/config.d/tls.xml, subPath: tls.xml }
+            {{- end }}
           {{- end }}
       {{- if eq $name "postgres" }}
       volumes:
         - name: init
           configMap:
             name: {{ include "cashback.fullname" $root }}-demo-postgres-init
+      {{- else if $tls }}
+      volumes:
+        - name: tls
+          secret: { secretName: {{ $demo.tlsSecret }}, defaultMode: 0440 }
+        {{- if eq $name "kafka" }}
+        - name: keystore
+          emptyDir: {}
+        {{- else }}
+        - name: tls-config
+          configMap: { name: {{ include "cashback.fullname" $root }}-demo-clickhouse-tls }
+        {{- end }}
       {{- end }}
   {{- if $store.mount }}
   volumeClaimTemplates:

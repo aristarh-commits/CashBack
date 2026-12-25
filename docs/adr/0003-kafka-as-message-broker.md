@@ -68,7 +68,7 @@ through `confluent_kafka.schema_registry.avro.AvroDeserializer`.
 * − KRaft is younger than ZK; we accept the risk for a master's project.
 * − One more stateful system to operate. Locally the canonical install
   is the official `apache/kafka` image; the chart's in-release broker (no
-  replication, no TLS) only suits demo clusters. The Bitnami subcharts used
+  replication) only suits demo clusters. The Bitnami subcharts used
   before were dropped in stage G: Bitnami deleted its versioned images in
   2025 and the `bitnamilegacy` archive gets no security fixes.
 

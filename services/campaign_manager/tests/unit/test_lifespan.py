@@ -43,8 +43,8 @@ def test_lifespan_starts_without_kafka(monkeypatch, shutdown_fails):
             _maybe_fail("scheduler.shutdown")
 
     class _Bridge:
-        def __init__(self, broker, *, bootstrap):
-            assert bootstrap == get_settings().kafka_bootstrap_servers
+        def __init__(self, broker, *, kafka):
+            assert kafka == get_settings().kafka_options()
 
         async def start(self):
             raise ConnectionError("kafka unreachable")

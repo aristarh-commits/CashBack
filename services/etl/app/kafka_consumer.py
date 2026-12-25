@@ -32,6 +32,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import structlog
 from aiokafka import AIOKafkaConsumer, TopicPartition
+from aiokafka.admin import AIOKafkaAdminClient
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
 from confluent_kafka.schema_registry.error import SchemaRegistryError
@@ -172,14 +173,14 @@ class TransactionConsumer:
 
     def __init__(
         self,
-        bootstrap_servers: str,
-        schema_registry_url: str,
+        kafka: dict[str, Any],
+        registry: dict[str, Any],
         topic: str,
         staging: StagingWriter,
         group_id: str = "cashback-etl-group",
     ) -> None:
-        self._bootstrap = bootstrap_servers
-        self._sr_url = schema_registry_url
+        self._kafka = kafka
+        self._registry_options = registry
         self._topic = topic
         self._group_id = group_id
         self._staging = staging
@@ -194,13 +195,13 @@ class TransactionConsumer:
 
     # ------------------------------------------------------------------ setup
     def _build_deserializer(self) -> AvroDeserializer:
-        self._registry = SchemaRegistryClient({"url": self._sr_url})
+        self._registry = SchemaRegistryClient(self._registry_options)
         return AvroDeserializer(self._registry)
 
     async def start(self) -> None:
         self._consumer = AIOKafkaConsumer(
             self._topic,
-            bootstrap_servers=self._bootstrap,
+            **self._kafka,
             group_id=self._group_id,
             enable_auto_commit=False,
             auto_offset_reset="earliest",
@@ -433,7 +434,7 @@ class TransactionConsumer:
 
 async def commit_offsets(
     manifest: ExtractManifest,
-    bootstrap_servers: str,
+    kafka: dict[str, Any],
     *,
     consumer_factory: Callable[..., Any] | None = None,
 ) -> dict[int, int]:
@@ -447,7 +448,7 @@ async def commit_offsets(
         log.info("no_offsets_to_commit", group=manifest.group_id)
         return {}
     consumer = (consumer_factory or AIOKafkaConsumer)(
-        bootstrap_servers=bootstrap_servers,
+        **kafka,
         group_id=manifest.group_id,
         enable_auto_commit=False,
     )
@@ -476,13 +477,7 @@ async def commit_offsets(
         await consumer.stop()
 
 
-async def consumer_group_lag(
-    topic: str,
-    group_id: str,
-    bootstrap_servers: str,
-    *,
-    consumer_factory: Callable[..., Any] | None = None,
-) -> dict[int, int]:
+async def consumer_group_lag(topic: str, group_id: str, kafka: dict[str, Any]) -> dict[int, int]:
     """Messages the ETL group still has to read, per partition.
 
     Reads the group's committed offsets without joining it: a subscribed
@@ -490,19 +485,22 @@ async def consumer_group_lag(
     before) measures its own position, not the pipeline's. A partition with
     no commit counts from its beginning (``auto_offset_reset=earliest``).
     """
-    consumer = (consumer_factory or AIOKafkaConsumer)(
-        bootstrap_servers=bootstrap_servers,
-        group_id=group_id,
-        enable_auto_commit=False,
-    )
+    # An unsubscribed consumer knows no partitions (``topics()`` does not store
+    # them), and asking for one topic by name could make the broker create it.
+    admin = AIOKafkaAdminClient(**kafka)
+    await admin.start()
+    try:
+        if topic not in await admin.list_topics():
+            return {}
+        [description] = await admin.describe_topics([topic])
+    finally:
+        await admin.close()
+    partitions = [
+        TopicPartition(topic, p) for p in sorted(p["partition"] for p in description["partitions"])
+    ]
+    consumer = AIOKafkaConsumer(**kafka, group_id=group_id, enable_auto_commit=False)
     await consumer.start()
     try:
-        await consumer.topics()  # fetches the cluster metadata
-        partitions = [
-            TopicPartition(topic, p) for p in sorted(consumer.partitions_for_topic(topic) or ())
-        ]
-        if not partitions:
-            return {}
         consumer.assign(partitions)
         ends = await consumer.end_offsets(partitions)
         starts = await consumer.beginning_offsets(partitions)

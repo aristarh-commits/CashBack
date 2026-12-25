@@ -61,7 +61,13 @@ spec:
           volumeMounts:
             # SENT_EMAILS_DIR: root's in the image, the pod runs as uid 1000.
             - { name: sent-emails, mountPath: /tmp/sent_emails }
+            {{- with include "cashback.datastoreCaMount" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: sent-emails
           emptyDir: {}
+        {{- with include "cashback.datastoreCaVolume" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
 {{- end }}
