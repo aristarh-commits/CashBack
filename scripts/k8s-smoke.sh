@@ -838,6 +838,8 @@ spec:
   containers:
     - name: moto
       image: ghcr.io/getmoto/motoserver:5.2.7
+      # Иначе из адреса s3.<namespace>.svc он берёт «s3» за имя корзины.
+      env: [{ name: S3_IGNORE_SUBDOMAIN_BUCKETNAME, value: "true" }]
       readinessProbe: { httpGet: { path: /moto-api/, port: 5000 } }
 ---
 apiVersion: v1
