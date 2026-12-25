@@ -112,7 +112,8 @@ export interface paths {
          * Explain Recommendations
          * @description Объяснение для страницы «ML-объяснения» (campaign_manager, B27).
          *
-         *     Тот же ответ, что у боевой выдачи, но без побочных эффектов: нет
+         *     Те же предложения, что у боевой выдачи, с объяснением (SHAP, база,
+         *     уверенность — в боевом ответе их нет) и без побочных эффектов: нет
          *     INSERT в ``recommendations``, нет события Kafka, BRE — ``EXPLAIN_RULES``
          *     (без записей anti-fatigue/частоты в Redis), признаки — без прогрева
          *     кэша Redis. Кампании — тем же read-only запросом к

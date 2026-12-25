@@ -5,9 +5,13 @@
 # Runs the Locust scenario in headless mode and writes an HTML report
 # to ``test-reports/load-<timestamp>.html``.
 #
-# Defaults: 1000 simulated users, 5-minute window. Override via env:
+# Defaults: 1000 simulated users, one task a second each (1000 a second in
+# all), 5-minute window. Override via env:
 #
 #   LOAD_USERS=1500 LOAD_DURATION=10m bash scripts/run_load_test.sh
+#
+# The user ids come from the running compose stack (`make seed-demo`), or
+# from LOCUST_USER_POOL_FILE (one id per line) for any other stack.
 # =====================================================================
 set -euo pipefail
 
@@ -36,6 +40,19 @@ if ! command -v locust >/dev/null 2>&1; then
     exit 1
 fi
 
+if [ -z "${LOCUST_USER_POOL_FILE:-}" ]; then
+    LOCUST_USER_POOL_FILE="$REPORTS_DIR/load-${TS}-users.txt"
+    # Single quotes: POSTGRES_* are the container's own variables.
+    # shellcheck disable=SC2016
+    if ! docker exec cashback-postgres sh -c \
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT user_id FROM users ORDER BY random()"' \
+        >"$LOCUST_USER_POOL_FILE"; then
+        err "cannot read user ids from cashback-postgres: start the stack or set LOCUST_USER_POOL_FILE"
+        exit 1
+    fi
+fi
+export LOCUST_USER_POOL_FILE
+log "user ids: $(wc -l <"$LOCUST_USER_POOL_FILE") from $LOCUST_USER_POOL_FILE"
 log "load test: users=$USERS spawn-rate=$SPAWN_RATE duration=$DURATION"
 log "writing HTML → $HTML"
 

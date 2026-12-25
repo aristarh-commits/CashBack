@@ -26,6 +26,17 @@ class LoadedModel:
     version: str
     feature_columns: list[str]
 
+    def score(self, X: Any) -> Any:
+        """Вероятность принятия на каждую строку ``X`` (массив float32).
+
+        Напрямую booster, а не ``predict_proba``: обёртка перепроверяет вход
+        дольше, чем считает модель, а массив не принимает вовсе (её
+        ``check_array`` не знает нашей версии scikit-learn). Один поток: в
+        модели записан ``n_jobs=-1`` обучения — поток на ядро машины, а не на
+        CPU пода; они выбирают лимит сразу, и под замирает до следующего
+        периода (p95 — 79 мс вместо 3)."""
+        return self.model.booster_.predict(X, num_threads=1)
+
 
 def in_holdout(user_id: str, *, ratio: float, salt: str) -> bool:
     """Детерминированный сплит: одни и те же пользователи всегда в holdout.

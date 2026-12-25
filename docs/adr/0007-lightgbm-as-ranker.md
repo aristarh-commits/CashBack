@@ -60,11 +60,13 @@ if `cv_roc_auc - prev_cv_roc_auc >= 0.005` AND
 
 ## Consequences
 
-* + Inference is microseconds per row → a batch of 20 candidates is
-  comfortably under 1 ms; the bottleneck of the API is feature-store
-  lookup (~3 ms warm), not the model.
+* + Inference is microseconds per row → a batch of 20 candidates takes
+  about 1 ms in one thread; the bottleneck of the API is not the model
+  (measured under load, AUDIT §42).
 * + SHAP gives explainability — surfaced verbatim in the
-  `/recommendations/{rec_id}/explain` page (frontend ShapExplanationCard).
+  `/recommendations/{user_id}/explain` page (frontend ShapExplanationCard).
+  Only there: SHAP of the 20 candidates costs 90 ms of CPU, more than
+  everything else in a request together.
 * + LightGBM models pickle small (≤ 5 MB) — fast pull from MLflow
   registry on `ModelWatcher` refresh.
 * − Tree-based ⇒ no native online updates (we retrain nightly /

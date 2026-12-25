@@ -6,6 +6,11 @@ Traffic mix (chapter 3.3):
     20 %  POST /v1/mobile/recommendations/{rec}/respond  — Mobile BFF
     10 %  GET /campaigns/applicable/{user_id}       — Campaign Manager
 
+Every simulated user starts one task a second (``wait_time``), so
+``-u 1000`` asks for 1000 tasks a second whatever the latency — about 1100
+requests, because every other respond opens an offer list first. If the stack
+cannot keep up, the achieved rate in the report is lower than that.
+
 Each user alternates between requesting recommendations, occasionally
 responding to one, and querying which campaigns currently apply.
 Responding takes an offer the way the app does: ``GET
@@ -43,11 +48,11 @@ repo-root ``.env`` of ``make env`` — ``tests/auth_tokens.py``):
   that user's token;
 * campaign_manager gets an admin access token from ``/auth/login``
   (``LOAD_ADMIN_EMAIL``, password ``LOAD_ADMIN_PASSWORD`` or else
-  ``ADMIN_BOOTSTRAP_PASSWORD``);
+  ``ADMIN_BOOTSTRAP_PASSWORD``); the run stops at once if that login fails;
 * the user-id pool must be real users with features (seeded stack):
   ``LOCUST_USER_POOL_FILE`` — one UUID per line, e.g.
-  ``psql … -Atc "SELECT user_id FROM users" > users.txt``. Without it a pool
-  of 100 random UUIDs is used, and recommendation_api answers 404 for them.
+  ``psql … -Atc "SELECT user_id FROM users" > users.txt``. It is required:
+  unknown users get empty answers, and that load measures nothing.
 
 Run headless::
 
@@ -65,10 +70,9 @@ import os
 import random
 import time
 import urllib.request
-import uuid
 from pathlib import Path
 
-from locust import FastHttpUser, between, events, task
+from locust import FastHttpUser, events, task
 
 
 def _load_auth_tokens():
@@ -85,9 +89,15 @@ auth_tokens = _load_auth_tokens()
 
 def _load_user_pool() -> list[str]:
     path = os.environ.get("LOCUST_USER_POOL_FILE")
-    if path and Path(path).exists():
-        return [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
-    return [str(uuid.uuid4()) for _ in range(100)]
+    if not path or not Path(path).is_file():
+        raise SystemExit(
+            f"LOCUST_USER_POOL_FILE={path or ''} must name a file with real user ids, "
+            "one per line (scripts/run_load_test.sh makes it from the running stack)"
+        )
+    pool = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
+    if not pool:
+        raise SystemExit(f"LOCUST_USER_POOL_FILE={path} is empty: seed the stack first")
+    return pool
 
 
 USER_POOL = _load_user_pool()
@@ -147,6 +157,20 @@ def admin_token(campaign_base: str) -> str:
     return str(_admin_token["token"])
 
 
+@events.init.add_listener
+def _require_admin_login(environment, **_kwargs) -> None:
+    """Without this token 10 % of the mix would silently not be sent.
+
+    ``SystemExit`` from ``init``: a runner stopped later sits idle until the
+    end of ``--run-time``."""
+    try:
+        admin_token(environment.parsed_options.campaign_base)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            f"admin login at campaign_manager failed ({exc}): check LOAD_ADMIN_PASSWORD"
+        ) from exc
+
+
 def _expect_2xx(resp) -> bool:
     """Mark anything but 2xx as a failure (status 0 = connection error)."""
     if 200 <= resp.status_code < 300:
@@ -177,7 +201,6 @@ def _add_args(parser):
 class CashbackUser(FastHttpUser):
     """Models a real-world load mix."""
 
-    wait_time = between(0.05, 0.3)
     network_timeout = 5.0
     connection_timeout = 5.0
 
@@ -194,6 +217,20 @@ class CashbackUser(FastHttpUser):
         self.offer_id: str | None = None
         self.offer_auth: dict[str, str] = {}
         self.offer_accepted = False
+        # Spread the users over the second (see wait_time).
+        self.next_start = time.monotonic() + random.random()
+        time.sleep(self.next_start - time.monotonic())
+
+    def wait_time(self) -> float:
+        """One task a second, each user at its own moment of the second.
+
+        Locust's ``constant_throughput`` counts from the creation of the user,
+        and users are created in batches: the whole batch then fires at once
+        every second, and the report shows that queue instead of the latency.
+        """
+        now = time.monotonic()
+        self.next_start = max(self.next_start + 1, now)
+        return self.next_start - now
 
     # ------------------------------------------------------------------
     # 70 %  GET recommendations
@@ -305,7 +342,17 @@ class CashbackUser(FastHttpUser):
     @task(10)
     def get_applicable_campaigns(self) -> None:
         url = f"{self.campaign_base}/campaigns/applicable/{self.user_id}?limit=20"
-        auth = {"Authorization": f"Bearer {admin_token(self.campaign_base)}"}
+        try:
+            auth = auth_tokens.bearer(admin_token(self.campaign_base))
+        except Exception as exc:  # noqa: BLE001 — a failed renewal belongs in the report
+            self.environment.events.request.fire(
+                request_type="POST",
+                name="POST /auth/login",
+                response_time=0,
+                response_length=0,
+                exception=exc,
+            )
+            return
         with self.client.get(
             url,
             name="GET /campaigns/applicable/{id}",

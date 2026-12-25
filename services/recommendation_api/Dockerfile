@@ -8,6 +8,10 @@
 # the lock is incomplete or out of sync with pyproject.toml.
 # A venv (not --prefix into /usr/local) keeps the base image's own
 # pip/setuptools/packaging out of the runtime dependency set.
+#
+# OMP/OPENBLAS threads: LightGBM (SHAP), FAISS and numpy start one thread per
+# core of the *node*. Under a CPU limit they burn the quota at once and the
+# whole pod is throttled. One request is too small to gain from threads.
 # =====================================================================
 
 # ---- builder ---------------------------------------------------------
@@ -47,7 +51,9 @@ ENV PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \
     LOG_LEVEL=INFO \
     API_HOST=0.0.0.0 \
-    API_PORT=8001
+    API_PORT=8001 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgomp1 curl \

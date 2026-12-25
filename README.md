@@ -340,7 +340,7 @@ CashBack/
 | **E2E (UI)**   | `frontend/e2e/`                  | **26 Playwright-тестов**: продакшен-бандл в демо- и live-режимах (логин, CRUD, SHAP, A/B, 0 console-ошибок) |
 | **Contract**   | `services/campaign_manager/tests/unit/test_stub_contract.py` | payload'ы E2E-стаба валидируются Pydantic-схемами сервиса — расхождение контракта роняет CI |
 | **API types**  | `frontend/src/shared/api/generated/` | TS-типы из OpenAPI всех трёх сервисов (faiss/tenacity застаблены в дампере); CI-джоб `api-types-drift` регенерирует и сверяет `git diff` — правка схем без `make gen-api-types` роняет сборку |
-| **Load**       | `tests/load/locustfile.py`       | 1 000 RPS / 5 мин — `GET /recommendations` 70 %, `POST /respond` 20 %, `GET /applicable` 10 % |
+| **Load**       | `tests/load/locustfile.py`       | 1 000 задач в секунду / 5 мин — `GET /recommendations` 70 %, `POST /respond` 20 %, `GET /applicable` 10 %. Замеры — [AUDIT §42](docs/AUDIT.md) |
 
 ```bash
 make test-unit          # gate >=85% per service

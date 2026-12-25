@@ -45,15 +45,22 @@ def campaign_row(mcc: str, n: int, **overrides: Any) -> dict:
 class FakeModel:
     """Детерминированный score: чем меньше MCC, тем выше вероятность."""
 
-    def predict_proba(self, X):
-        p = 1.0 / (1.0 + X["mcc_code_int"].to_numpy() / 5000.0)
-        return np.column_stack([1.0 - p, p])
+    @property
+    def booster_(self):
+        return self
+
+    def predict(self, X, **_params):
+        return 1.0 / (1.0 + X[:, FEATURE_COLUMNS.index("mcc_code_int")] / 5000.0)
 
 
 class FakeExplainer:
     expected_value = -1.5
 
+    def __init__(self) -> None:
+        self.calls: list[np.ndarray] = []  # матрица каждого расчёта SHAP
+
     def shap_values(self, X):
+        self.calls.append(X)
         row = np.array([0.12, -0.04, 0.02])[: X.shape[1]]
         return np.tile(row, (len(X), 1))
 

@@ -17,7 +17,7 @@ start
 :Feature lookup\n(Redis -> ClickHouse fallback);
 if (User found?) then (yes)
   :Retrieve top-20 candidates\n(FAISS over SVD++);
-  :Rank with LightGBM\n+ SHAP top-5;
+  :Rank with LightGBM;
   :Apply 6 BRE rules\n(R1..R6, early exit);
   :Persist to Postgres\n+ publish recommendations.created;
 else (no)
@@ -26,7 +26,7 @@ else (no)
 endif
 
 |#F0F4FF|Mobile BFF|
-:Trim model_score / top_factors,
+:Trim model_score,
 add category & deeplink;
 
 |#FAFAFF|Клиент|

@@ -117,6 +117,24 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
     assert not leftovers & {"model-watcher", "retrieval-watcher"}
 
 
+@pytest.mark.parametrize(("level", "printed"), [("INFO", False), ("DEBUG", True)])
+async def test_log_level_applies_to_structlog(env, monkeypatch, capsys, level, printed):
+    """Раньше LOG_LEVEL на structlog не действовал: отладочные строки по каждому
+    кандидату писались бы всегда."""
+    import structlog
+
+    monkeypatch.setenv("LOG_LEVEL", level)
+    get_settings.cache_clear()
+    before = structlog.get_config()
+    try:
+        app = create_app()
+        async with app.router.lifespan_context(app):
+            structlog.get_logger("test").debug("per_candidate")
+        assert ("per_candidate" in capsys.readouterr().out) is printed
+    finally:
+        structlog.configure(**before)
+
+
 async def test_first_launch_serves_popular_until_the_first_model(env):
     """Пустой реестр — не повод не подняться: рекомендации по популярному."""
     app = create_app()

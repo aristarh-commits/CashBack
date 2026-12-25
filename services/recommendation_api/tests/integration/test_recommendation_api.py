@@ -629,21 +629,23 @@ async def test_explain_is_read_only_serving_persists_and_publishes(stack, client
     assert await _end_offsets(stack) == offsets
     assert await _redis_snapshot(stack) == redis_before
 
-    # 2) боевая выдача: тот же ответ; строки, события, отметки BRE.
+    # 2) боевая выдача: те же предложения без SHAP; строки, события, отметки BRE.
     async with _KeyspaceWrites(stack["redis"]) as writes:
         resp = await _call(client, f"/recommendations/{user_id}", MOBILE)
         await producer.flush()
         events = await writes.drain()
     assert resp.status_code == 200, resp.text
     served = resp.json()
-    # B29: выдача — тот же ответ плюс id и срок своей строки показа; mobile_api
+    # B29: плюс id и срок своей строки показа; mobile_api
     # отвечает на неё же (раньше писал вторую строку, без версии модели).
     shown = {it.pop("recommendation_id"): it.pop("expires_at") for it in served["recommendations"]}
     assert all(
         it.pop("recommendation_id") is None and it.pop("expires_at") is None
         for it in explained["recommendations"]
     )
-    assert served["recommendations"] == explained["recommendations"]
+    assert served["recommendations"] == [
+        {**it, "top_factors": {}, "feature_values": {}} for it in explained["recommendations"]
+    ]
     n = len(served["recommendations"])
     assert await _rec_rows(stack) == rows + n
     async with stack["engine"].connect() as conn:
