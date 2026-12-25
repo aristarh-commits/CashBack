@@ -13,6 +13,8 @@
   (``etl_stage_success``, written by the ETL);
 * ``export-ml-training`` — when the ranking model was last trained and whether the
   gates rejected it (``ml_training_status``, written by ml_training);
+* ``export-postgres-backup`` — the moment of the last verified backup
+  (``postgres_backup``, written by the chart's backup job);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
 * ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
@@ -38,6 +40,7 @@ has to resume it the next day.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
@@ -127,6 +130,13 @@ ML_REJECTED = Gauge(
     "1 while the last trained model is rejected by the promotion gates",
     ["reason"],
 )
+# Резервная копия Postgres: отметка стареет, если копия не сделана или не прошла
+# проверку восстановлением. NaN — копии не включены: алерт на нём молчит.
+POSTGRES_BACKUP = Gauge(
+    "postgres_backup_last_success_timestamp_seconds",
+    "Moment of the last verified backup; of the first attempt until one succeeds",
+)
+POSTGRES_BACKUP.set(math.nan)
 # Действия со страницы «Операции»: растёт, если исполнитель стоит.
 OPERATION_REQUEST_AGE = Gauge(
     "operation_requests_oldest_pending_age_seconds",
@@ -312,6 +322,17 @@ async def export_etl_stages(db_engine: Any) -> int:
     return len(rows)
 
 
+async def export_postgres_backup(db_engine: Any) -> int:
+    async with db_engine.connect() as conn:
+        at = (
+            await conn.execute(
+                text("SELECT COALESCE(succeeded_at, first_attempt_at) FROM postgres_backup")
+            )
+        ).scalar()
+    POSTGRES_BACKUP.set(math.nan if at is None else at.timestamp())
+    return int(at is not None)
+
+
 _OPERATION_REQUEST_AGE_SQL = text(
     """
     SELECT o.object, COALESCE(EXTRACT(EPOCH FROM now() - min(r.requested_at)), 0) AS age
@@ -484,6 +505,7 @@ class CampaignScheduler:
             ("export-unpaid-purchases", lambda: export_unpaid_purchases(self._db), every),
             ("export-etl-quarantine", lambda: export_etl_quarantine(self._db), every),
             ("export-etl-stages", lambda: export_etl_stages(self._db), every),
+            ("export-postgres-backup", lambda: export_postgres_backup(self._db), every),
             ("export-ml-training", lambda: export_ml_training(self._db), every),
             ("export-operation-requests", lambda: export_operation_requests(self._db), every),
             (

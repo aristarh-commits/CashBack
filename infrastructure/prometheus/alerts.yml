@@ -119,6 +119,20 @@ groups:
             и повтор — на странице «Операции» админки; порядок разбора — README,
             раздел «Отложенные покупки». Гаснет в течение 15 минут после разбора.
 
+      # Копия — раз в сутки (01:00 UTC). Копии не включены — метрика NaN, и
+      # сравнение с ней ложно.
+      - alert: PostgresBackupOverdue
+        expr: time() - max(postgres_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Резервной копии Postgres нет {{ $value | humanizeDuration }}"
+          description: >-
+            Журнал начислений хранится только в Postgres. Копия не сделана, не
+            восстановилась или разошлась с оригиналом: причина — в логе задания
+            postgres-backup. Что делать — docs/BACKUP.md, раздел «Алерт».
+
       # Запуск — раз в сутки (02:00 UTC), два часа — запас на повторы задач.
       - alert: EtlStageOverdue
         expr: time() - max by (stage) (etl_stage_last_success_timestamp_seconds) > 26 * 3600

@@ -268,6 +268,7 @@ CashBack/
 │   └── tests/                    # SQL money rules of 009 on a real Postgres
 ├── docs/
 │   ├── DEPLOYMENT.md             # первая рабочая установка по шагам
+│   ├── BACKUP.md                 # резервные копии Postgres и восстановление
 │   ├── architecture/             # PlantUML diagrams (rendered to PNG)
 │   ├── adr/                      # 14 Architecture Decision Records (Nygard)
 │   ├── screenshots/              # UI screenshots (manual)
@@ -447,6 +448,7 @@ make down-obs
 | `UnpaidPurchasesFound` | ночная сверка нашла покупки без положенного кэшбэка | разобрать `unpaid_purchases_open`, см. [«Ночная сверка»](#ночная-сверка) |
 | `PurchasesDeadLettered` | за час сервис начислений отложил сообщения в DLQ | разобрать на странице «Операции», см. [«Отложенные покупки»](#отложенные-покупки) |
 | `EtlRecordsSetAside` | в карантине ETL есть записи, кроме повторных доставок | разобрать на странице «Операции», см. [«Отложенные покупки»](#отложенные-покупки) |
+| `PostgresBackupOverdue` | проверенной копии Postgres нет больше 26 часов | копия не сделана или не восстановилась, см. [`docs/BACKUP.md`](docs/BACKUP.md#алерт) |
 | `EtlStageOverdue` | этап ночного ETL не проходил больше 26 часов | запуск упал или его не было, см. [«Ночной запуск ETL»](#ночной-запуск-etl) |
 | `BudgetLedgerMismatch` | `budget_spent` ≠ сумме начислений кампании | начисления или бюджет правили в обход движка |
 | `ModelDriftDetected` | PSI > 0.2 за 10 мин | дрейф признаков, авто-продвижение заблокировано |

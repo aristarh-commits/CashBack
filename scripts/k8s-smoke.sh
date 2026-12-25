@@ -94,6 +94,7 @@ helm_release() {
     local args=(-n "$NS" -f helm/cashback/values-demo.yaml -f "$STATE/secrets.yaml"
         -f "$STATE/images.yaml")
     [ -n "${K8S_SMOKE_VALUES:-}" ] && args+=(-f "$K8S_SMOKE_VALUES")
+    args+=(--set backup.enabled=true --set backup.existingClaim=backups)
     helm upgrade --install "$RELEASE" helm/cashback "${args[@]}" "$@" >/dev/null
 }
 
@@ -141,6 +142,15 @@ up() {
 
     write_secrets
     kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    # Том для резервных копий даёт не чарт, а тот, кто ставит.
+    k apply -f - >/dev/null <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: backups }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+YAML
     log "helm upgrade --install $RELEASE"
     helm_release
     wait_migrations
@@ -570,6 +580,38 @@ PY
 
 # Prometheus с заданием и правилами из инструкции (docs/DEPLOYMENT.md): находит
 # все сервисы, и у каждого алерта есть метрика, по которой он сработает.
+# Копия — как ночью, восстановление — по docs/BACKUP.md, в соседнюю базу.
+check_backup() {
+    local db=restored
+    log "резервная копия Postgres и восстановление из неё"
+    k create job backup-smoke --from="cronjob/$FULL-postgres-backup" >/dev/null
+    wait_job backup-smoke 180
+    k logs job/backup-smoke | tail -1
+    k exec "statefulset/$FULL-postgres" -- sh -c "createdb -U \"\$POSTGRES_USER\" $db"
+    k create job restore-smoke --from="cronjob/$FULL-postgres-restore" --dry-run=client -o yaml |
+        kubectl set env --local -f - RESTORE_DB="$db" -o yaml | k apply -f - >/dev/null
+    wait_job restore-smoke 180
+    k logs job/restore-smoke | tail -1
+    # Восстановлено то, что скопировано, и отметка о копии стоит в рабочей базе.
+    python3 - "$db" <<'PY'
+import os
+import sys
+
+import psycopg2
+
+live = psycopg2.connect(os.environ["DEMO_PG_DSN"])
+restored = psycopg2.connect(os.environ["DEMO_PG_DSN"].rsplit("/", 1)[0] + "/" + sys.argv[1])
+with live, restored, live.cursor() as a, restored.cursor() as b:
+    a.execute("SELECT succeeded_at > now() - interval '1 hour', file FROM postgres_backup")
+    fresh, file = a.fetchone()
+    b.execute("SELECT count(*), sum(cashback_amount) FROM cashback_accruals")
+    accruals, cashback = b.fetchone()
+if not fresh or not accruals:
+    sys.exit(f"!! копия: свежая={fresh}, начислений восстановлено={accruals}")
+print(f"   {file}: восстановлено начислений {accruals} на {cashback} ₽")
+PY
+}
+
 check_monitoring() {
     local ns=monitoring
     log "Prometheus: сервисы и алерты"
@@ -720,6 +762,7 @@ PY
     check_network
     check_etl
     check_set_aside
+    check_backup
     check_monitoring
     log "готово: чарт работает"
 }

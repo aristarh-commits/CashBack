@@ -43,6 +43,7 @@ JOBS = {
     "export-etl-stages",
     "export-operation-requests",
     "export-ml-training",
+    "export-postgres-backup",
     "check-budget-ledger",
     "pay-due-cashback",
     "republish-ml-limits",
@@ -99,6 +100,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     monkeypatch.setattr(scheduling, "export_etl_quarantine", _record("etl"))
     monkeypatch.setattr(scheduling, "export_etl_stages", _record("stages"))
     monkeypatch.setattr(scheduling, "export_ml_training", _record("ml"))
+    monkeypatch.setattr(scheduling, "export_postgres_backup", _record("backup"))
     monkeypatch.setattr(scheduling, "export_operation_requests", _record("requests"))
     monkeypatch.setattr(scheduling, "check_budget_ledger", _record("ledger"))
     monkeypatch.setattr(scheduling, "pay_due_cashback", _pay)
@@ -116,6 +118,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
         sched.shutdown()
 
     assert sorted(ran) == [
+        "backup",
         "budget",
         "ctr",
         "etl",
