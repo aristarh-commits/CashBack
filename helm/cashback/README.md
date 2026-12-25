@@ -9,6 +9,7 @@ helm/cashback/
 ├── values.yaml              production defaults (table 27)
 ├── values-demo.yaml         one-node cluster with its own datastores
 ├── values-prod.example.yaml what a production install has to override
+├── values-yandex.yaml       managed datastores of Yandex Cloud
 └── templates/
     ├── _helpers.tpl         image refs, shared pod settings, datastore addresses
     ├── configmap.yaml, secret.yaml, serviceaccount.yaml
@@ -38,8 +39,9 @@ a certificate from a test CA. CI runs the same script
 ## Prerequisites (production)
 
 The first production install step by step, from empty databases to the first
-cashback — [`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md) (in Russian). This
-file is the reference.
+cashback — [`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md) (in Russian). In
+Yandex Cloud, Terraform creates the cluster and the databases first —
+[`docs/YANDEX_CLOUD.md`](../../docs/YANDEX_CLOUD.md). This file is the reference.
 
 * Kubernetes 1.27+, `helm` 3.13+.
 * **Images.** CI pushes them from the default branch to

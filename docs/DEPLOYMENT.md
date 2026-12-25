@@ -4,6 +4,9 @@
 шаг кончается проверкой: пока она не сошлась, дальше идти рано. Для пробы на ноутбуке
 она не нужна, там хватает `make k8s-smoke`.
 
+В Yandex Cloud базы, топики, пароли и настройки создаёт Terraform: начните с
+[`YANDEX_CLOUD.md`](YANDEX_CLOUD.md), он заменяет шаги 1–3.
+
 Имена в командах — для релиза `cashback` в namespace `cashback`: объекты чарта начинаются с
 `cashback-cashback-`. Параметры чарта — [`helm/cashback/README.md`](../helm/cashback/README.md),
 разбор алертов и ежедневная работа — [README](../README.md#наблюдаемость).
@@ -26,9 +29,9 @@
 |---|---|
 | Kubernetes | 1.30+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
 | Postgres 16 | три базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
-| ClickHouse 24.3+ | доступ по HTTPS (порт 8443) или HTTP |
+| ClickHouse 24.3+ | проверен до 26.3; доступ по HTTPS (порт 8443) или HTTP |
 | Redis 7 | `maxmemory-policy noeviction`, сохранение на диск (AOF) |
-| Kafka 3.x и Schema Registry | три брокера; вход по паролю — SCRAM или PLAIN |
+| Kafka 3.7+ и Schema Registry | проверена до 4.2, реестр — Confluent или Karapace; три брокера; вход по паролю — SCRAM или PLAIN |
 | Хранилище S3 | пустая корзина для моделей и ключ, которому в ней можно смотреть список, читать, писать и удалять |
 | Хранилище секретов | с [external-secrets operator](https://external-secrets.io) в кластере |
 | Домен | A-запись, которую вы направите на адрес системы на шаге 4; порты 80 и 443 открыты из интернета |

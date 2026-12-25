@@ -169,6 +169,7 @@ def test_clickhouse_certificate_is_checked(certificate, monkeypatch, capsys):
 @pytest.mark.parametrize("secure", [False, True], ids=["http", "https"])
 def test_clickhouse_gets_one_statement_per_request(fresh_dsn, certificate, secure):
     seen: list[tuple[str, str, str]] = []
+    exists = secure  # по одному разу: базу создаёт миграция и база уже есть
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802 — имя задаёт http.server
@@ -176,6 +177,8 @@ def test_clickhouse_gets_one_statement_per_request(fresh_dsn, certificate, secur
             seen.append((self.path, self.headers["X-ClickHouse-User"], query))
             self.send_response(200)
             self.end_headers()
+            if query.startswith("EXISTS"):
+                self.wfile.write(b"1\n" if exists else b"0\n")
 
         def log_message(self, *args):
             pass
@@ -202,7 +205,10 @@ def test_clickhouse_gets_one_statement_per_request(fresh_dsn, certificate, secur
         server.shutdown()
     assert done.returncode == 0, done.stdout + done.stderr
     assert {user for _, user, _ in seen} == {"etl"}
-    assert [q for _, _, q in seen][:2] == ["SELECT 1", "CREATE DATABASE IF NOT EXISTS bank"]
+    queries = [q for _, _, q in seen]
+    assert queries[:2] == ["SELECT 1", "EXISTS DATABASE bank"]
+    # Управляемый ClickHouse запрещает CREATE DATABASE, даже с IF NOT EXISTS.
+    assert ("CREATE DATABASE bank" in queries) is not exists
     created = [(path, q) for path, _, q in seen if q.startswith(REPEATABLE)]
     assert len(created) == len(list(CLICKHOUSE_SQL.glob("*.sql")))
     assert {path for path, _ in created} == {"/?database=bank"}

@@ -1,0 +1,51 @@
+# =====================================================================
+# Yandex Cloud: то, что одинаково для любой установки на его управляемых
+# базах. Адреса, домен и корзину даёт Terraform (infrastructure/yandex):
+#
+#   helm upgrade --install cashback helm/cashback -n cashback \
+#     -f helm/cashback/values-yandex.yaml -f prod-values.yaml …
+#
+# Порядок установки — docs/YANDEX_CLOUD.md.
+# =====================================================================
+
+config:
+  postgresPort: "6432"                       # через пулер Odyssey
+  postgresSslMode: verify-full
+  redisPort: "6380"
+  redisTls: true
+  clickhouseHttpPort: "8443"
+  clickhouseSecure: true
+  kafkaSecurityProtocol: SASL_SSL
+  kafkaSaslMechanism: SCRAM-SHA-512
+  pushgatewayUrl: http://pushgateway.monitoring:9091
+
+secrets:
+  schemaRegistryUsername: cashback           # пользователь Kafka; пароль — в Lockbox
+
+externalSecrets:
+  enabled: true
+  secretStoreRef: cashback
+
+mlflow:
+  enabled: true
+  s3:
+    endpointUrl: https://storage.yandexcloud.net
+    region: ru-central1
+
+ingress:
+  tls:
+    enabled: true
+    clusterIssuer: letsencrypt
+
+# Копии Postgres делает сама база, с восстановлением на любой момент.
+backup:
+  enabled: false
+
+networkPolicy:
+  egress:
+    ports:
+      - 6432                                 # Postgres
+      - 6380                                 # Valkey
+      - 9091                                 # Kafka
+      - 8443                                 # ClickHouse
+      - 443                                  # Schema Registry и Object Storage

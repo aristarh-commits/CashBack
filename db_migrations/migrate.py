@@ -117,7 +117,7 @@ def sql_statements(sql: str) -> list[str]:
     return [part.strip() for part in without_comments.split(";") if part.strip()]
 
 
-def clickhouse(query: str, database: str | None = None) -> None:
+def clickhouse(query: str, database: str | None = None) -> str:
     host, port = os.environ["CLICKHOUSE_HOST"], os.getenv("CLICKHOUSE_HTTP_PORT") or "8123"
     secure = os.getenv("CLICKHOUSE_SECURE", "").lower() == "true"
     params = f"?{urllib.parse.urlencode({'database': database})}" if database else ""
@@ -132,7 +132,7 @@ def clickhouse(query: str, database: str | None = None) -> None:
     context = ssl.create_default_context(cafile=os.getenv("TLS_CA_FILE") or None)
     try:
         with urllib.request.urlopen(request, timeout=60, context=context) as response:
-            response.read()
+            return response.read().decode()
     except urllib.error.HTTPError as exc:  # ответ есть — причина в его теле
         raise SystemExit(f"!! ClickHouse: {exc.read().decode(errors='replace').strip()}") from exc
 
@@ -154,7 +154,10 @@ def upgrade_clickhouse(timeout: float) -> None:
     database = os.getenv("CLICKHOUSE_DB") or "cashback"
     if not re.fullmatch(r"\w+", database):
         raise SystemExit(f"!! CLICKHOUSE_DB: недопустимое имя {database!r}")
-    clickhouse(f"CREATE DATABASE IF NOT EXISTS {database}")
+    # В управляемом ClickHouse базу создаёт облако, а пользователю сервиса
+    # CREATE DATABASE запрещён, даже с IF NOT EXISTS.
+    if clickhouse(f"EXISTS DATABASE {database}").strip() != "1":
+        clickhouse(f"CREATE DATABASE {database}")
     for path in sorted(CLICKHOUSE_SQL_DIR.glob("*.sql")):
         for statement in sql_statements(path.read_text(encoding="utf-8")):
             clickhouse(statement, database)

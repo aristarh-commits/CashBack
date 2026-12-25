@@ -26,6 +26,14 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/part-of: cashback
+    # Pushgateway next to Prometheus: some network plugins (Cilium) never match
+    # pods with the ipBlock below.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - { protocol: TCP, port: 9091 }
     # Datastores and external APIs by port. ipBlock, not namespaceSelector:
     # a namespaceSelector matches pods only, and managed Postgres / Redis /
     # Kafka live outside the cluster. Narrow the CIDRs for production.
