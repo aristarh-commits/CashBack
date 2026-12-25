@@ -6,7 +6,7 @@ title Рисунок 7. C4 Component — Recommendation API
 LAYOUT_WITH_LEGEND()
 
 Container(mobile_api, "Mobile BFF", "FastAPI",
-    "Trims model_score / top_factors, adds category & deeplink.")
+    "Trims model_score, adds category & deeplink.")
 
 Container_Boundary(reco, "Recommendation API (services/recommendation_api)") {
 

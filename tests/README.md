@@ -138,7 +138,9 @@ Override targets via env (`E2E_CAMPAIGN_API`, `E2E_RECO_API`,
 ## Load — Locust
 
 `tests/load/locustfile.py` defines `CashbackUser` (FastHttpUser) with
-the production traffic mix:
+the production traffic mix. Every simulated user starts one task a second at
+its own moment of the second, so `LOAD_USERS=1000` asks for 1000 tasks a
+second whatever the latency:
 
 | Endpoint                                              | Share |
 |-------------------------------------------------------|-------|
@@ -153,9 +155,11 @@ token mobile_api sends to recommendation_api (`iss mobile-api`, signed with
 `SERVICE_JWT_SECRET`, renewed before its 5 min expire), the customer's own
 token for the mobile BFF (demo IdP, `MOBILE_JWT_SECRET`) and an admin token
 for campaign_manager (`LOAD_ADMIN_EMAIL`, password `LOAD_ADMIN_PASSWORD` or
-else `ADMIN_BOOTSTRAP_PASSWORD`). A missing secret stops locust at start-up.
-It needs real users with features: `LOCUST_USER_POOL_FILE` (one
-`user_id` per line from a seeded stack). "Respond" opens the offers via the
+else `ADMIN_BOOTSTRAP_PASSWORD`). A missing secret or a failed admin login
+stops locust at start-up. It needs real users with features:
+`LOCUST_USER_POOL_FILE` (one `user_id` per line). `make test-load` reads them
+from the running compose stack (`make seed-demo` first); for any other stack
+export the file yourself. "Respond" opens the offers via the
 mobile BFF with that user's token, stores the first offer's
 `recommendation_id` (rec_api returns none) and accepts it with the same
 token (`POST /respond`, 2xx; 410 if it expired meanwhile).
@@ -169,16 +173,19 @@ user has nothing left to accept. The pool is split: even lines drive
 `/recommendations` and `/campaigns/applicable`, odd lines are walked one by
 one to open offers. An opened offer list with nothing to accept is a
 failure ("offer pool used up") — use a bigger pool for long runs, or reseed /
-delete `rec_count:*` and `recent_offer:*` in Redis between runs.
+delete `rec_count:*` and `recent_offer:*` in Redis between runs. One task in
+ten opens a list, so 1000 tasks a second for 5 minutes need about 60 000
+users; a few per cent of such failures are normal (customers no campaign
+fits).
 
-A `LoadTestShape` ramp 100→1200 RPS over 10 minutes is available for
+A `LoadTestShape` ramp 100→1200 tasks a second over 10 minutes is available for
 soak/peak runs with `LOAD_STEP_SHAPE=1` (a shape overrides users/duration,
 so it is off by default). The default `make test-load` invocation wraps
-`scripts/run_load_test.sh` (1000 users × 5 minutes) and writes the
+`scripts/run_load_test.sh` (1000 tasks a second × 5 minutes) and writes the
 report to `test-reports/load-<timestamp>.html`.
 
 ```bash
-make test-load                                # 1000 users × 5 min
+make test-load                                # 1000 tasks a second × 5 min
 LOAD_USERS=1500 LOAD_DURATION=10m make test-load
 LOAD_STEP_SHAPE=1 make test-load              # 100 → 1200 users ramp
 ```

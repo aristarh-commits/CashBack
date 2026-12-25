@@ -2,7 +2,8 @@
 
 Страница «ML-объяснения» раньше вызывала боевую выдачу: каждый просмотр
 создавал PENDING-строки, слал recommendations.created (push/email клиенту)
-и сжигал anti-fatigue и дневной лимит. Explain отдаёт тот же ответ, но не
+и сжигал anti-fatigue и дневной лимит. Explain отдаёт те же предложения с
+объяснением (SHAP; в боевом ответе его нет — оно дороже всей выдачи), но не
 пишет ни в Postgres, ни в Kafka, ни в Redis и не берёт блокировок бюджета;
 боевая выдача свои эффекты сохраняет.
 """
@@ -11,7 +12,14 @@ from __future__ import annotations
 
 import json
 
-from tests.unit.fakes import CANDIDATES, FEATURES, USER_ID, FakeClickHouse, campaign_row
+from tests.unit.fakes import (
+    CANDIDATES,
+    FEATURE_COLUMNS,
+    FEATURES,
+    USER_ID,
+    FakeClickHouse,
+    campaign_row,
+)
 
 # Порядок по score у FakeModel: меньший MCC — выше.
 RANKED = sorted(CANDIDATES)
@@ -26,6 +34,22 @@ def _items(body: dict) -> list[tuple]:
         (it["mcc_code"], it["score"], it["campaign_id"], it["top_factors"], it["feature_values"])
         for it in body["recommendations"]
     ]
+
+
+# Объяснение ТОП-рекомендации и вклады признаков заполняет только explain.
+_EXPLANATION = {
+    "base_value": 0.0,
+    "confidence": 0.0,
+    "expected_roi": None,
+    "rationale": "",
+    "alt_recs": [],
+    "feature_interpretations": {},
+}
+
+
+def _without_explanation(body: dict) -> dict:
+    items = [{**it, "top_factors": {}, "feature_values": {}} for it in body["recommendations"]]
+    return {**body, **_EXPLANATION, "recommendations": items}
 
 
 def _mccs(body: dict) -> list[str]:
@@ -82,11 +106,13 @@ async def test_explain_is_read_only_and_serving_keeps_side_effects(rec_app, mint
     assert 0.0 < explained["base_value"] < 1.0
     assert rec_app.db.inserted == [] and rec_app.producer.sent == []
 
-    # 2) боевая выдача: тот же ответ + запись, событие Kafka, отметки BRE.
+    assert all(it["top_factors"] and it["feature_values"] for it in explained["recommendations"])
+
+    # 2) боевая выдача: те же предложения + запись, событие Kafka, отметки BRE.
     resp = await _serve(rec_app, mint)
     assert resp.status_code == 200, resp.text
     served = resp.json()
-    # B29: выдача — тот же ответ плюс id и срок записанной строки показа.
+    # B29: плюс id и срок записанной строки показа.
     rows = {str(r["rid"]): r for r in rec_app.db.inserted}
     for it in served["recommendations"]:
         row = rows[it.pop("recommendation_id")]
@@ -94,7 +120,7 @@ async def test_explain_is_read_only_and_serving_keeps_side_effects(rec_app, mint
         assert it.pop("expires_at") is not None
     for it in explained["recommendations"]:
         assert it.pop("recommendation_id") is None and it.pop("expires_at") is None
-    assert served == explained
+    assert served == _without_explanation(explained)
     assert len(rec_app.db.inserted) == len(RANKED)
     assert [m["mcc_code"] for _, _, m in rec_app.producer.sent] == RANKED
     assert {topic for topic, _, _ in rec_app.producer.sent} == {"recommendations.created"}
@@ -115,6 +141,38 @@ async def test_explain_is_read_only_and_serving_keeps_side_effects(rec_app, mint
     resp = await _serve(rec_app, mint)
     assert resp.status_code == 200
     assert resp.json()["recommendations"] == []
+
+
+async def test_only_explain_pays_for_shap_and_only_for_shown_offers(rec_app, mint):
+    """SHAP всех 20 кандидатов считался в каждой выдаче, а mobile_api его
+    выбрасывал: под с 1 CPU отдавал 6 ответов в секунду вместо сотни."""
+    model, _ = await rec_app.app.state.model_watcher.get_for_user(USER_ID)
+
+    assert (await _serve(rec_app, mint)).json()["recommendations"]
+    assert model.explainer.calls == []
+
+    explained = await _explain_read_only(rec_app, mint, top_k=2)
+    assert _mccs(explained) == RANKED[:2]
+    (matrix,) = model.explainer.calls
+    assert matrix[:, FEATURE_COLUMNS.index("mcc_code_int")].tolist() == [
+        float(mcc) for mcc in RANKED[:2]
+    ]
+    assert [it["feature_values"]["mcc_code_int"] for it in explained["recommendations"]] == [
+        float(mcc) for mcc in RANKED[:2]
+    ]
+
+
+async def test_one_log_line_per_request(rec_app, mint):
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        await _serve(rec_app, mint)
+        await _serve(rec_app, mint)  # всё отклоняет R3
+    info = [line for line in logs if line["log_level"] == "info"]
+    assert [(line["event"], line["shown"], line["rejected"]) for line in info] == [
+        ("recommendations_ready", len(RANKED), {}),
+        ("recommendations_ready", 0, {"R3_anti_fatigue": len(RANKED)}),
+    ]
 
 
 async def test_explain_does_not_warm_the_feature_cache(rec_app, mint):

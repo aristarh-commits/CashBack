@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.unit.fakes import POPULAR
+from tests.unit.fakes import CANDIDATES, POPULAR
 
 NEW_USER = "22222222-2222-2222-2222-222222222222"
 
@@ -62,7 +62,8 @@ async def test_known_user_is_not_cold_start(rec_app, mint):
 
     body = (await _serve(rec_app, mint, uid=USER_ID)).json()
     assert body["cold_start"] is False
-    assert all(it["top_factors"] for it in body["recommendations"])
+    # Оценки модели, а не одна базовая вероятность на всех.
+    assert len({it["score"] for it in body["recommendations"]}) == len(CANDIDATES)
 
 
 async def test_explain_stays_404_for_user_without_features(rec_app, mint):
@@ -106,7 +107,7 @@ def without_model(rec_app):
 
 async def test_first_launch_serves_offers_without_a_model(rec_app, mint, without_model):
     """Модель учится на ответах клиентов: без первых предложений её не будет."""
-    from tests.unit.fakes import CANDIDATES, USER_ID
+    from tests.unit.fakes import USER_ID
 
     without_model(first_launch=True)
     for uid, order in ((NEW_USER, POPULAR), (USER_ID, CANDIDATES)):

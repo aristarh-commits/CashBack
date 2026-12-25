@@ -3,8 +3,10 @@
 Three-stage pipeline:
 
     1. Retrieve ~20 candidates via the ALS index (CandidateGenerator).
-    2. Rank them with the LGBM ranker, attaching SHAP top-5 factors.
+    2. Rank them with the LGBM ranker.
     3. Filter through the BRE; keep only candidates that PASS.
+
+SHAP top-5 factors are attached on the explain route only.
 
 Два маршрута над одним конвейером (B27):
 
@@ -12,8 +14,8 @@ Three-stage pipeline:
   mobile_api): BRE с побочными эффектами (R3/R4 помечают показ в Redis),
   запись в ``recommendations`` и событие ``recommendations.created``
   (→ push/email клиенту).
-* ``GET /recommendations/{user_id}/explain`` — тот же ответ для страницы
-  «ML-объяснения» (вызывает только campaign_manager), строго read-only:
+* ``GET /recommendations/{user_id}/explain`` — те же предложения с SHAP для
+  страницы «ML-объяснения» (вызывает только campaign_manager), строго read-only:
   без записи, без Kafka, BRE — ``EXPLAIN_RULES`` (см. ниже).
 
 Идущий A/B-эксперимент (app/experiments.py) меняет порядок и число предложений
@@ -29,11 +31,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -66,6 +68,8 @@ class RecommendationItem(BaseModel):
     mcc_code: str = Field(..., examples=["5411"])
     score: float
     campaign_id: str | None = None
+    # Топ-5 вкладов SHAP. Только /explain: клиенту их не показывают, а расчёт
+    # дороже всей остальной выдачи. В боевом ответе — пусто.
     top_factors: dict[str, float] = Field(default_factory=dict)
     # Фаза 18: сырые значения тех же топ-5 признаков — чтобы waterfall
     # в UI показывал не только вклад, но и «12 транзакций», «₽42 800».
@@ -89,7 +93,8 @@ class RecommendationResponse(BaseModel):
     # обслужила запрос. mobile_api это поле не проксирует (внутреннее).
     serving_group: str = "prod"
     # Фаза 25: расширенный контракт для страницы ML-объяснений — описывает
-    # ТОП-рекомендацию (первую в списке). base_value — популяционная база
+    # ТОП-рекомендацию (первую в списке); заполняют /explain и cold-start.
+    # base_value — популяционная база
     # модели (sigmoid expected_value); confidence — из зазора топ-2 score;
     # alt_recs/feature_interpretations помогают строить force plot/waterfall.
     base_value: float = 0.0
@@ -144,27 +149,38 @@ def _user_segment(campaign: dict, features: dict) -> int | None:
     return None
 
 
+def _number(value: Any) -> float:
+    """Значение признака числом; пусто, NaN и не-число — 0, как при обучении."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.0 if number != number else number
+
+
 def _build_feature_matrix(
     user_features: dict,
     mcc_codes: list[str],
     feature_columns: list[str],
-) -> pd.DataFrame:
-    """Build one row per candidate, aligned with the model's training schema."""
-    base = {k: user_features.get(k, 0) for k in feature_columns}
-    rows = []
-    for mcc in mcc_codes:
-        row = dict(base)
-        try:
-            row["mcc_code_int"] = int(mcc)
-        except (TypeError, ValueError):
-            row["mcc_code_int"] = 0
-        rows.append(row)
-    df = pd.DataFrame(rows)
-    if feature_columns:
-        df = df.reindex(columns=feature_columns, fill_value=0)
-    for c in df.columns:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    return df.fillna(0.0).astype("float32")
+) -> np.ndarray:
+    """Build one row per candidate, aligned with the model's training schema.
+
+    Строки отличаются только категорией, поэтому признаки клиента разбираются
+    один раз: столбец за столбцом средствами pandas это занимало 15 мс. Массив,
+    а не DataFrame: LightGBM всё равно переводит таблицу обратно в массив."""
+    row = [_number(user_features.get(name)) for name in feature_columns]
+    matrix = np.tile(np.asarray(row, dtype=np.float32), (len(mcc_codes), 1))
+    if "mcc_code_int" in feature_columns:
+        matrix[:, feature_columns.index("mcc_code_int")] = [_number(mcc) for mcc in mcc_codes]
+    return matrix
+
+
+def _shap_matrix(explainer: Any, X: np.ndarray) -> np.ndarray:
+    """Вклады признаков в оценку класса 1 (принятие), строка на строку ``X``."""
+    values = explainer.shap_values(X)
+    if isinstance(values, list):
+        values = values[1]
+    return np.asarray(values)
 
 
 def _shap_top5(shap_row: np.ndarray, columns: list[str]) -> dict[str, float]:
@@ -176,15 +192,12 @@ def _shap_top5(shap_row: np.ndarray, columns: list[str]) -> dict[str, float]:
     return {k: round(float(v), 6) for k, v in pairs[:5]}
 
 
-def _feature_values_for(factors: dict[str, float], row) -> dict[str, float]:
+def _feature_values_for(
+    factors: dict[str, float], row: np.ndarray, columns: list[str]
+) -> dict[str, float]:
     """Сырые значения признаков из строки матрицы X для топ-факторов."""
-    out: dict[str, float] = {}
-    for name in factors:
-        try:
-            out[name] = round(float(row[name]), 4)
-        except (KeyError, TypeError, ValueError):
-            continue
-    return out
+    values = dict(zip(columns, row.tolist(), strict=True))
+    return {name: round(values[name], 4) for name in factors}
 
 
 # --- Фаза 25: расширенный контракт ML-объяснений --------------------------
@@ -378,9 +391,10 @@ async def _recommend(
     bre: BusinessRulesEngine,
     warm_cache: bool,
     cold_start_ok: bool = False,
+    explain: bool = False,
     variant: experiments.Variant | None = None,
 ) -> tuple[RecommendationResponse, dict[str, dict]]:
-    """Шаги 0–3 + расширенный контракт; сам ничего не пишет.
+    """Шаги 0–3 (с ``explain`` — и расширенный контракт); сам ничего не пишет.
 
     Побочные эффекты — только внутри переданного ``bre`` (и прогрев кэша
     признаков при промахе Redis, если ``warm_cache``). Возвращает ответ и
@@ -409,8 +423,8 @@ async def _recommend(
         candidates = state.candidate_gen.popular(k=settings.candidate_top_k)
     else:
         candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
-    log.info("retrieve_done", user_id=user_id, n_candidates=len(candidates))
     if not candidates:
+        log.info("recommendations_ready", user_id=user_id, candidates=0, shown=0)
         return RecommendationResponse(
             user_id=user_id,
             recommendations=[],
@@ -418,7 +432,7 @@ async def _recommend(
             top_k=top_k,
         ), {}
 
-    # ---- 2. Ranking + SHAP ------------------------------------------
+    # ---- 2. Ranking --------------------------------------------------
     # Holdout-сплит (beyond-plan): ~5% пользователей детерминированно
     # обслуживаются предыдущей моделью; model_version в ответе отражает
     # реально применённую модель, поэтому онлайн-CTR сравнивает версии.
@@ -439,17 +453,12 @@ async def _recommend(
 
     if loaded is None:
         log.info("no_model_yet", user_id=user_id)
-        proba, shap_values = np.zeros(len(candidates)), np.zeros((len(candidates), 0))
+        proba = np.zeros(len(candidates))
     elif cold_start:
         proba = np.full(len(candidates), _base_value(loaded.explainer))
-        shap_values = np.zeros((len(candidates), len(cols)))
     else:
         _warn_feature_gap(loaded.version, cols, features)
-        proba = loaded.model.predict_proba(X)[:, 1]
-        shap_values = loaded.explainer.shap_values(X)
-        if isinstance(shap_values, list):
-            shap_values = shap_values[1]
-        shap_values = np.asarray(shap_values)
+        proba = loaded.score(X)
 
     # ---- 3. Campaign join + BRE filtering ---------------------------
     campaigns = await _fetch_campaigns_for_mccs(
@@ -470,6 +479,8 @@ async def _recommend(
     )
 
     accepted: list[RecommendationItem] = []
+    accepted_rows: list[int] = []  # строки X показанных предложений
+    rejected: Counter[str] = Counter()  # правило → сколько кандидатов отклонило
     considered = 0
     for idx in order:
         considered += 1
@@ -478,13 +489,7 @@ async def _recommend(
         if campaign is None:
             # Нет положенной клиенту кампании — предлагать нечего: в BRE не
             # идёт и не тратит лимит показов R4.
-            log.info(
-                "candidate_filtered",
-                user_id=user_id,
-                mcc=mcc,
-                rule="eligible_campaigns",
-                reason="no eligible campaign",
-            )
+            rejected["eligible_campaigns"] += 1
             continue
 
         ctx = RuleContext(
@@ -502,7 +507,8 @@ async def _recommend(
         )
         verdict = await bre.evaluate(ctx)
         if verdict.outcome is not RuleOutcome.PASS:
-            log.info(
+            rejected[verdict.rule] += 1
+            log.debug(
                 "candidate_filtered",
                 user_id=user_id,
                 mcc=mcc,
@@ -511,18 +517,34 @@ async def _recommend(
             )
             continue
 
-        factors = {} if cold_start else _shap_top5(shap_values[idx], list(X.columns))
+        accepted_rows.append(idx)
         accepted.append(
             RecommendationItem(
                 mcc_code=str(mcc),
                 score=float(proba[idx]),
                 campaign_id=campaign["campaign_id"],
-                top_factors=factors,
-                feature_values=_feature_values_for(factors, X.iloc[idx]),
             )
         )
         if len(accepted) >= top_k:
             break
+    # Одна строка на запрос: строка на каждого кандидата — это тысячи строк в
+    # секунду. Причина отказа по каждому кандидату — с LOG_LEVEL=DEBUG.
+    log.info(
+        "recommendations_ready",
+        user_id=user_id,
+        candidates=len(candidates),
+        shown=len(accepted),
+        rejected=dict(rejected),
+    )
+
+    # ---- 4. SHAP — только для /explain и только показанные строки ----
+    # В потоке: это десятки миллисекунд, и на них встала бы вся выдача пода.
+    if explain and accepted and loaded is not None and not cold_start:
+        shown = X[accepted_rows]
+        shap_values = await asyncio.to_thread(_shap_matrix, loaded.explainer, shown)
+        for n, item in enumerate(accepted):
+            item.top_factors = _shap_top5(shap_values[n], cols)
+            item.feature_values = _feature_values_for(item.top_factors, shown[n], cols)
 
     # ---- Фаза 25: расширенный контракт для страницы ML-объяснений ----
     base_value = confidence = 0.0
@@ -530,7 +552,7 @@ async def _recommend(
     rationale = ""
     alt_recs: list[str] = []
     interpretations: dict[str, str] = {}
-    if accepted and loaded is not None:
+    if accepted and loaded is not None and (explain or cold_start):
         top = accepted[0]
         base_value = _base_value(loaded.explainer)
         confidence = _confidence(accepted)
@@ -619,7 +641,8 @@ async def explain_recommendations(
 ) -> RecommendationResponse:
     """Объяснение для страницы «ML-объяснения» (campaign_manager, B27).
 
-    Тот же ответ, что у боевой выдачи, но без побочных эффектов: нет
+    Те же предложения, что у боевой выдачи, с объяснением (SHAP, база,
+    уверенность — в боевом ответе их нет) и без побочных эффектов: нет
     INSERT в ``recommendations``, нет события Kafka, BRE — ``EXPLAIN_RULES``
     (без записей anti-fatigue/частоты в Redis), признаки — без прогрева
     кэша Redis. Кампании — тем же read-only запросом к
@@ -632,6 +655,7 @@ async def explain_recommendations(
         channel=None,
         bre=_explain_bre,
         warm_cache=False,
+        explain=True,
     )
     return response
 

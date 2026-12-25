@@ -81,6 +81,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         level=settings.log_level,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
     )
+    # structlog does not look at the logging level: without this LOG_LEVEL is
+    # ignored and the per-candidate debug lines are printed.
+    structlog.configure(
+        wrapper_class=structlog.make_filtering_bound_logger(
+            logging.getLevelNamesMapping()[settings.log_level]
+        )
+    )
     log.info("starting", port=settings.api_port, mlflow=settings.mlflow_tracking_uri)
 
     # ---- Redis -------------------------------------------------------

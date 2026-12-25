@@ -69,6 +69,30 @@ def test_columns_come_from_the_model_even_without_fingerprint():
     ]
 
 
+def test_score_is_the_acceptance_probability_in_one_thread(monkeypatch):
+    """Настоящая модель: оценка — та же вероятность, что у predict_proba, а
+    n_jobs=-1 обучения (поток на ядро машины) не действует."""
+    columns = ["recency_days", "mcc_code_int"]
+    trained = _lgbm(columns).set_params(n_jobs=-1)
+    monkeypatch.setattr("mlflow.lightgbm.load_model", lambda uri: trained)
+    loaded = _watcher(None)._load_version(VERSION)
+
+    X = np.random.default_rng(1).random((20, 2)).astype(np.float32)
+    expected = trained.predict_proba(pd.DataFrame(X, columns=columns))[:, 1]
+    threads: list[int] = []
+    predict = type(trained.booster_).predict
+
+    def spy(self, *args, **kwargs):
+        threads.append(kwargs.get("num_threads"))
+        return predict(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(trained.booster_), "predict", spy)
+    np.testing.assert_allclose(loaded.score(X), expected, rtol=1e-12)
+    assert threads == [1]
+    # SHAP принимает тот же массив.
+    assert np.asarray(loaded.explainer.shap_values(X)).shape[-2:] == (20, 2)
+
+
 def test_model_order_wins_over_a_differing_fingerprint():
     model = _lgbm(["b", "a", "mcc_code_int"])
     assert _watcher(["a", "b", "mcc_code_int"])._feature_columns(model, VERSION) == [
