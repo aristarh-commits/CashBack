@@ -558,7 +558,8 @@ def _finding(tx, campaign, status, mcc, amount, cashback):
 OPS_JOBS = [
     {"job": job, "succeeded_at": _AT, "overdue": job == "reconcile",
      "rejected": job == "ml_training", "outcome": "ndcg_too_low" if job == "ml_training" else None}
-    for job in ("cleanup", "features", "load", "ml_training", "quarantine", "reconcile")
+    for job in ("cleanup", "features", "history", "load", "ml_training", "quarantine",
+                "reconcile")
 ]
 OPS_ITEMS = {
     "unpaid": [

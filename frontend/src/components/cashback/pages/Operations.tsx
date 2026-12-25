@@ -38,6 +38,7 @@ const JOB_LABELS: Record<string, string> = {
   reconcile:   "Поиск покупок без кэшбэка",
   quarantine:  "Подсчёт отложенных записей",
   cleanup:     "Удаление старых файлов",
+  history:     "Удаление истории Airflow",
   ml_training: "Обучение модели (раз в неделю)",
 };
 const JOB_ORDER = Object.keys(JOB_LABELS);

@@ -18,7 +18,8 @@ def test_countdown_starts_with_the_migration(pg):
         "SELECT stage, succeeded_at BETWEEN now() - interval '1 hour' AND now() "
         "FROM etl_stage_success ORDER BY stage"
     )
-    stages = ("cleanup", "features", "load", "quarantine", "reconcile")
+    # history — из миграции 026.
+    stages = ("cleanup", "features", "history", "load", "quarantine", "reconcile")
     assert rows == [(stage, True) for stage in stages]
 
 

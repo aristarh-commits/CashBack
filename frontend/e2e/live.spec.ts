@@ -883,6 +883,7 @@ test('операции: не загрузились → ошибка, а не «
   await retryLive();
   await expect(page.getByTestId('job-reconcile').getByText('Просрочено')).toBeVisible();
   await expect(page.getByTestId('job-load').getByText('В норме')).toBeVisible();
+  await expect(page.getByTestId('job-history').getByText('Удаление истории Airflow')).toBeVisible();
   await expect(page.getByTestId('job-ml_training').getByText('Модель забракована')).toBeVisible();
   await expect(page.getByTestId('ops-unpaid').getByText('Всего к начислению: 450,00 ₽')).toBeVisible();
 });

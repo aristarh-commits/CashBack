@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from app import scheduling
+from prometheus_client import REGISTRY
 
 
 class _Result:
@@ -62,6 +65,34 @@ async def test_sweep_failure_is_counted_not_raised():
     before = scheduling.SWEEP_FAILURES._value.get()
     await scheduling.run_expiry_sweep(_Engine([], fail=True))
     assert scheduling.SWEEP_FAILURES._value.get() == before + 1
+
+
+async def test_only_a_success_moves_the_mark():
+    """По отметке срабатывает SchedulerJobOverdue — общий с campaign_manager."""
+
+    def value(name: str) -> float:
+        return REGISTRY.get_sample_value(f"scheduler_job_{name}", {"task": "expire-offers"})
+
+    # Планировщик не запущен: отметка — время старта сервиса, и она стареет.
+    started = time.time()
+    scheduling.OfferExpirySweeper(object(), interval_seconds=300)
+    assert value("last_success_timestamp_seconds") >= started
+    assert value("interval_seconds") == 300
+
+    scheduling.SCHEDULER_JOB_SUCCESS.labels(task="expire-offers").set(1.0)
+    await scheduling.run_expiry_sweep(_Engine([], fail=True))
+    assert value("last_success_timestamp_seconds") == 1.0
+    await scheduling.run_expiry_sweep(_Engine([0]))
+    assert value("last_success_timestamp_seconds") >= started
+
+
+def test_the_alert_reads_the_same_metrics():
+    rules = (
+        Path(__file__).resolve().parents[4] / "infrastructure/prometheus/alerts.yml"
+    ).read_text(encoding="utf-8")
+    rule = rules.split("- alert: SchedulerJobOverdue", 1)[1].split("- alert:", 1)[0]
+    for metric in (scheduling.SCHEDULER_JOB_SUCCESS, scheduling.SCHEDULER_JOB_INTERVAL):
+        assert metric._name in rule and metric._labelnames == ("task",)
 
 
 @pytest.mark.parametrize("limit", [0, -2])

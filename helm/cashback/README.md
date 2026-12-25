@@ -155,6 +155,7 @@ Airflow's own metadata DB is migrated by the scheduler pod
 | `ingress.host`                                | `cashback.example.com`   | TLS via cert-manager + `cashback-tls` secret |
 | `networkPolicy.enabled`                       | `true`                   | default-deny baseline + scrape allow |
 | `networkPolicy.egress.{cidrs,ports}`          | any address, known ports | narrow the CIDRs to your datastores; add their ports if they differ |
+| `etlWorker.env`                               | `{}`                     | extra Airflow variables, e.g. `AIRFLOW_HISTORY_DAYS` (runs and task logs older than 30 days are deleted) |
 | `etlWorker.persistence`                       | `5Gi`                    | staging (loaded files are deleted after 30 days) and quarantine of the ETL |
 
 The full list lives in [`values.yaml`](./values.yaml).
