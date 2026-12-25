@@ -1,13 +1,15 @@
 """helm/cashback/files/postgres-backup.sh: копия и восстановление на настоящем Postgres.
 
 Нужны программы сервера (initdb, pg_dump): в образе задания они есть, здесь — из
-установленного пакета postgresql.
+установленного пакета postgresql. База — свой сервер той же версии: у общего она
+может быть другой, а с чужой версией скрипт не работает.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -22,6 +24,7 @@ pytestmark = pytest.mark.integration
 
 SCRIPT = REPO / "helm" / "cashback" / "files" / "postgres-backup.sh"
 ROOT = os.geteuid() == 0  # initdb от root не работает
+USER = "postgres" if ROOT else None
 
 
 @pytest.fixture(scope="module")
@@ -31,6 +34,37 @@ def pg_bin() -> str:
     if path is None:
         pytest.skip("Postgres server programs are not installed")
     return str(Path(path).parent)
+
+
+@pytest.fixture(scope="module")
+def server_dsn(pg_bin):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def run(program: str, *args: str) -> None:
+        # Вывод в файл: сервер унаследовал бы канал, и ожидание не кончилось бы.
+        with open(os.path.join(root, "output"), "ab") as output:
+            subprocess.run(
+                [f"{pg_bin}/{program}", "-D", f"{root}/data", *args],
+                check=True,
+                timeout=60,
+                user=USER,
+                cwd=root,
+                stdout=output,
+                stderr=output,
+            )
+
+    with tempfile.TemporaryDirectory(prefix="pgserver-") as root:
+        if ROOT:
+            shutil.chown(root, "postgres", "postgres")
+        run("initdb", "-U", "cashback", "-A", "trust", "-E", "UTF8", "--locale=C")
+        options = f"-p {port} -c listen_addresses=127.0.0.1 -c fsync=off"
+        run("pg_ctl", "-w", "-o", f"{options} -c unix_socket_directories={root}", "start")
+        try:
+            yield f"postgresql://cashback@127.0.0.1:{port}/postgres"
+        finally:
+            run("pg_ctl", "-m", "immediate", "stop")
 
 
 class Stand:
@@ -62,10 +96,19 @@ class Stand:
             capture_output=True,
             text=True,
             timeout=120,
-            user="postgres" if ROOT else None,
+            user=USER,
         )
         assert not any(self._work.iterdir())  # временный сервер убран
         return proc
+
+    def program(self, name: str, body: str) -> str:
+        """Подмена программы Postgres → начало PATH; настоящая — ``$REAL``."""
+        folder = self.root / "bin"
+        folder.mkdir()
+        (folder / name).write_text(f'#!/bin/sh\nREAL="{self._bin}/{name}"\n{body}')
+        for path in (folder, folder / name):
+            path.chmod(0o755)
+        return f"{folder}:"
 
     def files(self) -> list[str]:
         return sorted(p.name for p in self.backups.iterdir())
@@ -138,23 +181,35 @@ def test_copy_of_a_live_database_restores_identical(stand, pg, server_dsn):
 def test_copy_that_lost_a_row_is_thrown_away(stand, pg):
     pg.rows("INSERT INTO users (external_id) VALUES ('a'), ('b')")
     # pg_restore, который «потерял» строку: снаружи всё прошло успешно.
-    broken = stand.root / "bin"
-    broken.mkdir()
-    (broken / "pg_restore").write_text(
-        "#!/bin/sh\n"
-        f'"{stand._bin}/pg_restore" "$@" || exit 1\n'
+    broken = stand.program(
+        "pg_restore",
+        '"$REAL" "$@" || exit 1\n'
         'for arg in "$@"; do case "$arg" in --dbname=*) db=${arg#--dbname=} ;; esac; done\n'
-        'psql "$db" -Xqc "DELETE FROM users WHERE external_id = \'b\'"\n'
+        'psql "$db" -Xqc "DELETE FROM users WHERE external_id = \'b\'"\n',
     )
-    for path in (broken, broken / "pg_restore"):
-        path.chmod(0o755)
 
-    done = stand.run("backup", path=f"{broken}:")
+    done = stand.run("backup", path=broken)
     assert done.returncode != 0
     assert "differ from the original" in done.stderr
     assert "users 2" in done.stderr and "users 1" in done.stderr
     assert stand.files() == []
     assert _mark(pg) == [(None, None, None)]  # отсчёт для алерта пошёл
+
+
+def test_programs_of_another_version_are_refused(stand, pg):
+    """Такая копия прошла бы проверку здесь, но не вернулась бы в саму базу."""
+    assert stand.run("backup").returncode == 0
+    [done] = _mark(pg)
+    kept = stand.files()
+    foreign = stand.program(
+        "pg_dump",
+        '[ "$1" != --version ] || { echo "pg_dump (PostgreSQL) 99.1 (Debian 99.1-1)"; exit; }\n'
+        'exec "$REAL" "$@"\n',
+    )
+    refused = stand.run("backup", path=foreign)
+    assert refused.returncode != 0
+    assert "the programs here are 99: set backup.image" in refused.stderr
+    assert stand.files() == kept and _mark(pg) == [done]
 
 
 def test_old_copies_go_only_after_a_new_one_is_verified(stand, pg):

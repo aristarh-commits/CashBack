@@ -53,12 +53,21 @@ contents() { printf '%s\n' "$CONTENTS" | psql "$1" -XqAt -F ' ' -v ON_ERROR_STOP
 # same <expected> <actual>: the difference names the tables.
 same() { diff "$1" "$2" >&2 || die "the restored data differ from the original"; }
 
+# A newer pg_dump writes settings an older server does not know: such a dump
+# passes the check in the scratch Postgres, but the database cannot take it back.
+check_version() {
+    base=$(($(query "$URL" "SHOW server_version_num") / 10000))
+    own=$(pg_dump --version | sed 's/^[^0-9]*\([0-9]*\).*/\1/')
+    [ "$base" = "$own" ] || die "the database is Postgres $base, the programs here are $own: set backup.image to its version"
+}
+
 backup() {
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     name="cashback-$(echo "$started" | tr -d ':-')"
     PARTIAL="$BACKUP_DIR/.$name.partial"
     # The alert counts from the first attempt, even if no dump ever succeeds.
     query "$URL" "INSERT INTO postgres_backup DEFAULT VALUES ON CONFLICT DO NOTHING"
+    check_version
 
     log "dump of $started"
     # One snapshot for the dump and the checksums: the services keep writing.
@@ -111,6 +120,7 @@ restore() {
     [ -f "$dump" ] && [ -f "${dump%.dump}.contents" ] || die "no $file with its .contents in $BACKUP_DIR"
     [ "$(query "$URL" "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] ||
         die "the database is not empty: restore only writes into a new one"
+    check_version
     log "restoring $file into ${RESTORE_DB:-$db}"
     pg_restore --exit-on-error --single-transaction --no-owner --no-privileges --dbname="$URL" "$dump"
     contents "$URL" >"$WORK/restored"

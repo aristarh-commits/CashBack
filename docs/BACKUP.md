@@ -141,7 +141,8 @@ kubectl -n cashback scale deploy --replicas=1 -l 'app.kubernetes.io/component in
    - `No space left on device` — кончился том копий или место на узле;
    - `differ from the original` — копия не совпала с базой; строки со знаком `-` — таблицы
      оригинала, `+` — копии. Повторится — проверяйте диски;
-   - `server version … aborting` — Postgres обновили: задайте в `backup.image` его версию.
+   - `the database is Postgres … the programs here are …` — Postgres обновили, или он другой
+     версии: задайте её в `backup.image`. С чужой версией копию не вернуть в саму базу.
 2. Запустите копию заново командой из раздела [«Как включить»](#как-включить). Алерт гаснет в
    течение 15 минут после успеха.
 
