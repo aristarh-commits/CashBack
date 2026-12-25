@@ -46,6 +46,8 @@ def clickhouse_factory(settings: Any) -> Callable[[], Any]:
             username=settings.clickhouse_user,
             password=settings.clickhouse_password,
             database=settings.clickhouse_db,
+            secure=settings.clickhouse_secure,
+            ca_cert=settings.tls_ca_file or None,
             connect_timeout=CH_CONNECT_TIMEOUT_S,
             send_receive_timeout=CH_READ_TIMEOUT_S,
         )

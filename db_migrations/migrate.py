@@ -16,6 +16,8 @@
 Окружение: ``POSTGRES_DSN`` (драйвер в схеме не важен), ``CLICKHOUSE_HOST``
 (пусто — ClickHouse пропускается), ``CLICKHOUSE_HTTP_PORT``,
 ``CLICKHOUSE_USER``, ``CLICKHOUSE_PASSWORD``, ``CLICKHOUSE_DB``,
+``CLICKHOUSE_SECURE=true`` — HTTPS (порт тогда 8443), ``TLS_CA_FILE`` — свой
+центр сертификации, если публичные этот сертификат не подписывали,
 ``MIGRATE_TIMEOUT_SECONDS`` — сколько ждать базы (по умолчанию 300).
 """
 
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -116,17 +119,19 @@ def sql_statements(sql: str) -> list[str]:
 
 def clickhouse(query: str, database: str | None = None) -> None:
     host, port = os.environ["CLICKHOUSE_HOST"], os.getenv("CLICKHOUSE_HTTP_PORT") or "8123"
+    secure = os.getenv("CLICKHOUSE_SECURE", "").lower() == "true"
     params = f"?{urllib.parse.urlencode({'database': database})}" if database else ""
     request = urllib.request.Request(
-        f"http://{host}:{port}/{params}",
+        f"{'https' if secure else 'http'}://{host}:{port}/{params}",
         data=query.encode(),
         headers={
             "X-ClickHouse-User": os.getenv("CLICKHOUSE_USER") or "default",
             "X-ClickHouse-Key": os.getenv("CLICKHOUSE_PASSWORD") or "",
         },
     )
+    context = ssl.create_default_context(cafile=os.getenv("TLS_CA_FILE") or None)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60, context=context) as response:
             response.read()
     except urllib.error.HTTPError as exc:  # ответ есть — причина в его теле
         raise SystemExit(f"!! ClickHouse: {exc.read().decode(errors='replace').strip()}") from exc

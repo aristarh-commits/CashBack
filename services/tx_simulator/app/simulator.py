@@ -64,6 +64,8 @@ logging.basicConfig(
 # ---------------------------------------------------------------------------
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 SCHEMA_REGISTRY = os.getenv("SCHEMA_REGISTRY_URL", "http://schema-registry:8081")
+KAFKA_SECURITY_PROTOCOL = os.getenv("KAFKA_SECURITY_PROTOCOL") or "PLAINTEXT"
+TLS_CA_FILE = os.getenv("TLS_CA_FILE", "")
 TOPIC = os.getenv("KAFKA_TOPIC_TRANSACTIONS", "transactions.raw")
 REFUNDS_TOPIC = os.getenv("KAFKA_TOPIC_REFUNDS", "transactions.refunds")
 AVRO_SCHEMA_PATH = Path(os.getenv("AVRO_SCHEMA_PATH", "/app/schemas/transaction_event.avsc"))
@@ -380,9 +382,33 @@ def refund_event(
     }
 
 
+def kafka_config() -> dict[str, Any]:
+    """Address, encryption and credentials — common to every Kafka client."""
+    config: dict[str, Any] = {
+        "bootstrap.servers": KAFKA_BOOTSTRAP,
+        "security.protocol": KAFKA_SECURITY_PROTOCOL,
+    }
+    if TLS_CA_FILE:
+        config["ssl.ca.location"] = TLS_CA_FILE
+    if KAFKA_SECURITY_PROTOCOL.startswith("SASL_"):
+        config["sasl.mechanism"] = os.getenv("KAFKA_SASL_MECHANISM") or "SCRAM-SHA-512"
+        config["sasl.username"] = os.environ["KAFKA_USERNAME"]
+        config["sasl.password"] = os.environ["KAFKA_PASSWORD"]
+    return config
+
+
+def registry_config() -> dict[str, Any]:
+    config: dict[str, Any] = {"url": SCHEMA_REGISTRY}
+    if TLS_CA_FILE:
+        config["ssl.ca.location"] = TLS_CA_FILE
+    if username := os.getenv("SCHEMA_REGISTRY_USERNAME"):
+        config["basic.auth.user.info"] = f"{username}:{os.environ['SCHEMA_REGISTRY_PASSWORD']}"
+    return config
+
+
 def ensure_topic(admin: AdminClient | None = None) -> None:
     """Create transactions.raw with the dissertation's table-14 settings."""
-    admin = admin or AdminClient({"bootstrap.servers": KAFKA_BOOTSTRAP})
+    admin = admin or AdminClient(kafka_config())
     new = NewTopic(
         TOPIC,
         num_partitions=TOPIC_PARTITIONS,
@@ -415,7 +441,7 @@ def _alter_topic_config(admin: AdminClient) -> None:
 def make_producer() -> Producer:
     return Producer(
         {
-            "bootstrap.servers": KAFKA_BOOTSTRAP,
+            **kafka_config(),
             "compression.type": "zstd",
             "linger.ms": 20,
             "batch.size": 65536,
@@ -427,7 +453,7 @@ def make_producer() -> Producer:
 
 
 def make_avro_serializer(schema: str | None = None) -> AvroSerializer:
-    sr = SchemaRegistryClient({"url": SCHEMA_REGISTRY})
+    sr = SchemaRegistryClient(registry_config())
     return AvroSerializer(sr, schema or _load_avro_schema_str())
 
 

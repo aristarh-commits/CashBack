@@ -190,13 +190,13 @@ class AccrualStreamBridge:
         self,
         broker: EventBroker,
         *,
-        bootstrap: str,
+        kafka: dict[str, Any],
         topic: str = "cashback.accrued",
         accepted_topic: str | None = "offer.accepted",
         group_id: str | None = None,
     ) -> None:
         self._broker = broker
-        self._bootstrap = bootstrap
+        self._kafka = kafka
         self._topic = topic
         self._accepted_topic = accepted_topic
         self._topics = tuple(t for t in (topic, accepted_topic) if t)
@@ -232,7 +232,7 @@ class AccrualStreamBridge:
         while True:
             consumer = AIOKafkaConsumer(
                 *self._topics,
-                bootstrap_servers=self._bootstrap,
+                **self._kafka,
                 group_id=self._group_id,
                 auto_offset_reset="latest",  # realtime — прошлое не интересно
                 enable_auto_commit=False,

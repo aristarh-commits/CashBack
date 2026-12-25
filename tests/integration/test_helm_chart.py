@@ -380,7 +380,7 @@ def test_network_policy_lets_pods_reach_managed_datastores(render):
     rules = [rule for p in policies for rule in p["spec"].get("egress", [])]
     external = [r for r in rules if any("ipBlock" in peer for peer in r.get("to", []))]
     ports = {port["port"] for rule in external for port in rule["ports"]}
-    assert {5432, 6379, 9092, 8123, 443} <= ports
+    assert {5432, 6379, 9092, 9093, 8123, 8443, 443} <= ports
 
 
 def test_demo_datastores_replace_the_external_addresses(render):
@@ -513,3 +513,136 @@ def test_backup_and_restore_jobs_share_the_script_and_the_volume(render):
         assert env["POSTGRES_DSN"]["valueFrom"]["secretKeyRef"]["key"] == "POSTGRES_DSN"
         volumes = {v["name"]: v for v in pod["spec"]["volumes"]}
         assert volumes["backups"]["persistentVolumeClaim"]["claimName"] == "cashback-backups"
+
+
+# ---------------------------------------------------------------------------
+# Шифрование соединений с хранилищами
+# ---------------------------------------------------------------------------
+CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+CA_FILE = "/etc/cashback/datastore-ca/ca.crt"
+SECURE = {
+    "config.kafkaSecurityProtocol": "SASL_SSL",
+    "config.clickhouseSecure": "true",
+    "config.clickhouseHttpPort": "8443",
+    "config.redisTls": "true",
+    "config.postgresSslMode": "verify-full",
+    "config.datastoreCaCert": CA,
+    "secrets.kafkaPassword": PASSWORD,
+    "secrets.schemaRegistryUsername": "reader",
+    "secrets.schemaRegistryPassword": PASSWORD,
+}
+BACKUP = {"backup.enabled": "true", "backup.existingClaim": "backups"}
+
+
+def test_nothing_is_encrypted_until_asked(render):
+    objects = render()
+    config = objects["ConfigMap", "config"]["data"]
+    assert (config["KAFKA_SECURITY_PROTOCOL"], config["CLICKHOUSE_SECURE"]) == (
+        "PLAINTEXT",
+        "false",
+    )
+    assert not {"TLS_CA_FILE", "PGSSLROOTCERT"} & set(config)
+    assert ("ConfigMap", "datastore-ca") not in objects
+    assert not [key for key in objects["Secret", "secrets"]["stringData"] if "KAFKA" in key]
+
+
+def test_encrypted_connections_reach_the_services(render):
+    objects = render(**SECURE)
+    config = objects["ConfigMap", "config"]["data"]
+    assert config["KAFKA_SECURITY_PROTOCOL"] == "SASL_SSL"
+    assert config["KAFKA_SASL_MECHANISM"] == "SCRAM-SHA-512"
+    assert (config["CLICKHOUSE_SECURE"], config["CLICKHOUSE_HTTP_PORT"]) == ("true", "8443")
+    assert config["TLS_CA_FILE"] == config["PGSSLROOTCERT"] == CA_FILE
+    secret = objects["Secret", "secrets"]["stringData"]
+    assert (secret["KAFKA_USERNAME"], secret["KAFKA_PASSWORD"]) == ("cashback", PASSWORD)
+    assert secret["SCHEMA_REGISTRY_USERNAME"] == "reader"
+    assert secret["SCHEMA_REGISTRY_PASSWORD"] == PASSWORD
+    assert urlsplit(secret["REDIS_URL"]).query == f"ssl_ca_certs={CA_FILE}"
+    assert objects["ConfigMap", "datastore-ca"]["data"]["ca.crt"].strip() == CA
+
+
+def test_the_ca_file_is_in_every_container_told_to_use_it(render):
+    """Путь без файла — это под, который не запустится."""
+    objects = render(**SECURE, **BACKUP)
+    mounted = set()
+    for name, spec in pods(objects).items():
+        volumes = {v["name"]: v for v in spec.get("volumes", [])}
+        for container in containers(spec):
+            shared = any("configMapRef" in source for source in container.get("envFrom", []))
+            if not shared and "PGSSLROOTCERT" not in env_of(container):
+                continue
+            mounts = {m["mountPath"]: m["name"] for m in container["volumeMounts"]}
+            volume = volumes[mounts[CA_FILE.rpartition("/")[0]]]
+            assert volume["configMap"]["name"] == f"{FULL}-datastore-ca", name
+            mounted.add(name)
+    assert mounted == {
+        *SCHEMA_READERS,
+        "etl-scheduler",
+        "etl-webserver",
+        "migrate-1",
+        "ml-training",
+        "postgres-backup",
+        "postgres-restore",
+    }
+
+
+def test_require_does_not_start_verifying_postgres(render):
+    """libpq с корневым сертификатом превращает require в verify-ca."""
+    config = render(**{**SECURE, "config.postgresSslMode": "require"})["ConfigMap", "config"]
+    assert "PGSSLROOTCERT" not in config["data"]
+
+
+def test_external_secrets_ask_only_for_the_passwords_in_use(render):
+    """Лишний ключ, которого нет в хранилище, оставил бы релиз без Secret'а."""
+
+    def keys(**values) -> tuple[set[str], set[str]]:
+        spec = render(**{"externalSecrets.enabled": "true"}, **values)["ExternalSecret", "secrets"]
+        store = {item["remoteRef"]["key"] for item in spec["spec"]["data"]}
+        return store, set(spec["spec"]["target"]["template"]["data"])
+
+    plain, _ = keys()
+    secure, template = keys(**SECURE)
+    assert secure - plain == {"cashback/kafka", "cashback/schema-registry"}
+    assert template == set(render(**SECURE)["Secret", "secrets"]["stringData"])
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"config.kafkaSecurityProtocol": "TLS"}, "is not PLAINTEXT, SSL, SASL_PLAINTEXT"),
+        ({"config.kafkaSaslMechanism": "GSSAPI"}, "is not SCRAM-SHA-512, SCRAM-SHA-256 or PLAIN"),
+        ({"config.clickhouseSecure": "true"}, "needs config.clickhouseHttpPort"),
+        ({"config.kafkaSecurityProtocol": "SASL_SSL"}, "secrets.kafkaPassword is required"),
+        ({"config.datastoreCaCert": "/etc/ca.crt"}, "is the PEM text itself, not a path"),
+        (
+            {
+                "demoDatastores.enabled": "true",
+                "config.kafkaSecurityProtocol": "SASL_SSL",
+                "secrets.kafkaPassword": "x",
+            },
+            "needs demoDatastores.tlsSecret",
+        ),
+    ],
+)
+def test_a_mistake_in_encryption_stops_the_release(helm_template, values, message):
+    proc = helm_template(**{"campaignManager.forwardedAllowIps": INGRESS_CIDR, **values})
+    assert proc.returncode != 0
+    assert message in proc.stderr
+
+
+def test_demo_datastores_offer_encrypted_ports(render):
+    demo = {"files": ("values-demo.yaml",), "demoDatastores.tlsSecret": "demo-tls"}
+    waiting = render(**demo)  # порты уже есть, сервисы ходят по-старому
+    assert waiting["ConfigMap", "config"]["data"]["KAFKA_BOOTSTRAP_SERVERS"].endswith(":9092")
+
+    objects = render(**demo, **{**SECURE, "config.kafkaSaslMechanism": "PLAIN"})
+    config = objects["ConfigMap", "config"]["data"]
+    assert config["KAFKA_BOOTSTRAP_SERVERS"] == f"{FULL}-kafka:9095"
+    for store, port in (("kafka", 9095), ("clickhouse", 8443)):
+        ports = {p["port"] for p in objects["Service", store]["spec"]["ports"]}
+        assert port in ports, store
+    kafka = env_of(pods(objects)["kafka"]["containers"][0])
+    assert "SECURE:SASL_SSL" in kafka["KAFKA_LISTENER_SECURITY_PROTOCOL_MAP"]
+    # Реестр схем демо-стенда ходит в Kafka внутренним портом.
+    registry = env_of(pods(objects)["schema-registry"]["containers"][0])
+    assert registry["SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS"].endswith("-kafka:9092")

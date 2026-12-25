@@ -8,7 +8,9 @@ from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import NoDecode, SettingsConfigDict
+
+from app.kafka_security import KafkaConnection
 
 # B19: публичные значения-заглушки (прежние дефолты config.py, compose,
 # .env.example) — с ними сервис не стартует, даже если длина достаточна.
@@ -25,7 +27,7 @@ KNOWN_DEFAULT_SECRETS = frozenset(
 MIN_SECRET_BYTES = 32
 
 
-class Settings(BaseSettings):
+class Settings(KafkaConnection):
     # hide_input_in_errors: отвергнутый секрет не попадает в текст ошибки
     # валидации (а значит, и в лог упавшего старта).
     model_config = SettingsConfigDict(
@@ -66,8 +68,7 @@ class Settings(BaseSettings):
     postgres_dsn: str = "postgresql+asyncpg://cashback:cashback@postgres:5432/cashback"
     redis_url: str = "redis://redis:6379/0"
 
-    # ---- Kafka (offer.accepted publishing) -------------------------
-    kafka_bootstrap_servers: str = "kafka:9092"
+    # ---- Kafka (offer.accepted publishing; подключение — KafkaConnection)
     offer_accepted_topic: str = "offer.accepted"
 
     # ---- Behaviour --------------------------------------------------

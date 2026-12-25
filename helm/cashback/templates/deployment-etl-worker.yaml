@@ -67,6 +67,10 @@ spec:
             {{- toYaml $svc.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          {{- with include "cashback.datastoreCaMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
       containers:
         - name: scheduler
           image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
@@ -90,6 +94,9 @@ spec:
             # staging + dead_letter_*/rejected_*/ch_rejected_* of the ETL
             - { name: data, mountPath: /data }
             - { name: logs, mountPath: /opt/airflow/logs }
+            {{- with include "cashback.datastoreCaMount" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: data
           {{- if $svc.persistence.enabled }}
@@ -100,6 +107,9 @@ spec:
           {{- end }}
         - name: logs
           emptyDir: {}
+        {{- with include "cashback.datastoreCaVolume" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
 {{- if $svc.persistence.enabled }}
 ---
 apiVersion: v1
@@ -157,6 +167,10 @@ spec:
             {{- toYaml $svc.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          {{- with include "cashback.datastoreCaMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
       containers:
         - name: webserver
           image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
@@ -179,6 +193,14 @@ spec:
             timeoutSeconds: 10
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          {{- with include "cashback.datastoreCaMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+      {{- with include "cashback.datastoreCaVolume" . }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -49,11 +49,22 @@ config:
   redisHost: redis
   redisPort: "6379"
   redisTls: false              # rediss:// (e.g. ElastiCache with in-transit encryption)
+  # CA that signed the datastores' certificates, as PEM text (several
+  # certificates may follow each other); empty — the public ones:
+  #   --set-file config.datastoreCaCert=ca.crt
+  # Kafka, Schema Registry, ClickHouse and Redis are verified whenever their
+  # TLS is on; Postgres — with postgresSslMode verify-ca or verify-full.
+  datastoreCaCert: ""
   clickhouseHost: clickhouse
-  clickhouseHttpPort: "8123"
+  clickhouseHttpPort: "8123"   # 8443 with clickhouseSecure
+  clickhouseSecure: false      # HTTPS
   clickhouseDb: cashback
   kafkaBootstrapServers: kafka:9092
-  schemaRegistryUrl: http://schema-registry:8081
+  # SSL — TLS without a password; SASL_SSL — TLS and secrets.kafkaUsername /
+  # kafkaPassword; SASL_PLAINTEXT — a password without encryption.
+  kafkaSecurityProtocol: PLAINTEXT
+  kafkaSaslMechanism: SCRAM-SHA-512   # SCRAM-SHA-256, PLAIN
+  schemaRegistryUrl: http://schema-registry:8081   # https:// — TLS
   mlflowTrackingUri: http://mlflow:5000
   pushgatewayUrl: ""           # empty: http://pushgateway:9091; a failed push is only logged
   # Airflow's metadata DB: its own database and role on the same Postgres.
@@ -90,6 +101,10 @@ secrets:
   redisPassword: ""           # empty — no AUTH
   clickhouseUser: cashback
   clickhousePassword: ""
+  kafkaUsername: cashback     # both are used with config.kafkaSecurityProtocol SASL_*
+  kafkaPassword: ""
+  schemaRegistryUsername: ""  # basic auth; empty — none
+  schemaRegistryPassword: ""
   # Stage B (ADR-0013): no defaults. Unless externalSecrets.enabled=true the
   # chart refuses to render until all four are set. Keys: ≥ 32 bytes, all
   # different (`openssl rand -hex 32`); they go to separate Secret keys and
@@ -358,16 +373,18 @@ networkPolicy:
   # External traffic from the ingress controller's namespace.
   ingressNamespace: ingress-nginx
   # Outgoing traffic besides DNS and the release's own pods. Narrow the CIDRs
-  # to your datastores for production; add their ports if they differ
-  # (e.g. Kafka over TLS 9093/9096/9098, ClickHouse over TLS 8443).
+  # to your datastores for production; add their ports if they differ.
   egress:
     cidrs: ["0.0.0.0/0"]
     ports:
       - 5432                     # Postgres
       - 6379                     # Redis
       - 9092                     # Kafka
+      - 9093                     # … over TLS
       - 9094
+      - 9096
       - 8123                     # ClickHouse HTTP
+      - 8443                     # … over TLS
       - 5000                     # MLflow
       - 8081                     # Schema Registry
       - 9091                     # Pushgateway
@@ -383,6 +400,10 @@ demoDatastores:
   enabled: false
   storageClass: ""               # empty — the cluster's default
   storageSize: 2Gi               # per store
+  # An existing Secret with tls.crt and tls.key (PKCS#8) for the names of the
+  # kafka and clickhouse Services: Kafka then also listens on 9095 (SASL_SSL,
+  # PLAIN) and ClickHouse on 8443. What the services use is up to config.*.
+  tlsSecret: ""
   postgres:
     enabled: true
     image: docker.io/library/postgres:16-alpine

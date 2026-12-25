@@ -438,8 +438,8 @@ def test_unknown_stage_is_refused():
 def test_lag_check_measures_the_etl_group(nodes, env, monkeypatch):
     calls = []
 
-    async def lag(topic, group, bootstrap):
-        calls.append((topic, group, bootstrap))
+    async def lag(topic, group, kafka):
+        calls.append((topic, group, kafka["bootstrap_servers"]))
         return {0: 5, 1: 7}
 
     monkeypatch.setattr(kafka_consumer, "consumer_group_lag", lag)

@@ -57,9 +57,8 @@ spec:
                 - name: POSTGRES_DSN
                   valueFrom:
                     secretKeyRef: { name: {{ include "cashback.secretName" $root }}, key: POSTGRES_DSN }
-                {{- with $root.Values.config.postgresSslMode }}
-                - name: PGSSLMODE
-                  value: {{ . | quote }}
+                {{- with include "cashback.postgresTlsEnv" $root }}
+                {{- . | nindent 16 }}
                 {{- end }}
                 - name: BACKUP_DIR
                   value: /backups
@@ -75,6 +74,9 @@ spec:
                 - { name: scripts, mountPath: /scripts, readOnly: true }
                 - { name: backups, mountPath: /backups }
                 - { name: work, mountPath: /work }
+                {{- with include "cashback.datastoreCaMount" $root }}
+                {{- . | nindent 16 }}
+                {{- end }}
           volumes:
             - name: scripts
               configMap:
@@ -85,5 +87,8 @@ spec:
             # The scratch Postgres of the check: as big as the database.
             - name: work
               emptyDir: {}
+            {{- with include "cashback.datastoreCaVolume" $root }}
+            {{- . | nindent 12 }}
+            {{- end }}
 {{- end }}
 {{- end }}

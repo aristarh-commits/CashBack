@@ -114,7 +114,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     restore_signals = close_on_shutdown_signal(event_broker)
     sse_bridge = AccrualStreamBridge(
         event_broker,
-        bootstrap=settings.kafka_bootstrap_servers,
+        kafka=settings.kafka_options(),
     )
     try:
         await sse_bridge.start()

@@ -152,7 +152,10 @@ def test_clickhouse_client_has_no_session(monkeypatch):
             clickhouse_user="u",
             clickhouse_password="p",
             clickhouse_db="d",
+            clickhouse_secure=True,
+            tls_ca_file="/ca.crt",
         )
     )()
     assert seen["session"] is False
     assert (seen["host"], seen["database"]) == ("h", "d")
+    assert (seen["secure"], seen["ca_cert"]) == (True, "/ca.crt")

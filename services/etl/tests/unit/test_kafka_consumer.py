@@ -44,6 +44,7 @@ from tests.unit.fakes import (
 
 TOPIC = "transactions.raw"
 GROUP = "cashback-etl-group"
+KAFKA = {"bootstrap_servers": "kafka:9092"}
 
 
 def _record(i: int) -> dict:
@@ -82,8 +83,8 @@ def make_consumer(tmp_path, monkeypatch, registry):
         kafka = FakeKafka(batches)
         monkeypatch.setattr(kafka_consumer, "AIOKafkaConsumer", kafka.factory)
         consumer = TransactionConsumer(
-            bootstrap_servers="kafka:9092",
-            schema_registry_url="http://schema-registry.invalid:8081",
+            kafka=KAFKA,
+            registry={"url": "http://schema-registry.invalid:8081"},
             topic=TOPIC,
             staging=StagingWriter(tmp_path),
             group_id=GROUP,
@@ -167,7 +168,7 @@ def _manifest(offsets: dict[int, int]) -> ExtractManifest:
 async def test_commit_offsets_commits_exactly_the_manifest():
     kafka = FakeKafka()
     committed = await commit_offsets(
-        _manifest({0: 105, 1: 106}), "kafka:9092", consumer_factory=kafka.factory
+        _manifest({0: 105, 1: 106}), KAFKA, consumer_factory=kafka.factory
     )
 
     expected = {TopicPartition(TOPIC, 0): 105, TopicPartition(TOPIC, 1): 106}
@@ -176,7 +177,7 @@ async def test_commit_offsets_commits_exactly_the_manifest():
     assert committed == {0: 105, 1: 106}
     [consumer] = kafka.consumers
     assert consumer.kwargs == {
-        "bootstrap_servers": "kafka:9092",
+        **KAFKA,
         "group_id": GROUP,
         "enable_auto_commit": False,
     }
@@ -186,15 +187,15 @@ async def test_commit_offsets_commits_exactly_the_manifest():
 async def test_commit_offsets_defaults_to_aiokafka(monkeypatch):
     kafka = FakeKafka()
     monkeypatch.setattr(kafka_consumer, "AIOKafkaConsumer", kafka.factory)
-    await commit_offsets(_manifest({2: 9}), "kafka:9092")
+    await commit_offsets(_manifest({2: 9}), KAFKA)
     assert kafka.group_committed == {TopicPartition(TOPIC, 2): 9}
 
 
 async def test_commit_offsets_is_idempotent():
     kafka = FakeKafka()
     manifest = _manifest({0: 105, 1: 106})
-    await commit_offsets(manifest, "kafka:9092", consumer_factory=kafka.factory)
-    again = await commit_offsets(manifest, "kafka:9092", consumer_factory=kafka.factory)
+    await commit_offsets(manifest, KAFKA, consumer_factory=kafka.factory)
+    again = await commit_offsets(manifest, KAFKA, consumer_factory=kafka.factory)
     assert again == {}
     assert len(kafka.commits) == 1
 
@@ -202,7 +203,7 @@ async def test_commit_offsets_is_idempotent():
 async def test_commit_offsets_never_rewinds_the_group():
     kafka = FakeKafka(committed={TopicPartition(TOPIC, 0): 500, TopicPartition(TOPIC, 1): 90})
     committed = await commit_offsets(
-        _manifest({0: 105, 1: 106}), "kafka:9092", consumer_factory=kafka.factory
+        _manifest({0: 105, 1: 106}), KAFKA, consumer_factory=kafka.factory
     )
     assert committed == {1: 106}
     assert kafka.group_committed[TopicPartition(TOPIC, 0)] == 500
@@ -212,13 +213,13 @@ async def test_commit_offsets_without_offsets_does_not_connect():
     def factory(**_kw):
         raise AssertionError("must not connect")
 
-    assert await commit_offsets(_manifest({}), "kafka:9092", consumer_factory=factory) == {}
+    assert await commit_offsets(_manifest({}), KAFKA, consumer_factory=factory) == {}
 
 
 async def test_commit_offsets_stops_consumer_on_failure():
     kafka = FakeKafka(fail_commit=True)
     with pytest.raises(RuntimeError, match="CommitFailedError"):
-        await commit_offsets(_manifest({0: 1}), "kafka:9092", consumer_factory=kafka.factory)
+        await commit_offsets(_manifest({0: 1}), KAFKA, consumer_factory=kafka.factory)
     assert kafka.consumers[0].stopped
     assert kafka.group_committed == {}
 

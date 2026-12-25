@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Any
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr
+from pydantic_settings import SettingsConfigDict
+
+from app.kafka_security import KafkaConnection
 
 
-class Settings(BaseSettings):
+class Settings(KafkaConnection):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # ---- General ----------------------------------------------------
     log_level: str = "INFO"
     metrics_port: int = 9100
 
-    # ---- Kafka ------------------------------------------------------
-    kafka_bootstrap_servers: str = "kafka:9092"
+    # ---- Kafka (the connection itself — KafkaConnection) ---------------
     schema_registry_url: str = "http://schema-registry:8081"
+    # Basic auth of the registry; empty — none.
+    schema_registry_username: str = ""
+    schema_registry_password: SecretStr = SecretStr("")
 
     transactions_topic: str = "transactions.raw"
     refunds_topic: str = "transactions.refunds"
@@ -99,6 +104,16 @@ class Settings(BaseSettings):
     ost_max_defer_hours: int = 18
     # Clients have no time zone of their own; the bank's one is assumed.
     ost_timezone: str = "Europe/Moscow"
+
+    def registry_options(self) -> dict[str, Any]:
+        """The configuration of ``SchemaRegistryClient``."""
+        options: dict[str, Any] = {"url": self.schema_registry_url}
+        if self.tls_ca_file:
+            options["ssl.ca.location"] = self.tls_ca_file
+        if self.schema_registry_username:
+            password = self.schema_registry_password.get_secret_value()
+            options["basic.auth.user.info"] = f"{self.schema_registry_username}:{password}"
+        return options
 
 
 @lru_cache(maxsize=1)

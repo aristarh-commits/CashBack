@@ -322,3 +322,42 @@ def test_refund_command_publishes_one_refund(monkeypatch, error):
     assert (event["transaction_id"], event["amount"]) == ("tx-1", "250.50")
     [schema] = registered
     assert validate(event, parse_schema(json.loads(schema)))
+
+
+# ---------------------------------------------------------------------------
+# Kafka and Schema Registry connections
+# ---------------------------------------------------------------------------
+def test_connections_are_plain_by_default():
+    assert sim.kafka_config() == {
+        "bootstrap.servers": sim.KAFKA_BOOTSTRAP,
+        "security.protocol": "PLAINTEXT",
+    }
+    assert sim.registry_config() == {"url": sim.SCHEMA_REGISTRY}
+
+
+def test_connections_with_tls_and_passwords(monkeypatch):
+    monkeypatch.setattr(sim, "KAFKA_SECURITY_PROTOCOL", "SASL_SSL")
+    monkeypatch.setattr(sim, "TLS_CA_FILE", "/ca.crt")
+    for name, value in {
+        "KAFKA_USERNAME": "sim",
+        "KAFKA_PASSWORD": "k",
+        "SCHEMA_REGISTRY_USERNAME": "reader",
+        "SCHEMA_REGISTRY_PASSWORD": "p:w",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert sim.kafka_config() == {
+        "bootstrap.servers": sim.KAFKA_BOOTSTRAP,
+        "security.protocol": "SASL_SSL",
+        "ssl.ca.location": "/ca.crt",
+        "sasl.mechanism": "SCRAM-SHA-512",
+        "sasl.username": "sim",
+        "sasl.password": "k",
+    }
+    assert sim.registry_config() == {
+        "url": sim.SCHEMA_REGISTRY,
+        "ssl.ca.location": "/ca.crt",
+        "basic.auth.user.info": "reader:p:w",
+    }
+    # librdkafka checks the names and values itself; the file is read here too.
+    monkeypatch.setattr(sim, "TLS_CA_FILE", "")
+    sim.make_producer()

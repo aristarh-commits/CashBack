@@ -36,4 +36,12 @@ spec:
             {{- toYaml .Values.migrations.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.global.containerSecurityContext | nindent 12 }}
+          {{- with include "cashback.datastoreCaMount" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+      {{- with include "cashback.datastoreCaVolume" . }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
 {{- end }}

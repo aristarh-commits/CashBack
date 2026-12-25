@@ -14,6 +14,8 @@ class Settings:
     clickhouse_user: str
     clickhouse_password: str
     clickhouse_db: str
+    clickhouse_secure: bool
+    tls_ca_file: str
     postgres_dsn: str
     rfm_window_days: int
     svd_factors: int
@@ -35,6 +37,10 @@ def get_settings() -> Settings:
         clickhouse_user=_env("CLICKHOUSE_USER", "cashback"),
         clickhouse_password=_env("CLICKHOUSE_PASSWORD", "cashback"),
         clickhouse_db=_env("CLICKHOUSE_DB", "cashback"),
+        # HTTPS; the port must be the TLS one (8443). The CA file is for
+        # certificates that the system's public CAs did not sign.
+        clickhouse_secure=_env("CLICKHOUSE_SECURE", "false").lower() == "true",
+        tls_ca_file=_env("TLS_CA_FILE", ""),
         postgres_dsn=_env(
             "POSTGRES_DSN",
             "postgresql://cashback:cashback@postgres:5432/cashback",

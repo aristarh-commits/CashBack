@@ -44,6 +44,8 @@ def _ch_client():
         username=cfg.clickhouse_user,
         password=cfg.clickhouse_password,
         database=cfg.clickhouse_db,
+        secure=cfg.clickhouse_secure,
+        ca_cert=cfg.tls_ca_file or None,
     )
 
 

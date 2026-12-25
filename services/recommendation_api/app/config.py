@@ -7,7 +7,9 @@ from functools import lru_cache
 from typing import Annotated, Any
 
 from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import NoDecode, SettingsConfigDict
+
+from app.kafka_security import KafkaConnection
 
 # B19: публичные значения-заглушки (прежние дефолты config.py, compose,
 # .env.example) — с ними сервис не стартует, даже если длина достаточна.
@@ -24,7 +26,7 @@ KNOWN_DEFAULT_SECRETS = frozenset(
 MIN_SECRET_BYTES = 32
 
 
-class Settings(BaseSettings):
+class Settings(KafkaConnection):
     # hide_input_in_errors: отвергнутый секрет не попадает в текст ошибки
     # валидации (а значит, и в лог упавшего старта).
     model_config = SettingsConfigDict(
@@ -65,6 +67,8 @@ class Settings(BaseSettings):
     clickhouse_user: str = "cashback"
     clickhouse_password: str = "cashback"
     clickhouse_db: str = "cashback"
+    # HTTPS; the port must be the TLS one (8443), the CA — tls_ca_file.
+    clickhouse_secure: bool = False
 
     # ---- Redis ------------------------------------------------------
     redis_url: str = "redis://redis:6379/0"
@@ -88,8 +92,8 @@ class Settings(BaseSettings):
     frequency_gate_per_24h: int = 5
     min_award_threshold: float = 1.0  # roubles
 
-    # ---- Kafka (publish recommendations.created events) -------------
-    kafka_bootstrap_servers: str = "kafka:9092"
+    # ---- Kafka (publish recommendations.created events; the connection —
+    #      KafkaConnection) ---------------------------------------------
     recommendations_topic: str = "recommendations.created"
 
     # ---- OpenTelemetry ----------------------------------------------

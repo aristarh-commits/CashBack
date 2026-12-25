@@ -8,7 +8,9 @@ from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic_settings import NoDecode, SettingsConfigDict
+
+from app.kafka_security import KafkaConnection
 
 # Значения-заглушки из старых .env.example / compose / helm (B19): с любым из
 # них токен подделывает каждый, кто читал репозиторий.
@@ -39,7 +41,7 @@ def check_secret(name: str, value: str) -> None:
         raise ValueError(f"{name} must be at least {MIN_SECRET_BYTES} bytes")
 
 
-class Settings(BaseSettings):
+class Settings(KafkaConnection):
     # hide_input_in_errors: ValidationError иначе печатает input_value —
     # то есть сам секрет — в лог упавшего старта.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
@@ -59,8 +61,8 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://redis:6379/0"
 
-    # Kafka (фаза 19) — источник SSE-событий (топик cashback.accrued).
-    kafka_bootstrap_servers: str = "kafka:9092"
+    # Kafka (фаза 19) — источник SSE-событий (топик cashback.accrued);
+    # подключение к ней — KafkaConnection.
     # SSE (B36): лимит одновременных подписчиков на процесс → 503 сверх него,
     # и на одного пользователя → 429 (иначе один логин занимал все места).
     sse_max_subscribers: int = Field(default=200, ge=1)
