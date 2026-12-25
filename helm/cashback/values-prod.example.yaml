@@ -15,7 +15,7 @@ image:
   # Тег — sha коммита — передаётся в команде: --set image.tag=<sha>
 
 config:
-  # Postgres 16: база cashback и отдельная база airflow на том же сервере.
+  # Postgres 16: база cashback и отдельные базы airflow и mlflow на том же сервере.
   postgresHost: postgres.bank.example
   postgresSslMode: require                   # verify-full — вместе с datastoreCaCert
   redisHost: redis.bank.example
@@ -29,7 +29,6 @@ config:
   schemaRegistryUrl: https://schema-registry.bank.example
   # Сертификаты баз и Kafka подписал ваш собственный центр сертификации —
   # добавьте к команде установки: --set-file config.datastoreCaCert=ca.crt
-  mlflowTrackingUri: http://mlflow.bank.example:5000
   # Нужен только алерту ModelDriftDetected; пусто — метрики обучения теряются.
   pushgatewayUrl: http://pushgateway.bank.example:9091
   # Кто выпускает токены клиентов мобильного приложения (клейм iss).
@@ -43,6 +42,15 @@ config:
 externalSecrets:
   enabled: true
   secretStoreRef: cashback                   # имя вашего ClusterSecretStore
+
+# Реестр моделей: сервер ставит чарт, модели хранит S3. Есть свой MLflow —
+# вместо этого блока задайте config.mlflowTrackingUri.
+mlflow:
+  enabled: true
+  artifactsDestination: s3://cashback-mlflow/models   # корзина должна существовать
+  s3:
+    endpointUrl: https://s3.bank.example     # для AWS оставьте пустым
+    region: ru-central1
 
 campaignManager:
   # Сеть подов ingress-контроллера — и ничего шире: под из этой сети может
@@ -69,7 +77,7 @@ networkPolicy:
   monitoringNamespace: monitoring            # откуда приходит Prometheus
   ingressNamespace: traefik
   egress:
-    # Только сети ваших баз и Kafka. По умолчанию открыт весь интернет.
+    # Только сети ваших баз, Kafka и S3. По умолчанию открыт весь интернет.
     # Нестандартные порты добавьте в networkPolicy.egress.ports (список
     # заменяется целиком).
     cidrs: ["10.0.0.0/8"]

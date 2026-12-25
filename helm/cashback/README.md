@@ -45,13 +45,16 @@ file is the reference.
 * **Images.** CI pushes them from the default branch to
   `ghcr.io/<owner>/<repo>/<component>:<commit sha>`. Pass `image.repository`
   and `image.tag`; private packages also need `global.imagePullSecrets`.
-* **Postgres 16** with two databases and roles: `config.postgresDb`
+* **Postgres 16** with a database and a role for each of: `config.postgresDb`
   (`secrets.postgresUser`; the migrations create the extensions `uuid-ossp`
-  and `pgcrypto`, so the role needs `CREATE` on the database) and
+  and `pgcrypto`, so the role needs `CREATE` on the database),
   `config.airflowPostgresDb` (`config.airflowPostgresUser`, owner of its
-  database).
-* **Redis, Kafka, Schema Registry, ClickHouse, MLflow** at the addresses in
+  database) and, with `mlflow.enabled`, `config.mlflowPostgresDb`
+  (`config.mlflowPostgresUser`, owner too).
+* **Redis, Kafka, Schema Registry, ClickHouse** at the addresses in
   `config.*`, with or without TLS — see “Encrypted connections”.
+* **MLflow**: the chart runs it with `mlflow.enabled` and an S3 bucket, see
+  “MLflow”; or your own 2.13 server at `config.mlflowTrackingUri`.
 * **Traefik 3.8** installed with `infrastructure/traefik/values.yaml` (its
   chart needs Kubernetes 1.30+). It reads the `nginx.ingress.kubernetes.io/*`
   annotations of this chart; other controllers that do are untested. What the
@@ -151,6 +154,8 @@ Airflow's own metadata DB is migrated by the scheduler pod
 | `mobileApi.hpa.{min,max}Replicas`             | `2 / 8`                  |       |
 | `transactionListener.hpa.kafkaConsumerLagThreshold` | `5000`             | scales out when avg lag > 5k records |
 | `mlTraining.schedule`                         | `0 3 * * 1` (Mon 03:00)  | `concurrencyPolicy: Forbid` |
+| `mlflow.enabled`                              | `false`                  | the model registry inside the release, see “MLflow” |
+| `mlflow.artifactsDestination`                 | — (required with it)     | `s3://<bucket>/<path>`; the bucket must exist |
 | `webFrontend.hpa.{min,max}Replicas`           | `2 / 6`                  |       |
 | `ingress.host`                                | `cashback.example.com`   | the only public host: UI and API |
 | `ingress.tls.secretName`                      | `cashback-tls`           | Secret with the certificate |
@@ -161,6 +166,30 @@ Airflow's own metadata DB is migrated by the scheduler pod
 | `etlWorker.persistence`                       | `5Gi`                    | staging (loaded files are deleted after 30 days) and quarantine of the ETL |
 
 The full list lives in [`values.yaml`](./values.yaml).
+
+## MLflow
+
+`mlflow.enabled` runs the model registry inside the release. Experiments and
+model versions live in Postgres (`config.mlflowPostgresDb`), the models
+themselves in the bucket of `mlflow.artifactsDestination`; the pod keeps
+nothing. `mlflow.s3.endpointUrl` is for storage other than AWS.
+
+Only the server holds the S3 key: training and recommendation-api send and get
+models through it. The key needs to list the bucket and to read, write and
+delete its objects.
+
+The server has no login, and anyone who reaches it can replace the working
+model. It therefore gets no Ingress, and with `networkPolicy.enabled` only the
+pods of the release and of the ingress and monitoring namespaces can connect.
+Open its UI through the API server:
+
+```bash
+kubectl -n cashback port-forward svc/cashback-cashback-mlflow 5000
+```
+
+It runs the `ml-training` image, so the version that writes the models is the
+one that stores them. While it restarts customers keep getting offers: the
+running pods hold the model in memory, only new ones wait for the server.
 
 ## Postgres backups
 
@@ -286,6 +315,8 @@ Two modes:
    empty), `cashback/clickhouse.password`, `cashback/fcm.token`,
    `cashback/kafka.password` (with `SASL_*`), `cashback/schema-registry.password`
    (with `secrets.schemaRegistryUsername`),
+   `cashback/mlflow.{db_password,s3_access_key,s3_secret_key}` (with
+   `mlflow.enabled`),
    `cashback/jwt.secret`, `cashback/service-jwt.secret`,
    `cashback/mobile-jwt.secret`, `cashback/admin-bootstrap.password` and
    `cashback/airflow.{db_password,secret_key,admin_password}`. The three keys

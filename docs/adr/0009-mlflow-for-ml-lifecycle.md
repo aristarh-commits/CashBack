@@ -23,8 +23,8 @@ zero-downtime swap, and audit which model produced which decisions.
 
 **MLflow 2.13** as a single tracking + registry server. Local stack runs
 `ghcr.io/mlflow/mlflow:v2.13.0` with sqlite backend on a named volume.
-Production deployments point at a managed MLflow with Postgres backend +
-S3 artefact store.
+In production the Helm chart runs the server (`mlflow.enabled`) with a
+Postgres backend + S3 artefact store, or points at one you already have.
 
 What we log per training run (`services/ml_training/app/trainer.py`):
 

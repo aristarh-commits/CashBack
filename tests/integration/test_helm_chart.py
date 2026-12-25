@@ -224,12 +224,13 @@ def test_connection_secrets_are_required(helm_template, key):
 
 def test_external_secrets_build_the_same_keys(render):
     """Оператор отдавал только пароли: сервисы оставались без POSTGRES_DSN."""
-    inline = render()
+    inline = render(**MLFLOW)
     external = render(
-        **{"externalSecrets.enabled": "true", **dict.fromkeys(SECRETS, "")},
+        **{**MLFLOW, "externalSecrets.enabled": "true"},
+        **dict.fromkeys(SECRETS, ""),
     )
     assert not [name for kind, name in external if kind == "Secret"]
-    for name in ("secrets", "auth", "airflow"):
+    for name in ("secrets", "auth", "airflow", "mlflow"):
         spec = external["ExternalSecret", name]["spec"]
         template = spec["target"].get("template", {}).get("data")
         keys = set(template) if template else {item["secretKey"] for item in spec["data"]}
@@ -309,6 +310,78 @@ def test_airflow_has_its_own_metadata_db_and_secret(render):
     others = {name for name in specs if not name.startswith("etl-")}
     for name in others:
         assert f"{FULL}-airflow" not in yaml.safe_dump(specs[name]), name
+
+
+# ---------------------------------------------------------------------------
+# MLflow в релизе (mlflow.enabled)
+# ---------------------------------------------------------------------------
+MLFLOW = {
+    "mlflow.enabled": "true",
+    "mlflow.artifactsDestination": "s3://models/mlflow",
+    "secrets.mlflowPostgresPassword": PASSWORD,
+    "secrets.mlflowS3AccessKey": "access",
+    "secrets.mlflowS3SecretKey": "secret",
+}
+
+
+def test_mlflow_runs_on_postgres_and_s3(render):
+    objects = render(
+        **MLFLOW,
+        **{"mlflow.s3.endpointUrl": "https://s3.example", "config.postgresSslMode": "require"},
+    )
+    secret = objects["Secret", "mlflow"]["stringData"]
+    uri = urlsplit(secret["MLFLOW_BACKEND_STORE_URI"])
+    assert (uri.scheme, uri.hostname, uri.path) == ("postgresql+psycopg2", "postgres", "/mlflow")
+    assert (uri.username, unquote(uri.password)) == ("mlflow", PASSWORD)
+
+    server = containers(pods(objects)["mlflow"])[0]
+    trainer = containers(pods(objects)["ml-training"])[0]
+    assert server["image"] == trainer["image"]  # одна версия MLflow пишет и хранит модели
+    assert server["envFrom"] == [{"secretRef": {"name": f"{FULL}-mlflow"}}]
+    env = env_of(server)
+    assert env["MLFLOW_ARTIFACTS_DESTINATION"] == "s3://models/mlflow"
+    assert env["MLFLOW_S3_ENDPOINT_URL"] == "https://s3.example"
+    assert env["PGSSLMODE"] == "require"
+
+    service = objects["Service", "mlflow"]["spec"]
+    labels = objects["Deployment", "mlflow"]["spec"]["template"]["metadata"]["labels"]
+    assert service["selector"].items() <= labels.items()
+    address = f"http://{FULL}-mlflow:{service['ports'][0]['port']}"
+    assert objects["ConfigMap", "config"]["data"]["MLFLOW_TRACKING_URI"] == address
+
+
+def test_mlflow_keys_stay_with_the_server(render):
+    """Обучение и выдача берут модели через сервер, ключи S3 им не нужны."""
+    objects = render(**MLFLOW)
+    readers = {name for name, spec in pods(objects).items() if f"{FULL}-mlflow" in str(spec)}
+    assert readers == {"mlflow"}
+    # Входа у MLflow нет, поэтому наружу он не выставлен.
+    routed = [o for (kind, _), o in objects.items() if kind == "Ingress"]
+    assert routed and f"{FULL}-mlflow" not in str(routed)
+
+
+def test_your_own_mlflow_needs_nothing_from_the_chart(render):
+    objects = render(**{"config.mlflowTrackingUri": "http://mlflow.example:5000"})
+    assert not [name for _, name in objects if name == "mlflow"]
+    config = objects["ConfigMap", "config"]["data"]
+    assert config["MLFLOW_TRACKING_URI"] == "http://mlflow.example:5000"
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"mlflow.artifactsDestination": ""}, "mlflow.artifactsDestination is required"),
+        ({"mlflow.artifactsDestination": "/models"}, "s3://<bucket>/<path>"),
+        ({"secrets.mlflowPostgresPassword": ""}, "secrets.mlflowPostgresPassword is required"),
+        ({"secrets.mlflowS3AccessKey": ""}, "secrets.mlflowS3AccessKey is required"),
+        ({"secrets.mlflowS3SecretKey": ""}, "secrets.mlflowS3SecretKey is required"),
+        ({"demoDatastores.enabled": "true"}, "two MLflow servers"),
+    ],
+)
+def test_a_mistake_in_mlflow_stops_the_release(helm_template, values, message):
+    proc = helm_template(**{"campaignManager.forwardedAllowIps": INGRESS_CIDR, **MLFLOW, **values})
+    assert proc.returncode != 0
+    assert message in proc.stderr
 
 
 NGINX = "nginx.ingress.kubernetes.io/"
@@ -540,13 +613,13 @@ def test_production_example_replaces_every_demo_address(render):
         "CLICKHOUSE_HOST",
         "KAFKA_BOOTSTRAP_SERVERS",
         "SCHEMA_REGISTRY_URL",
-        "MLFLOW_TRACKING_URI",
         "PUSHGATEWAY_URL",
     ):
         assert all("bank.example" in part for part in config[key].split(",")), key
     example = _values(PROD_EXAMPLE)
     for key in ("postgresHost", "redisHost", "mobileJwtIssuer"):
         assert "bank.example" in example["config"][key]
+    assert "bank.example" in example["mlflow"]["s3"]["endpointUrl"]
     assert "bank.example" in example["ingress"]["host"]
 
 
@@ -642,7 +715,7 @@ def test_encrypted_connections_reach_the_services(render):
 
 def test_the_ca_file_is_in_every_container_told_to_use_it(render):
     """Путь без файла — это под, который не запустится."""
-    objects = render(**SECURE, **BACKUP)
+    objects = render(**SECURE, **BACKUP, **MLFLOW)
     mounted = set()
     for name, spec in pods(objects).items():
         volumes = {v["name"]: v for v in spec.get("volumes", [])}
@@ -660,6 +733,7 @@ def test_the_ca_file_is_in_every_container_told_to_use_it(render):
         "etl-webserver",
         "migrate-1",
         "ml-training",
+        "mlflow",
         "postgres-backup",
         "postgres-restore",
     }
