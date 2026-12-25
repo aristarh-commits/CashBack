@@ -70,10 +70,11 @@ jobs:
           df -h /
           kubectl get pods -A -o wide
           kubectl -n cashback get events --sort-by=.lastTimestamp | tail -60
+          # Под, который как раз удаляется, не обрывает сбор логов остальных.
           for pod in $(kubectl -n cashback get pods -o name); do
             echo "::group::$pod"
-            kubectl -n cashback describe "$pod" | tail -25
-            kubectl -n cashback logs "$pod" --all-containers --tail=80
+            kubectl -n cashback describe "$pod" | tail -25 || true
+            kubectl -n cashback logs "$pod" --all-containers --tail=80 || true
             echo "::endgroup::"
           done
           tail -50 "$K8S_SMOKE_DIR/port-forward.log" || true
