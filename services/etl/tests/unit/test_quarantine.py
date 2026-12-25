@@ -18,6 +18,7 @@ from app.quarantine import Replayer
 from tests.unit.fakes import FakeClickHouse
 
 DAY = "dt=2026-12-20"
+BY = ("--by", "ivanov")
 
 
 def _record(**overrides) -> dict:
@@ -55,6 +56,18 @@ def _without_recent_ids(query):
         return SimpleNamespace(result_rows=[]) if "inserted_at" in sql else query(sql, parameters)
 
     return wrapped
+
+
+class Journal(list):
+    """Что команда записала бы в журнал «Операций»."""
+
+    def __call__(self, *row) -> None:
+        self.append(row)
+
+
+@pytest.fixture
+def journal() -> Journal:
+    return Journal()
 
 
 @pytest.fixture(autouse=True)
@@ -153,43 +166,52 @@ def test_records_of_different_schema_versions_load_from_one_file(ch, tmp_path):
     }
 
 
-def test_outage_leaves_the_file_as_it_was(ch, tmp_path, capsys):
+def test_outage_leaves_the_file_as_it_was(ch, tmp_path, journal, capsys):
     path = _file(tmp_path, "rejected_a.jsonl", _rejected(_record()))
     untouched = _file(tmp_path, "rejected_b.jsonl", _rejected(_record()))
     before = path.read_bytes()
     ch.fail_next_inserts = 1
 
-    assert quarantine.replay(tmp_path, None, Replayer(ch, _no_decode)) == 1
+    assert quarantine.replay(tmp_path, None, Replayer(ch, _no_decode), journal) == 1
 
     assert path.read_bytes() == before and untouched.exists()
     assert not list(tmp_path.glob("dt=*/resolved_*"))
     assert "файл не изменён" in capsys.readouterr().out
+    [(action, file, status, result, _why)] = journal
+    assert (action, file, status) == ("retry", f"{DAY}/rejected_a.jsonl", "FAILED")
+    assert result.startswith("не выполнено — ")
     # Сбой прошёл — те же файлы загружаются.
-    assert quarantine.replay(tmp_path, None, Replayer(ch, _no_decode)) == 0
+    assert quarantine.replay(tmp_path, None, Replayer(ch, _no_decode), journal) == 0
     assert len(ch.raw_ids()) == 2 and quarantine.files(tmp_path) == []
 
 
-def test_replay_takes_only_the_chosen_files(ch, tmp_path, capsys):
+def test_replay_takes_only_the_chosen_files(ch, tmp_path, journal, capsys):
     chosen, other = _record(), _record()
     _file(tmp_path, "rejected_a.jsonl", _rejected(chosen))
     left = _file(tmp_path, "rejected_b.jsonl", _rejected(other))
 
     names = [f"{DAY}/rejected_a.jsonl", f"{DAY}/rejected_x.jsonl"]
-    assert quarantine.replay(tmp_path, names, Replayer(ch, _no_decode)) == 1
+    assert quarantine.replay(tmp_path, names, Replayer(ch, _no_decode), journal) == 1
 
     assert ch.raw_ids() == [chosen["transaction_id"]] and left.exists()
     assert "rejected_x.jsonl: нет в карантине" in capsys.readouterr().out
+    assert journal == [("retry", names[0], "DONE", "загружено 1, уже были загружены 0", None)]
 
 
-def test_close_keeps_the_records_with_the_reason(tmp_path, capsys):
+def test_close_keeps_the_records_with_the_reason(tmp_path, journal, capsys):
     path = _file(tmp_path, "rejected_a.jsonl", _rejected(_record()), _rejected(_record()))
     # Прерванная раньше команда уже перенесла одну запись.
     _file(tmp_path, "resolved_rejected_a.jsonl", {"resolution": "loaded"})
 
-    assert quarantine.close(tmp_path, [f"{DAY}/rejected_a.jsonl"], "источник пришлёт заново") == 0
+    assert (
+        quarantine.close(tmp_path, [f"{DAY}/rejected_a.jsonl"], "источник пришлёт заново", journal)
+        == 0
+    )
 
     assert not path.exists()
     assert _resolutions(path) == ["loaded", *["dismissed: источник пришлёт заново"] * 2]
+    name, why = f"{DAY}/rejected_a.jsonl", "источник пришлёт заново"
+    assert journal == [("close", name, "DONE", "закрыто записей: 2", why)]
     quarantine.show(tmp_path)
     assert "Записей в карантине: 0" in capsys.readouterr().out
 
@@ -279,11 +301,15 @@ def test_repeated_deliveries_do_not_count_as_open(tmp_path):
     "argv",
     [
         [],
-        ["replay"],
-        ["replay", "--all", "f"],
-        ["close", "f"],
-        ["close", "f", "--reason", " "],
-        ["close", "--reason", "r"],
+        ["replay", *BY],
+        ["replay", "--all", "f", *BY],
+        ["replay", "--all"],
+        ["close", "f", *BY],
+        ["close", "f", "--reason", " ", *BY],
+        ["close", "--reason", "r", *BY],
+        ["close", "f", "--reason", "r"],
+        ["close", "f", "--reason", "r", "--by", " "],
+        ["close", "f", "--reason", "r", "--by", "x" * 201],
     ],
 )
 def test_ambiguous_commands_are_refused(argv):
@@ -297,10 +323,11 @@ def test_main_lists_and_closes_without_any_service(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("POSTGRES_DSN", "postgresql://cashback@127.0.0.1:1/cashback")
     path = _file(tmp_path, "rejected_a.jsonl", _rejected(_record()))
     assert quarantine.main(["list"]) == 0
-    assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор"]) == 0
-    assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор"]) == 1
+    assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор", *BY]) == 0
+    assert quarantine.main(["close", f"{DAY}/{path.name}", "--reason", "мусор", *BY]) == 1
     assert json.loads(path.with_name(f"resolved_{path.name}").read_text())["resolved_at"]
     out = capsys.readouterr().out
     assert "Записей в карантине: 1" in out
     # Записи разобраны, хотя Postgres недоступен: отстал только алерт.
     assert "Алерт обновит следующий запуск DAG'а: OperationalError" in out
+    assert "в журнал «Операций» не записано — OperationalError" in out

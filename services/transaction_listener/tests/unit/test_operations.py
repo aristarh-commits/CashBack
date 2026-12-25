@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from app import dlq, operations
+from app import dlq, journal, operations
 from app.config import Settings
 from app.listener import PermanentMessageError
 
@@ -31,8 +31,8 @@ def test_every_outcome_is_explained():
     returned = set(re.findall(r'return "([a-z_]+)"', engine + listener))
     assert {"not_eligible", "budget_exhausted"} <= skipped and "no_offer" in returned
     # raised as an error / not an outcome of processing one message
-    assert skipped | returned == set(operations.OUTCOMES) | {"refund_mismatch", "dead_lettered"}
-    assert operations.explain("что-то новое") == "что-то новое"
+    assert skipped | returned == set(journal.OUTCOMES) | {"refund_mismatch", "dead_lettered"}
+    assert journal.explain("что-то новое") == "что-то новое"
 
 
 def record(offset: int, value: bytes, **headers: bytes | None) -> Any:

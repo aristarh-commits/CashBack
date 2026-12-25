@@ -565,6 +565,11 @@ PAID.
   last closing in the journal and only while the offer is unused
   (`operation_requests_reopenable`): one offer has at most one open finding.
   Both the closing and its undoing stay in the journal.
+* **The commands write to the same journal.** `app.unpaid`, `app.dlq` and
+  `app.quarantine` add a finished row: they run when the executor may be down, so
+  they do not queue. Nobody authenticates them: `requested_by` stays NULL and the
+  name from `--by` is stored with a mark, so it cannot pass for an administrator.
+  A closing done by a command can be undone on the page like any other.
 * **A stuck request alerts.** Requests outlive a stopped executor, so nobody would
   notice one: `OperationRequestStuck` fires when the oldest waits over 30 minutes.
 * **The DLQ topic is copied to `dead_letters`.** The topic stays the source of

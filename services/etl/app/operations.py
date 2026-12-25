@@ -18,12 +18,11 @@ from typing import Any, Callable
 import structlog
 
 from app import quarantine
+from app.quarantine import DONE, FAILED
 from app.rfm_score import libpq_dsn
 from app.settings import Settings
 
 log = structlog.get_logger("etl.operations")
-
-DONE, FAILED = "DONE", "FAILED"
 
 TAKE_SQL = """
 SELECT request_id::text, action, target, reason, requested_by_email
@@ -53,11 +52,7 @@ def _gone(staging_dir: Path, name: str) -> tuple[str, str]:
 
 
 def _replay(path: Path, replayer: quarantine.Replayer) -> tuple[str, str]:
-    result = replayer.replay(path)
-    done = f"загружено {result['loaded']}, уже были загружены {result['known']}"
-    if result["kept"]:
-        return FAILED, f"{done}, не прошли снова {result['kept']}"
-    return DONE, done
+    return quarantine.replayed(replayer.replay(path))
 
 
 def _close(path: Path, why: str) -> tuple[str, str]:
@@ -110,7 +105,7 @@ def execute(
                     status = FAILED
                     result = f"не выполнено — {type(exc).__name__}: {exc}"
                 quarantine.report(staging_dir, cfg.postgres_dsn)
-                cur.execute(FINISH_SQL, (status, result.replace("\x00", "\ufffd"), request_id))
+                cur.execute(FINISH_SQL, (status, quarantine.printable(result), request_id))
             summary[status] += 1
             log.info(
                 "operation_finished",

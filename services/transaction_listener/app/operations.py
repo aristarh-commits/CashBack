@@ -31,11 +31,10 @@ from app import unpaid
 from app.accrual.engine import AccrualEngine
 from app.config import Settings
 from app.dlq import DeadLetters
+from app.journal import DONE, FAILED, explain, printable
 from app.listener import TransactionListener, is_outage
 
 log = structlog.get_logger("operations")
-
-DONE, FAILED = "DONE", "FAILED"
 
 _TAKE_SQL = text(
     """
@@ -73,31 +72,6 @@ _LETTER_OUTCOME_SQL = text(
                || (EXTRACT(EPOCH FROM message_at) * 1000)::bigint = :letter_id
     """
 )
-
-# Why the engine or the listener did not pay, for the page.
-OUTCOMES = {
-    "accrued": "кэшбэк начислен",
-    "duplicate": "кэшбэк уже начислен раньше",
-    "no_offer": "у клиента нет предложения на эту покупку, начислять нечего",
-    "bad_offer": "предложение клиента записано с ошибкой",
-    "legacy_offer": "предложение принято в старой версии системы",
-    "offer_mismatch": "предложение не относится к этой покупке",
-    "offer_not_accepted": "клиент не принял предложение",
-    "accepted_after_purchase": "предложение принято после покупки",
-    "offer_expired": "к моменту покупки предложение истекло",
-    "refunded": "покупку вернули целиком",
-    "not_eligible": "кампания сейчас не подходит клиенту: статус, согласие, сегмент или RFM",
-    "zero_cashback": "по правилам кампании кэшбэк равен нулю",
-    "daily_limit_reached": "выбран дневной лимит кампании на день покупки",
-    "budget_exhausted": "не хватает бюджета кампании",
-    "refund_applied": "возврат учтён, кэшбэк уменьшен",
-    "refund_recorded": "возврат записан, кэшбэка по покупке нет",
-    "refund_duplicate": "возврат уже учтён раньше",
-}
-
-
-def explain(outcome: str) -> str:
-    return OUTCOMES.get(outcome, outcome)
 
 
 class OperationsWorker:
@@ -145,7 +119,7 @@ class OperationsWorker:
                 {
                     "request_id": request.request_id,
                     "status": status,
-                    "result": result.replace("\x00", "\ufffd"),
+                    "result": printable(result),
                 },
             )
         log.info(
@@ -170,10 +144,7 @@ class OperationsWorker:
             if paid is not None:
                 return DONE, f"уже начислено {paid} ₽"
             return FAILED, "находка больше не открыта: закрыта, возвращена или оффер уже оплачен"
-        result = await unpaid.pay(self._engine, findings[0])
-        if result.accrued:
-            return DONE, f"начислено {result.cashback_amount} ₽"
-        return FAILED, f"не начислено: {explain(str(result.skipped_reason))}"
+        return unpaid.outcome(await unpaid.pay(self._engine, findings[0]))
 
     async def _replay(self, letter_id: str) -> tuple[str, str]:
         key = {"topic": self._settings.dlq_topic, "letter_id": letter_id}

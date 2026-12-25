@@ -274,10 +274,25 @@ async def test_permanent_failures_go_to_the_dlq_and_the_partition_moves_on(stack
 
 
 async def _dlq(stack: Stack, *argv: str) -> int:
-    return await dlq.run(dlq.parse_args(argv), stack.settings)
+    by = () if argv[0] == "list" else ("--by", "ivanov")
+    return await dlq.run(dlq.parse_args([*argv, *by]), stack.settings)
 
 
-async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeypatch, capsys):
+async def _journal(db: Any, topic_event: str) -> list[tuple]:
+    """What the page shows about one message, oldest first."""
+    async with db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT action, status, result, reason, requested_by_email "
+                "FROM operation_requests WHERE object = 'dead_letter' AND target = :target "
+                "ORDER BY requested_at"
+            ),
+            {"target": topic_event},
+        )
+        return [tuple(row) for row in rows]
+
+
+async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, db, monkeypatch, capsys):
     """app.dlq: the topic, the registry and the ledger are real. The cause is a
     bug in the listener: it refuses a purchase that is fine."""
     seed = stack.seed
@@ -311,8 +326,21 @@ async def test_dead_letters_are_paid_once_after_the_cause_is_gone(stack, monkeyp
     [row] = await seed.accruals(campaign_id=cid)
     assert row.transaction_id == good["transaction_id"]
 
+    purchase, junk = map(dlq.letter_id, await dlq.read_topic(stack.settings))
+    who = "ivanov (командой)"
+    assert await _journal(db, purchase) == [
+        (
+            "retry",
+            "FAILED",
+            "не обработано снова: PermanentMessageError: ошибка в коде",
+            None,
+            who,
+        ),
+        ("retry", "DONE", "обработано: кэшбэк начислен", None, who),
+    ]
     assert await _dlq(stack, "replay", "0:0") == 1  # dealt with already
     assert await _dlq(stack, "close", "0:1", "--reason", "не покупка") == 0
+    assert (await _journal(db, junk))[-1] == ("close", "DONE", "закрыто", "не покупка", who)
     capsys.readouterr()
     assert await _dlq(stack, "list") == 0
     assert capsys.readouterr().out == "Отложенных сообщений: 0\n"
@@ -425,7 +453,14 @@ async def test_the_admin_panel_sees_the_dead_letters_and_replays_them(
     [row] = await seed.accruals(campaign_id=cid)
     assert row.transaction_id == good["transaction_id"]
     assert await letters() == [junk]
-    assert [dlq._id(r) for r in await _open_letters(stack, db, processor)] == ["0:1"]
+    [record] = await _open_letters(stack, db, processor)
+    assert (dlq._id(record), dlq.letter_id(record)) == ("0:1", junk.letter_id)
+
+    # Closed by the command by mistake: the page offers to undo it.
+    assert await _dlq(stack, "close", "0:1", "--reason", "не то сообщение") == 0
+    async with db.connect() as conn:
+        reopenable = text("SELECT object, target FROM operation_requests_reopenable")
+        assert ("dead_letter", junk.letter_id) in {tuple(r) for r in await conn.execute(reopenable)}
 
 
 async def _open_letters(stack: Stack, db: Any, processor: TransactionListener) -> list[Any]:

@@ -30,6 +30,7 @@ from tests.integration.test_real_pipeline import (
 )
 
 pytestmark = [pytest.mark.integration, needs_clickhouse]
+BY = ("--by", "ivanov")
 
 
 @pytest.fixture
@@ -64,13 +65,13 @@ def test_rows_clickhouse_refused_are_loaded_once_the_data_is_fixed(ch, staging):
     [file] = quarantine.files(staging.parent)
     assert str(file) == loader.quarantine_files[0]
 
-    assert quarantine.main(["replay", "--all"]) == 1  # запись всё ещё испорчена
+    assert quarantine.main(["replay", "--all", *BY]) == 1  # запись всё ещё испорчена
     [entry] = quarantine.read(file)
     assert entry["rule"] == "R3_mcc_iso18245" and _count(ch) == (1, 1)
 
     entry["record"]["mcc_code"] = "5411"
     file.write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert quarantine.main(["replay", "--all"]) == 0
+    assert quarantine.main(["replay", "--all", *BY]) == 0
     assert _count(ch) == (2, 2)
     assert _amounts(ch)[bad["transaction_id"]] == bad["amount"]
     assert quarantine.files(staging.parent) == []
@@ -87,7 +88,7 @@ def test_old_duplicate_is_recognised_by_the_loader(ch, staging):  # noqa: F811
     entry = {"rule": "R5_deduplication", "reason": "duplicate", "record": record}
     (staging / "rejected_a.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
 
-    assert quarantine.main(["replay", "--all"]) == 0
+    assert quarantine.main(["replay", "--all", *BY]) == 0
     assert _count(ch) == (1, 1)
 
 
@@ -112,7 +113,7 @@ def test_dead_letters_load_once_their_schema_is_registered(ch, staging, capsys):
         encoding="utf-8",
     )
 
-    assert quarantine.main(["replay", "dt=2026-12-20/dead_letter_a.jsonl"]) == 1
+    assert quarantine.main(["replay", "dt=2026-12-20/dead_letter_a.jsonl", *BY]) == 1
 
     assert _amounts(ch) == {record["transaction_id"]: record["amount"]}
     [left] = quarantine.read(file)

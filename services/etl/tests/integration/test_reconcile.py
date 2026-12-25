@@ -229,13 +229,23 @@ def test_quarantine_numbers_follow_the_files(world, tmp_path, monkeypatch, capsy
     ]
     assert numbers() == {"dead_letter": 0, "rejected": 2, "ch_rejected": 0}
 
-    close = ["close", "dt=2026-05-19/rejected_a.jsonl", "--reason", "источник пришлёт заново"]
+    file, why = "dt=2026-05-19/rejected_a.jsonl", "источник пришлёт заново"
+    close = ["close", file, "--reason", why, "--by", "ivanov"]
     try:
         assert quarantine.main(close) == 0
     finally:
         structlog.reset_defaults()  # main() направляет журнал в stderr
     assert numbers() == {"dead_letter": 0, "rejected": 0, "ch_rejected": 0} and listed() == []
-    assert "Алерт" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Алерт" not in out and "журнал" not in out
+    # Журнал страницы: кто закрыл командой, и закрытие ещё можно отменить.
+    row = ("close", "DONE", "закрыто записей: 2", why, None, "ivanov (командой)")
+    assert world.sql(
+        "SELECT r.action, r.status, r.result, r.reason, r.requested_by, r.requested_by_email "
+        "FROM operation_requests r JOIN operation_requests_reopenable USING (request_id) "
+        "WHERE r.target = %s",
+        file,
+    ) == [row]
 
 
 def test_a_stage_notes_its_last_success(world):

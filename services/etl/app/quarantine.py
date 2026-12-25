@@ -1,9 +1,9 @@
 """Карантин ETL: показать отложенное, загрузить повторно, закрыть.
 
     python -m app.quarantine list
-    python -m app.quarantine replay FILE [FILE ...]
-    python -m app.quarantine replay --all
-    python -m app.quarantine close FILE [FILE ...] --reason TEXT
+    python -m app.quarantine replay FILE [FILE ...] --by NAME
+    python -m app.quarantine replay --all --by NAME
+    python -m app.quarantine close FILE [FILE ...] --reason TEXT --by NAME
 
 DAG ``cashback_daily_etl`` не останавливается из-за отдельных записей, а
 откладывает их в staging:
@@ -23,7 +23,9 @@ MCC добавлен в справочник, ошибка в коде испр�
 staging (``app.staging_cleanup``) через ``STAGING_RETENTION_DAYS``.
 Признаки RFM и ночная сверка увидят загруженное в следующем запуске DAG'а.
 
-То же делает страница «Операции» админки: см. ``app.operations``.
+То же делает страница «Операции» админки: см. ``app.operations``. Что сделано
+командой, видно в её журнале; имя из ``--by`` никто не проверял, поэтому оно
+записывается с пометкой «командой».
 
 Код возврата: 0 — всё, о чём просили, сделано; 1 — что-то осталось.
 """
@@ -59,6 +61,8 @@ DUPLICATE_RULE = "R5_deduplication"
 ARCHIVE = "resolved_"
 DISMISSED = "dismissed: "
 REASONS_SHOWN = 5
+DONE, FAILED = "DONE", "FAILED"
+BY_LENGTH = 200
 
 REPORT_SQL = """
 INSERT INTO etl_quarantine_open (kind, entries) VALUES %s
@@ -66,7 +70,16 @@ ON CONFLICT (kind) DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()
 """
 FILES_SQL = "INSERT INTO etl_quarantine_files (file, kind, entries, reasons) VALUES %s"
 
+# Сделанное командой — сразу законченная строка журнала страницы «Операции».
+JOURNAL_SQL = """
+INSERT INTO operation_requests
+       (object, action, target, reason, requested_by_email, status, result, finished_at)
+VALUES ('quarantine', %s, %s, %s, %s, %s, %s, now())
+"""
+
 Decode = Callable[[dict], dict]
+# (действие, файл, статус, итог, причина закрытия)
+Journal = Callable[[str, str, str, str, Optional[str]], None]
 
 
 def files(staging_dir: Path) -> list[Path]:
@@ -135,6 +148,39 @@ def report(staging_dir: Path, postgres_dsn: str) -> dict[str, int]:
     return counts
 
 
+def replayed(result: dict[str, int]) -> tuple[str, str]:
+    """Статус и итог повторной загрузки файла для журнала."""
+    done = f"загружено {result['loaded']}, уже были загружены {result['known']}"
+    if result["kept"]:
+        return FAILED, f"{done}, не прошли снова {result['kept']}"
+    return DONE, done
+
+
+def journal_of(postgres_dsn: str, by: str) -> Journal:
+    """Журнал «Операций» от имени ``by``. Без Postgres команда работает: файлы
+    на томе, а о пропавшей записи она скажет."""
+    import psycopg2
+
+    def write(action: str, file: str, status: str, result: str, why: Optional[str]) -> None:
+        try:
+            conn = psycopg2.connect(libpq_dsn(postgres_dsn), connect_timeout=10)
+            try:
+                with conn, conn.cursor() as cur:
+                    row = (action, file, why, f"{by} (командой)", status, printable(result))
+                    cur.execute(JOURNAL_SQL, row)
+            finally:
+                conn.close()
+        except psycopg2.Error as exc:
+            print(f"{file}: в журнал «Операций» не записано — {type(exc).__name__}: {exc}")
+
+    return write
+
+
+def printable(value: str) -> str:
+    """NUL бывает в битых сообщениях, а Postgres его не хранит."""
+    return value.replace("\x00", "\ufffd")
+
+
 def archives(staging_dir: Path) -> dict[str, Path]:
     """Имя файла карантина → ``resolved_*`` с тем, что из него уже разобрали."""
     return {
@@ -148,8 +194,7 @@ def reason(entry: dict) -> str:
         # Причина содержит transaction_id — у каждой записи своя.
         return f"{DUPLICATE_RULE}: повторная доставка, replay её закроет"
     text = f"{entry['rule']}: {entry['reason']}" if "rule" in entry else str(entry.get("error"))
-    # NUL бывает в битых сообщениях, а Postgres его не хранит.
-    return text.replace("\x00", "\ufffd").splitlines()[0][:200]
+    return printable(text).splitlines()[0][:200]
 
 
 def resolve(path: Path, resolved: Sequence[dict], keep: Sequence[dict]) -> None:
@@ -300,25 +345,29 @@ def choose(staging_dir: Path, wanted: Iterable[str]) -> tuple[list[Path], int]:
     return chosen, unknown
 
 
-def replay(staging_dir: Path, wanted: Optional[Sequence[str]], replayer: Replayer) -> int:
+def replay(
+    staging_dir: Path, wanted: Optional[Sequence[str]], replayer: Replayer, journal: Journal
+) -> int:
     """``wanted=None`` — все файлы."""
     chosen, unknown = (files(staging_dir), 0) if wanted is None else choose(staging_dir, wanted)
     total: Counter[str] = Counter()
     failed = False
     for path in chosen:
-        name = path.relative_to(staging_dir)
+        name = str(path.relative_to(staging_dir))
         try:
             result = replayer.replay(path)
         except Exception as exc:  # noqa: BLE001 — Registry или ClickHouse недоступны
             failed = True
             print(f"{name}: не обработан, файл не изменён — {type(exc).__name__}: {exc}")
             print("Остальные не трогаю. Повторите, когда сбой будет устранён.")
+            journal("retry", name, FAILED, f"не выполнено — {type(exc).__name__}: {exc}", None)
             break
         total.update(result)
         print(
             f"{name}: загружено {result['loaded']}, уже были загружены {result['known']}, "
             f"осталось в карантине {result['kept']}"
         )
+        journal("retry", name, *replayed(result), None)
     print(
         f"Загружено: {total['loaded']}, уже были загружены: {total['known']}, "
         f"не прошли снова: {total['kept']}"
@@ -326,10 +375,12 @@ def replay(staging_dir: Path, wanted: Optional[Sequence[str]], replayer: Replaye
     return 1 if failed or unknown or total["kept"] else 0
 
 
-def close(staging_dir: Path, wanted: Sequence[str], why: str) -> int:
+def close(staging_dir: Path, wanted: Sequence[str], why: str, journal: Journal) -> int:
     chosen, unknown = choose(staging_dir, wanted)
     for path in chosen:
-        print(f"{path.relative_to(staging_dir)}: закрыто записей {dismiss(path, why)}")
+        name, count = str(path.relative_to(staging_dir)), dismiss(path, why)
+        print(f"{name}: закрыто записей {count}")
+        journal("close", name, DONE, f"закрыто записей: {count}", why)
     return 1 if unknown else 0
 
 
@@ -357,6 +408,13 @@ def build_replayer(cfg: Settings) -> Replayer:
     return Replayer(ch, decode)
 
 
+def _name(value: str) -> str:
+    name = value.strip()
+    if not name or len(name) > BY_LENGTH:
+        raise argparse.ArgumentTypeError(f"от 1 до {BY_LENGTH} знаков")
+    return name
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m app.quarantine",
@@ -370,6 +428,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     put_away = commands.add_parser("close", help="закрыть без загрузки")
     put_away.add_argument("files", nargs="+", metavar="FILE")
     put_away.add_argument("--reason", required=True, help="почему загружать не нужно")
+    for command in (again, put_away):
+        command.add_argument(
+            "--by", required=True, type=_name, help="кто это делает: попадёт в журнал «Операций»"
+        )
     args = parser.parse_args(argv)
     if args.command == "replay" and bool(args.files) == args.all:
         again.error("укажите FILE или --all")
@@ -387,10 +449,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     staging_dir = Path(cfg.staging_dir)
     if args.command == "list":
         return show(staging_dir)
+    journal = journal_of(cfg.postgres_dsn, args.by)
     if args.command == "close":
-        code = close(staging_dir, args.files, args.reason)
+        code = close(staging_dir, args.files, args.reason, journal)
     else:
-        code = replay(staging_dir, None if args.all else args.files, build_replayer(cfg))
+        wanted = None if args.all else args.files
+        code = replay(staging_dir, wanted, build_replayer(cfg), journal)
     try:
         report(staging_dir, cfg.postgres_dsn)
     except Exception as exc:  # noqa: BLE001 — записи разобраны, отстал только алерт
