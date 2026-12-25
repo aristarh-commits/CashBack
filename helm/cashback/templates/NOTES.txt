@@ -8,9 +8,9 @@ migrations.enabled=false: apply db_migrations/ and the ClickHouse SQL yourself.
 {{- end }}
 {{- if .Values.recommendationApi.enabled }}
 
-recommendation-api becomes Ready only once MLflow has a Production model.
-On a first install load data, then train one now instead of waiting for the
-schedule ({{ .Values.mlTraining.schedule }}):
+Until MLflow has a Production model, offers go out in the order of category
+popularity. The first model learns from the customers' answers to them; train
+it when there are some, or wait for the schedule ({{ .Values.mlTraining.schedule }}):
 
   kubectl -n {{ $ns }} create job --from=cronjob/{{ $full }}-ml-training first-train
 {{- end }}

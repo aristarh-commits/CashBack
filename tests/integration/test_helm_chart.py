@@ -52,12 +52,16 @@ def helm_template(require_tool):
     helm = require_tool("helm")
 
     def _run(
-        *, show_only: str | None = None, files: tuple[str, ...] = (), **values: str
+        *,
+        show_only: str | None = None,
+        files: tuple[str, ...] = (),
+        defaults: dict[str, str] = DEFAULTS,
+        **values: str,
     ) -> subprocess.CompletedProcess:
         cmd = [helm, "template", "cashback", str(CHART)]
         for name in files:
             cmd += ["-f", str(CHART / name)]
-        for key, value in {**DEFAULTS, **values}.items():
+        for key, value in {**defaults, **values}.items():
             # --set-string: секреты и теги всегда строки; булевы — --set.
             flag = "--set-string" if key.startswith("secrets.") or key.endswith("tag") else "--set"
             cmd += [flag, f"{key}={value}"]
@@ -407,3 +411,68 @@ def test_bundled_postgres_only(render):
     )
     assert [name for kind, name in objects if kind == "StatefulSet"] == ["postgres"]
     assert objects["ConfigMap", "config"]["data"]["KAFKA_BOOTSTRAP_SERVERS"] == "kafka:9092"
+
+
+# ---------------------------------------------------------------------------
+# Рабочая установка: values-prod.example.yaml (docs/DEPLOYMENT.md)
+# ---------------------------------------------------------------------------
+PROD_EXAMPLE = "values-prod.example.yaml"
+
+
+def _values(name: str) -> dict:
+    return yaml.safe_load((CHART / name).read_text(encoding="utf-8"))
+
+
+def _unknown_keys(values: dict, known: dict, path: str = "") -> list[str]:
+    unknown = []
+    for key, value in values.items():
+        if key not in known:
+            unknown.append(f"{path}{key}")
+        elif isinstance(value, dict):
+            unknown += _unknown_keys(value, known[key], f"{path}{key}.")
+    return unknown
+
+
+def test_production_example_needs_only_an_image_tag(render):
+    """Пример полон: с ним и тегом образа чарт рендерится, паролей в нём нет."""
+    objects = render(
+        files=(PROD_EXAMPLE,),
+        defaults={"image.tag": "abc123"},
+        **{"campaignManager.forwardedAllowIps": INGRESS_CIDR},
+    )
+    kinds = {kind for kind, _ in objects}
+    assert "ExternalSecret" in kinds
+    assert not kinds & {"Secret", "StatefulSet"}  # ни паролей в релизе, ни демо-баз
+    egress = next(o for (kind, _), o in objects.items() if kind == "NetworkPolicy")["spec"][
+        "egress"
+    ]
+    blocks = [
+        to["ipBlock"]["cidr"] for rule in egress for to in rule.get("to", []) if "ipBlock" in to
+    ]
+    assert blocks and "0.0.0.0/0" not in blocks
+
+
+def test_production_example_replaces_every_demo_address(render):
+    """Забытый адрес — это «postgres» из values.yaml: такого имени в кластере нет."""
+    config = render(files=(PROD_EXAMPLE,), defaults={"image.tag": "abc123"})["ConfigMap", "config"][
+        "data"
+    ]
+    for key in (
+        "CLICKHOUSE_HOST",
+        "KAFKA_BOOTSTRAP_SERVERS",
+        "SCHEMA_REGISTRY_URL",
+        "MLFLOW_TRACKING_URI",
+        "PUSHGATEWAY_URL",
+    ):
+        assert all("bank.example" in part for part in config[key].split(",")), key
+    example = _values(PROD_EXAMPLE)
+    for key in ("postgresHost", "redisHost", "mobileJwtIssuer"):
+        assert "bank.example" in example["config"][key]
+    assert "bank.example" in example["ingress"]["host"]
+
+
+def test_production_example_has_no_typos_and_no_secrets():
+    """Helm молча принимает неизвестный ключ: опечатка вернула бы значение по умолчанию."""
+    example = _values(PROD_EXAMPLE)
+    assert _unknown_keys(example, _values("values.yaml")) == []
+    assert "secrets" not in example

@@ -148,7 +148,7 @@ def test_build_pairs_joins_labels_and_encodes_features():
 @pytest.mark.parametrize(
     ("recs", "rfm", "message"),
     [
-        (_recs().iloc[0:0], _rfm(), "no terminal-status recommendations"),
+        (_recs().iloc[0:0], _rfm(), "the first model learns from"),
         (_recs(), pd.DataFrame(), "user_rfm_features is empty"),
         (
             _recs().assign(user_id="u-unknown"),

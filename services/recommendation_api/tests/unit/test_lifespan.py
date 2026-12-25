@@ -117,13 +117,40 @@ async def test_serves_production_model_and_picks_up_the_next_one(env):
     assert not leftovers & {"model-watcher", "retrieval-watcher"}
 
 
-async def test_starts_without_model_registry(env, monkeypatch):
+async def test_first_launch_serves_popular_until_the_first_model(env):
     """Пустой реестр — не повод не подняться: рекомендации по популярному."""
     app = create_app()
     async with app.router.lifespan_context(app):
-        assert app.state.model_watcher.version is None
-        assert await app.state.model_watcher.get_for_user("u") == (None, "prod")
+        watcher = app.state.model_watcher
+        assert watcher.version is None and watcher.no_model_yet
+        assert await watcher.get_for_user("u") == (None, "prod")
         assert app.state.candidate_gen.popular(3)
+
+        first = await asyncio.to_thread(_publish, env)
+        await _until(lambda: watcher.version == first)
+        assert not watcher.no_model_yet
+
+
+async def test_unanswered_registry_is_not_a_first_launch(env, monkeypatch):
+    """MLflow недоступен или версия не загрузилась: модель, возможно, есть."""
+    from mlflow.exceptions import MlflowException
+
+    def down(*_args, **_kw):
+        raise MlflowException("mlflow is down")
+
+    w = ModelWatcher(env, MODEL)
+    with monkeypatch.context() as broken:
+        broken.setattr("mlflow.tracking.MlflowClient.get_latest_versions", down)
+        await w.start()
+        assert not w.loaded and not w.no_model_yet
+        await w.stop()
+
+    await asyncio.to_thread(_publish, env)
+    monkeypatch.setattr(ModelWatcher, "_load_version", down)
+    w = ModelWatcher(env, MODEL)
+    await w.start()
+    assert not w.loaded and not w.no_model_yet
+    await w.stop()
 
 
 async def test_registry_failure_keeps_the_loaded_model(env):

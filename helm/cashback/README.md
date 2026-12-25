@@ -8,6 +8,7 @@ helm/cashback/
 ├── Chart.yaml
 ├── values.yaml              production defaults (table 27)
 ├── values-demo.yaml         one-node cluster with its own datastores
+├── values-prod.example.yaml what a production install has to override
 └── templates/
     ├── _helpers.tpl         image refs, shared pod settings, datastore addresses
     ├── configmap.yaml, secret.yaml, serviceaccount.yaml
@@ -34,6 +35,10 @@ the API and the event stream through the ingress. CI runs the same script
 (`.github/workflows/k8s-smoke.yml`).
 
 ## Prerequisites (production)
+
+The first production install step by step, from empty databases to the first
+cashback — [`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md) (in Russian). This
+file is the reference.
 
 * Kubernetes 1.27+, `helm` 3.13+.
 * **Images.** CI pushes them from the default branch to
@@ -64,7 +69,9 @@ Create them up front unless the broker auto-creates topics:
 listener's HPA goes up to 8), `cashback.accrued`, `recommendations.created`
 and `offer.accepted`. The listener itself creates `transactions.refunds` (the
 returns of purchases, published by the source of the purchases) and its
-dead-letter topic `transactions.accrual.dlq`.
+dead-letter topic `transactions.accrual.dlq` — with one replica, so on a real
+cluster create these two up front as well, the dead-letter topic with
+`retention.ms=-1`.
 
 ## Install
 
@@ -72,18 +79,24 @@ dead-letter topic `transactions.accrual.dlq`.
 helm install cashback helm/cashback \
   --namespace cashback --create-namespace \
   --set image.repository=<owner>/<repo> --set image.tag=<commit sha> \
-  -f my-values.yaml
+  -f my-values.yaml --wait --timeout 15m
 ```
 
-**The first install goes without `--wait` / `--atomic`**:
-recommendation-api is Ready only once MLflow has a Production model, and there
-is none yet. Load data, train the first model, then it turns Ready by itself:
+Start `my-values.yaml` from `values-prod.example.yaml`.
+
+There is no model yet, and none is needed: until MLflow has a Production one,
+offers go out in the order of category popularity. The model learns from the
+customers' answers to them, so train the first one when there are some:
 
 ```bash
 kubectl -n cashback create job --from=cronjob/cashback-cashback-ml-training first-train
 ```
 
-Later upgrades can and should be atomic:
+With an MLflow that does not answer recommendation-api is not Ready: a model
+may well exist, and serving something else instead of it would be silent.
+
+`--atomic` on the first install would delete everything on a failure, the logs
+included. Later upgrades can and should be atomic:
 
 ```bash
 helm upgrade cashback helm/cashback \

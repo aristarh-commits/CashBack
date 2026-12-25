@@ -1,0 +1,62 @@
+# =====================================================================
+# Рабочая установка: что нужно задать поверх values.yaml.
+#
+#   cp helm/cashback/values-prod.example.yaml prod-values.yaml
+#
+# Все адреса ниже — выдуманные (*.bank.example): замените каждый.
+#   grep -n 'bank.example' prod-values.yaml    # должно стать пусто
+#
+# Паролей и ключей здесь нет и быть не должно: они лежат в хранилище
+# секретов. Порядок установки с проверками — docs/DEPLOYMENT.md.
+# =====================================================================
+
+image:
+  repository: aristarh-commits/cashback      # ghcr.io/<owner>/<repo> вашего CI
+  # Тег — sha коммита — передаётся в команде: --set image.tag=<sha>
+
+config:
+  # Postgres 16: база cashback и отдельная база airflow на том же сервере.
+  postgresHost: postgres.bank.example
+  postgresSslMode: require                   # verify-full — если CA есть в образе
+  redisHost: redis.bank.example
+  redisTls: true                             # false, если Redis без TLS
+  # ClickHouse и Kafka — без TLS и SASL: шифрование для них не сделано,
+  # держите их в закрытой сети.
+  clickhouseHost: clickhouse.bank.example
+  kafkaBootstrapServers: kafka-1.bank.example:9092,kafka-2.bank.example:9092,kafka-3.bank.example:9092
+  schemaRegistryUrl: http://schema-registry.bank.example:8081
+  mlflowTrackingUri: http://mlflow.bank.example:5000
+  # Нужен только алерту ModelDriftDetected; пусто — метрики обучения теряются.
+  pushgatewayUrl: http://pushgateway.bank.example:9091
+  # Кто выпускает токены клиентов мобильного приложения (клейм iss).
+  mobileJwtIssuer: https://idp.bank.example
+  # 1-е число, когда выплачивается кэшбэк, наступает по этому времени.
+  cashbackPayoutTimezone: Europe/Moscow
+
+# Секреты приносит external-secrets operator из вашего хранилища. Список
+# ключей — README чарта, раздел Secrets. Оператора нет — удалите этот блок и
+# передайте secrets.* отдельным файлом, которого нет в git.
+externalSecrets:
+  enabled: true
+  secretStoreRef: cashback                   # имя вашего ClusterSecretStore
+
+campaignManager:
+  # Сеть подов ingress-контроллера — и ничего шире: под из этой сети может
+  # подделать адрес клиента и обойти защиту от подбора пароля.
+  forwardedAllowIps: 10.244.0.0/16
+
+ingress:
+  className: nginx
+  host: cashback.bank.example
+  tls:
+    enabled: true
+    secretName: cashback-tls                 # Secret с сертификатом для host
+
+networkPolicy:
+  monitoringNamespace: monitoring            # откуда приходит Prometheus
+  ingressNamespace: ingress-nginx
+  egress:
+    # Только сети ваших баз и Kafka. По умолчанию открыт весь интернет.
+    # Нестандартные порты добавьте в networkPolicy.egress.ports (список
+    # заменяется целиком).
+    cidrs: ["10.0.0.0/8"]

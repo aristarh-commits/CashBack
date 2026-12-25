@@ -7,6 +7,10 @@ come from Redis or the user is served as a cold start; without MLflow the
 loaded model keeps serving; without Kafka only the notification event is
 lost. These are reported as ``status: degraded`` with HTTP 200 and in the
 ``dependency_up`` gauge.
+
+The model is hard too, except on the very first launch: it learns from the
+customers' answers, so the first offers have to go out without one
+(``ModelWatcher.no_model_yet``).
 """
 
 from __future__ import annotations
@@ -88,8 +92,9 @@ async def ready(request: Request) -> dict[str, Any]:
     for name, ok in checks.items():
         DEPENDENCY_UP.labels(component=name).set(ok)
 
-    degraded = sorted(k for k, ok in checks.items() if not ok and k not in HARD)
-    if all(checks[k] for k in HARD):
+    hard = HARD - {"model_loaded"} if state.model_watcher.no_model_yet else HARD
+    degraded = sorted(k for k, ok in checks.items() if not ok and k not in hard)
+    if all(checks[k] for k in hard):
         return {
             "status": "degraded" if degraded else "ready",
             "checks": checks,

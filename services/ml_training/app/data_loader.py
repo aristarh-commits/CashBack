@@ -127,8 +127,8 @@ class TrainingDataLoader:
 
         if recs.empty:
             raise RuntimeError(
-                "no terminal-status recommendations found — "
-                "run scripts/seed_recommendations.py first"
+                "no answered or expired recommendations yet: the first model learns from "
+                "customers' responses to the first offers (demo stand: make seed-demo)"
             )
         if rfm.empty:
             raise RuntimeError("user_rfm_features is empty — run the daily ETL first")

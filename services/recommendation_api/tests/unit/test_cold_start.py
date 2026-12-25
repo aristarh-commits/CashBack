@@ -11,6 +11,9 @@ Explain по-прежнему 404: объяснять нечего.
 from __future__ import annotations
 
 import math
+from unittest.mock import AsyncMock
+
+import pytest
 
 from tests.unit.fakes import POPULAR
 
@@ -88,3 +91,42 @@ async def test_feature_gap_is_reported_once_per_model_version(rec_app, mint, mon
 
     gaps = [e for e in events if e["event"] == "feature_parity_gap"]
     assert len(gaps) == 1 and gaps[0]["missing"] == ["model_score"]
+
+
+# ── первый запуск: модели ещё нет ни у кого ─────────────────────────────────
+@pytest.fixture()
+def without_model(rec_app):
+    def _set(*, first_launch: bool) -> None:
+        watcher = rec_app.app.state.model_watcher
+        watcher.version, watcher.no_model_yet = None, first_launch
+        watcher.get_for_user = AsyncMock(return_value=(None, "prod"))
+
+    return _set
+
+
+async def test_first_launch_serves_offers_without_a_model(rec_app, mint, without_model):
+    """Модель учится на ответах клиентов: без первых предложений её не будет."""
+    from tests.unit.fakes import CANDIDATES, USER_ID
+
+    without_model(first_launch=True)
+    for uid, order in ((NEW_USER, POPULAR), (USER_ID, CANDIDATES)):
+        resp = await _serve(rec_app, mint, uid=uid)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert [it["mcc_code"] for it in body["recommendations"]] == order
+        assert {it["score"] for it in body["recommendations"]} == {0.0}
+        assert all(it["recommendation_id"] for it in body["recommendations"])
+        assert (body["model_version"], body["rationale"]) == (None, "")
+    # Показ записан без версии: онлайн-CTR модели такие показы не считает.
+    assert {row["model_version"] for row in rec_app.db.inserted} == {None}
+
+    explain = await rec_app.client.get(
+        f"/recommendations/{USER_ID}/explain", headers=_auth(mint(iss="campaign-manager"))
+    )
+    assert explain.status_code == 503
+
+
+async def test_a_model_that_failed_to_load_is_not_a_first_launch(rec_app, mint, without_model):
+    without_model(first_launch=False)
+    assert (await _serve(rec_app, mint)).status_code == 503
+    assert rec_app.db.inserted == []

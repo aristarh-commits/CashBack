@@ -422,8 +422,11 @@ async def _recommend(
     # Holdout-сплит (beyond-plan): ~5% пользователей детерминированно
     # обслуживаются предыдущей моделью; model_version в ответе отражает
     # реально применённую модель, поэтому онлайн-CTR сравнивает версии.
+    # Первый запуск: модели ещё нет, учиться ей не на чем, пока клиенты не
+    # ответят на первые предложения. Порядок — отбора (SVD++ или популярное),
+    # score — 0. Объяснять здесь нечего: explain — 503, как и при сбое.
     loaded, serving_group = await state.model_watcher.get_for_user(user_id)
-    if loaded is None:
+    if loaded is None and not (cold_start_ok and state.model_watcher.no_model_yet):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ranking model not loaded yet",
@@ -431,15 +434,17 @@ async def _recommend(
 
     # B41: порядок признаков — всегда из модели (ModelWatcher не загрузит
     # версию, для которой он неизвестен).
-    cols = loaded.feature_columns
+    cols = loaded.feature_columns if loaded else []
     X = _build_feature_matrix(features, candidates, cols)
-    if not cold_start:
-        _warn_feature_gap(loaded.version, cols, features)
 
-    if cold_start:
+    if loaded is None:
+        log.info("no_model_yet", user_id=user_id)
+        proba, shap_values = np.zeros(len(candidates)), np.zeros((len(candidates), 0))
+    elif cold_start:
         proba = np.full(len(candidates), _base_value(loaded.explainer))
         shap_values = np.zeros((len(candidates), len(cols)))
     else:
+        _warn_feature_gap(loaded.version, cols, features)
         proba = loaded.model.predict_proba(X)[:, 1]
         shap_values = loaded.explainer.shap_values(X)
         if isinstance(shap_values, list):
@@ -525,7 +530,7 @@ async def _recommend(
     rationale = ""
     alt_recs: list[str] = []
     interpretations: dict[str, str] = {}
-    if accepted:
+    if accepted and loaded is not None:
         top = accepted[0]
         base_value = _base_value(loaded.explainer)
         confidence = _confidence(accepted)
@@ -543,7 +548,9 @@ async def _recommend(
         user_id=user_id,
         recommendations=accepted,
         # Онлайн-CTR версии модели — только по показам, которые упорядочила она.
-        model_version=loaded.version if strategy == experiments.MODEL_STRATEGY else None,
+        model_version=(
+            loaded.version if loaded and strategy == experiments.MODEL_STRATEGY else None
+        ),
         top_k=top_k,
         candidates_considered=considered,
         serving_group=serving_group,

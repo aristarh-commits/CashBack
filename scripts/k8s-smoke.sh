@@ -142,13 +142,12 @@ up() {
     write_secrets
     kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     log "helm upgrade --install $RELEASE"
-    # Первая установка — без --wait: recommendation-api не готов, пока в
-    # MLflow нет Production-модели (её обучает test).
     helm_release
     wait_migrations
     local workload
+    # Модели в MLflow ещё нет, но готовы должны быть все: первые предложения
+    # выдаются без неё.
     for workload in $(k get statefulset,deployment -o name); do
-        [ "$workload" = "deployment.apps/$FULL-recommendation-api" ] && continue
         k rollout status "$workload" --timeout=300s
     done
 }
@@ -170,9 +169,50 @@ stop_forwards() {
 }
 FORWARDS=()
 
+# Первый запуск системы: модели ещё нет, учиться ей не на чем, пока клиенты
+# не ответят на первые предложения. На повторном test модель уже есть.
+check_first_launch() {
+    local user token
+    user=$(python3 - <<'PY'
+import os
+import uuid
+
+import psycopg2
+
+with psycopg2.connect(os.environ["DEMO_PG_DSN"]) as conn, conn.cursor() as cur:
+    cur.execute("SELECT count(*) FROM ml_training_status WHERE outcome IS NOT NULL")
+    if cur.fetchone()[0] == 0:
+        user = str(uuid.uuid4())
+        cur.execute(
+            "INSERT INTO users (user_id, external_id, segment_id) VALUES (%s, %s, 5)",
+            (user, f"first_{user[:8]}"),
+        )
+        cur.execute(
+            "INSERT INTO user_consents (user_id, consent_type, status, document_version)"
+            " VALUES (%s, 'personalised_cashback', 'GRANTED', 'v1.0')",
+            (user,),
+        )
+        print(user)
+PY
+    ) || die "клиент для проверки не создан"
+    [ -n "$user" ] || return 0
+    log "предложения клиенту, пока модели нет"
+    forward "$NS" "$FULL-mobile-api" 18004:8003
+    token=$(python3 scripts/mint_customer_token.py --user-id "$user")
+    curl -sSf -m 20 -H "Authorization: Bearer $token" \
+        "http://127.0.0.1:18004/v1/mobile/recommendations/$user" | python3 -c '
+import json, sys
+body = json.load(sys.stdin)
+offers = body["recommendations"]
+print("   предложений:", len(offers), "| версия модели:", body["model_version"])
+sys.exit(not offers or body["model_version"] is not None)' ||
+        die "без модели клиент не получает предложений"
+}
+
 seed_and_train() {
     log "демо-данные"
     python3 scripts/seed_demo_data.py --users 200 --tx-per-user 20
+    check_first_launch
     local job
     job="train-$(date +%s)"
     log "обучение модели (Job $job из CronJob)"
@@ -528,6 +568,102 @@ PY
     return 0
 }
 
+# Prometheus с заданием и правилами из инструкции (docs/DEPLOYMENT.md): находит
+# все сервисы, и у каждого алерта есть метрика, по которой он сработает.
+check_monitoring() {
+    local ns=monitoring
+    log "Prometheus: сервисы и алерты"
+    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl -n "$ns" create configmap prometheus --dry-run=client -o yaml \
+        --from-file=infrastructure/prometheus/scrape-kubernetes.yml \
+        --from-file=infrastructure/prometheus/alerts.yml \
+        --from-literal=prometheus.yml='
+global: { scrape_interval: 5s, evaluation_interval: 5s }
+rule_files: [alerts.yml]
+scrape_config_files: [scrape-kubernetes.yml]' | kubectl apply -f - >/dev/null
+    kubectl -n "$ns" delete pod prometheus --ignore-not-found >/dev/null
+    kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: prometheus, namespace: $ns }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: prometheus, namespace: $NS }
+rules: [{ apiGroups: [""], resources: [pods], verbs: [get, list, watch] }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: prometheus, namespace: $NS }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: prometheus }
+subjects: [{ kind: ServiceAccount, name: prometheus, namespace: $ns }]
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: prometheus, namespace: $ns, labels: { app: prometheus } }
+spec:
+  serviceAccountName: prometheus
+  containers:
+    - name: prometheus
+      image: docker.io/prom/prometheus:v2.53.0
+      args: [--config.file=/etc/prometheus/prometheus.yml]
+      readinessProbe: { httpGet: { path: /-/ready, port: 9090 } }
+      volumeMounts: [{ name: config, mountPath: /etc/prometheus }]
+  volumes: [{ name: config, configMap: { name: prometheus } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus, namespace: $ns }
+spec: { selector: { app: prometheus }, ports: [{ port: 9090 }] }
+YAML
+    kubectl -n "$ns" wait pod/prometheus --for=condition=Ready --timeout=180s >/dev/null
+    forward "$ns" prometheus 19090:9090
+    python3 - infrastructure/prometheus/alerts.yml <<'PY' || die "мониторинг из инструкции не работает"
+import json
+import re
+import sys
+import time
+import urllib.request
+
+import yaml
+
+SERVICES = {"recommendation-api", "campaign-manager", "mobile-api", "transaction-listener"}
+# Отдают компоненты вне чарта: kafka-exporter и Pushgateway.
+EXTERNAL = {"kafka_consumergroup_lag", "ml_last_psi"}
+
+
+def family(name):
+    return re.sub(r"_(total|bucket)$", "", name)
+
+
+def metrics(expr):
+    expr = re.sub(r"\bby \([^)]*\)|\{[^}]*\}", "", expr)
+    return set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b(?!\s*\()", expr))
+
+
+def api(path):
+    with urllib.request.urlopen(f"http://127.0.0.1:19090/api/v1/{path}", timeout=10) as response:
+        return json.load(response)["data"]
+
+
+rules = [r for g in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["groups"] for r in g["rules"]]
+needed = {family(m) for r in rules for m in metrics(r["expr"]) - EXTERNAL}
+for _ in range(30):
+    targets = api("targets?state=active")["activeTargets"]
+    down = [f"{t['labels'].get('pod')}: {t['lastError']}" for t in targets if t["health"] != "up"]
+    missing = needed - {family(m) for m in api("metadata")}
+    evaluated = [r for g in api("rules")["groups"] for r in g["rules"]]
+    broken = [f"{r['name']}: {r.get('lastError', '')}" for r in evaluated if r["health"] != "ok"]
+    jobs = {t["labels"]["job"] for t in targets}
+    if jobs == SERVICES and len(evaluated) == len(rules) and not (down or missing or broken):
+        print(f"   целей: {len(targets)}, алертов: {len(rules)}, метрик под ними: {len(needed)}")
+        break
+    time.sleep(3)
+else:
+    raise SystemExit(f"сервисы: {jobs}\nнедоступны: {down}\nнет метрик: {missing}\nправила: {broken}")
+PY
+}
+
 run_tests() {
     [ -f "$STATE/secrets.yaml" ] || die "сначала: $0 up"
     trap stop_forwards EXIT
@@ -584,6 +720,7 @@ PY
     check_network
     check_etl
     check_set_aside
+    check_monitoring
     log "готово: чарт работает"
 }
 

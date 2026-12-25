@@ -1,0 +1,33 @@
+# =====================================================================
+# Сбор метрик CashBack в Kubernetes: задание для Prometheus банка.
+#
+# Подключается как есть через scrape_config_files, а в kube-prometheus-stack
+# список под scrape_configs идёт в additionalScrapeConfigs. Прав нужно
+# get/list/watch на pods в namespace cashback. Подробнее — docs/DEPLOYMENT.md.
+# =====================================================================
+scrape_configs:
+  - job_name: cashback
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [cashback]
+    relabel_configs:
+      # Чарт помечает поды сервисов аннотациями prometheus.io/*.
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        regex: "true"
+        action: keep
+      # Вытесненный под остаётся в списке навсегда и держал бы ServiceDown.
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Succeeded|Failed
+        action: drop
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        regex: (.+)
+        target_label: __metrics_path__
+      - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        separator: ":"
+        target_label: __address__
+      # alerts.yml различает сервисы по job — как в docker compose.
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        target_label: job
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
