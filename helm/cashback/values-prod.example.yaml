@@ -52,6 +52,12 @@ ingress:
     enabled: true
     secretName: cashback-tls                 # Secret с сертификатом для host
 
+# Ночная копия Postgres с проверкой восстановления: docs/BACKUP.md. Если копии
+# уже делает сама база (лучше — с восстановлением на любой момент), выключите.
+backup:
+  enabled: true
+  existingClaim: cashback-backups            # PersistentVolumeClaim не на диске базы
+
 networkPolicy:
   monitoringNamespace: monitoring            # откуда приходит Prometheus
   ingressNamespace: ingress-nginx

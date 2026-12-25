@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import socket
 import time
@@ -794,6 +795,34 @@ async def test_etl_stage_metric_is_the_time_of_the_last_success(stack):
     await scheduling.export_etl_stages(e)
     assert _at("load") == datetime(2026, 5, 20, 2, 10, tzinfo=UTC).timestamp()
     assert _at("reconcile") > _at("load")
+
+
+async def test_backup_metric_is_the_moment_of_the_last_verified_copy(stack):
+    from app import scheduling
+    from prometheus_client import REGISTRY
+
+    def _at() -> float | None:
+        return REGISTRY.get_sample_value("postgres_backup_last_success_timestamp_seconds")
+
+    e = stack.engine
+    # Копии не включены: сравнение с NaN в алерте ложно.
+    assert await scheduling.export_postgres_backup(e) == 0
+    assert math.isnan(_at())
+
+    # Копии включены, но ни одна не удалась: отсчёт от первой попытки.
+    await _sql(
+        e, "INSERT INTO postgres_backup (first_attempt_at) VALUES ('2026-05-20 01:00:00+00')"
+    )
+    assert await scheduling.export_postgres_backup(e) == 1
+    assert _at() == datetime(2026, 5, 20, 1, tzinfo=UTC).timestamp()
+
+    await _sql(e, "UPDATE postgres_backup SET succeeded_at = '2026-05-21 01:00:00+00'")
+    await scheduling.export_postgres_backup(e)
+    assert _at() == datetime(2026, 5, 21, 1, tzinfo=UTC).timestamp()
+
+    await _sql(e, "DELETE FROM postgres_backup")  # копии выключили
+    await scheduling.export_postgres_backup(e)
+    assert math.isnan(_at())
 
 
 async def test_ml_training_metrics_show_the_last_training_and_its_rejection(stack):

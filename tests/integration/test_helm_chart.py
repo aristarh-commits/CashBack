@@ -476,3 +476,40 @@ def test_production_example_has_no_typos_and_no_secrets():
     example = _values(PROD_EXAMPLE)
     assert _unknown_keys(example, _values("values.yaml")) == []
     assert "secrets" not in example
+
+
+# ---------------------------------------------------------------------------
+# Резервные копии Postgres (docs/BACKUP.md)
+# ---------------------------------------------------------------------------
+def _job_pod(cronjob: dict) -> dict:
+    return cronjob["spec"]["jobTemplate"]["spec"]["template"]
+
+
+def test_backups_are_off_until_a_volume_is_given(render, helm_template):
+    assert not [name for _, name in render() if "backup" in name or "restore" in name]
+    refused = helm_template(
+        **{"backup.enabled": "true", "campaignManager.forwardedAllowIps": INGRESS_CIDR}
+    )
+    assert refused.returncode != 0
+    assert "backup.existingClaim is required" in refused.stderr
+
+
+def test_backup_and_restore_jobs_share_the_script_and_the_volume(render):
+    objects = render(files=(PROD_EXAMPLE,), defaults={"image.tag": "abc123"})
+    script = objects["ConfigMap", "postgres-backup"]["data"]["postgres-backup.sh"]
+    assert script == (CHART / "files" / "postgres-backup.sh").read_text(encoding="utf-8")
+
+    for action in ("backup", "restore"):
+        cronjob = objects["CronJob", f"postgres-{action}"]
+        # Восстановление само не запускается никогда: это шаблон для Job'а.
+        assert cronjob["spec"].get("suspend", False) is (action == "restore")
+        pod = _job_pod(cronjob)
+        # Без этой метки NetworkPolicy не даст выйти к базе.
+        assert pod["metadata"]["labels"]["app.kubernetes.io/part-of"] == "cashback"
+        [container] = pod["spec"]["containers"]
+        assert container["command"][-1] == action
+        env = {e["name"]: e for e in container["env"]}
+        assert env["PGSSLMODE"]["value"] == "require"
+        assert env["POSTGRES_DSN"]["valueFrom"]["secretKeyRef"]["key"] == "POSTGRES_DSN"
+        volumes = {v["name"]: v for v in pod["spec"]["volumes"]}
+        assert volumes["backups"]["persistentVolumeClaim"]["claimName"] == "cashback-backups"

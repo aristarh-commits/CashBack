@@ -121,6 +121,26 @@ migrations:
     requests: { cpu: "50m", memory: "128Mi" }
     limits:   { cpu: "500m", memory: "256Mi" }
 
+# ---- Postgres backups ------------------------------------------------
+# A nightly dump of config.postgresDb. It counts only after it has been
+# restored into a scratch Postgres and compared with the original row by row
+# (docs/BACKUP.md). Off by default: the volume is yours to provide, and a
+# managed Postgres may already do better — point-in-time recovery.
+backup:
+  enabled: false
+  existingClaim: ""              # required; storage that outlives the database server
+  schedule: "0 1 * * *"          # daily: PostgresBackupOverdue expects no less
+  retentionDays: 14
+  image: docker.io/library/postgres:16-alpine   # the server's major version
+  podSecurityContext:            # `postgres` of the alpine image
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+  resources:
+    requests: { cpu: "100m", memory: "256Mi" }
+    limits:   { cpu: "1000m", memory: "1Gi" }
+
 # ---- Recommendation API ---------------------------------------------
 # table 27 — replicas {min:2, max:10}, hpa.cpu 70 %
 recommendationApi:

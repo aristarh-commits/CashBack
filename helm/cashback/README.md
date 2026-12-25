@@ -159,6 +159,17 @@ Airflow's own metadata DB is migrated by the scheduler pod
 
 The full list lives in [`values.yaml`](./values.yaml).
 
+## Postgres backups
+
+`backup.enabled` adds a nightly CronJob: it dumps the application's database,
+restores the dump into a scratch Postgres inside the pod, compares every table
+with the original, and only then keeps it. A second, suspended CronJob is the
+template of a restore. Both need a volume of yours (`backup.existingClaim`)
+that outlives the database server. Turning it on, restoring and the
+`PostgresBackupOverdue` alert — [`docs/BACKUP.md`](../../docs/BACKUP.md) (in
+Russian). A managed Postgres with point-in-time recovery does better; leave
+this off there.
+
 ## Datastores
 
 Production points `config.*` at managed or operator-run services.
