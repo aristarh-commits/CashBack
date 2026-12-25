@@ -1,10 +1,12 @@
 {{- if .Values.ingress.enabled }}
-{{- /* Three Ingress objects: annotations apply to a whole object, and
+{{- /* Four Ingress objects: annotations apply to a whole object, and
        rewrite-target must cut the /api/<service> prefix but leave the UI's
        own paths alone (/assets/*.js used to turn into /).
-       ingress-nginx puts the longer pattern of a host first across objects,
-       and nginx takes the first match: / is always last, but campaignApi
-       precedes campaignEvents and must not match the event stream itself. */ -}}
+       Both Traefik and ingress-nginx try the longer pattern of a host first,
+       across objects: closed paths, then the event stream, then the API, and
+       / last. No lookahead in the patterns: Traefik's engine (Go) has none.
+       A closed path goes to its own service with the prefix left on, where
+       no such route exists: 404 whether or not the frontend is deployed. */ -}}
 {{- $root := . }}
 {{- $campaign := dict "name" "campaign-manager" "port" .Values.campaignManager.service.port "enabled" .Values.campaignManager.enabled }}
 {{- $mobile := dict "name" "mobile-api" "port" .Values.mobileApi.service.port "enabled" .Values.mobileApi.enabled }}
@@ -13,6 +15,9 @@
       (dict "suffix" "-api" "annotations" .Values.ingress.apiAnnotations "paths" (list
         (dict "path" .Values.ingress.paths.campaignApi "type" "ImplementationSpecific" "backend" $campaign)
         (dict "path" .Values.ingress.paths.mobileApi "type" "ImplementationSpecific" "backend" $mobile)))
+      (dict "suffix" "-closed" "annotations" .Values.ingress.closedAnnotations "paths" (list
+        (dict "path" .Values.ingress.paths.campaignClosed "type" "ImplementationSpecific" "backend" $campaign)
+        (dict "path" .Values.ingress.paths.mobileClosed "type" "ImplementationSpecific" "backend" $mobile)))
       (dict "suffix" "-events" "annotations" .Values.ingress.eventsAnnotations "paths" (list
         (dict "path" .Values.ingress.paths.campaignEvents "type" "ImplementationSpecific" "backend" $campaign)))
       (dict "suffix" "" "annotations" dict "paths" (list
@@ -53,5 +58,27 @@ spec:
                 port: { number: {{ .backend.port }} }
           {{- end }}
 {{- end }}
+{{- end }}
+{{- with .Values.ingress.tls.clusterIssuer }}
+{{- if not $root.Values.ingress.tls.enabled }}
+{{- fail "ingress.tls.clusterIssuer needs ingress.tls.enabled=true" }}
+{{- end }}
+---
+# One Certificate instead of the cert-manager.io/cluster-issuer annotation: the
+# Ingress objects share a Secret, and each would claim the certificate.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $root.Values.ingress.tls.secretName }}
+  labels:
+    {{- include "cashback.commonLabels" (dict "root" $root "component" "ingress") | nindent 4 }}
+spec:
+  secretName: {{ $root.Values.ingress.tls.secretName }}
+  dnsNames:
+    - {{ $root.Values.ingress.host }}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ . }}
 {{- end }}
 {{- end }}

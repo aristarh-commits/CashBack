@@ -311,41 +311,120 @@ def test_airflow_has_its_own_metadata_db_and_secret(render):
         assert f"{FULL}-airflow" not in yaml.safe_dump(specs[name]), name
 
 
-def test_only_api_paths_are_rewritten(render):
-    """Один Ingress с rewrite превращал /assets/*.js в index.html."""
+NGINX = "nginx.ingress.kubernetes.io/"
+
+
+def route(objects: dict, path: str) -> tuple[str, str, str]:
+    """(Ingress, сервис, путь для сервиса), как их выберет контроллер.
+
+    И Traefik, и ingress-nginx пробуют пути всего хоста от длинного к короткому,
+    каждый — как регулярное выражение от начала пути.
+    """
+    candidates = [
+        (name, rule["path"], rule["backend"]["service"]["name"].removeprefix(f"{FULL}-"))
+        for (kind, name), ingress in objects.items()
+        if kind == "Ingress"
+        for rule in ingress["spec"]["rules"][0]["http"]["paths"]
+    ]
+    for name, pattern, service in sorted(candidates, key=lambda c: len(c[1]), reverse=True):
+        if match := re.match(pattern, path):
+            target = objects["Ingress", name]["metadata"]["annotations"].get(
+                f"{NGINX}rewrite-target"
+            )
+            seen = re.sub(r"\$(\d)", lambda g: match.group(int(g[1])), target) if target else path
+            return name, service, seen
+    raise AssertionError(f"нет маршрута для {path}")
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/", ("", "frontend", "/")),
+        # Один Ingress с rewrite превращал /assets/*.js в index.html.
+        ("/assets/index-1.js", ("", "frontend", "/assets/index-1.js")),
+        ("/campaigns/new", ("", "frontend", "/campaigns/new")),
+        ("/api/campaigns", ("api", "campaign-manager", "/")),
+        ("/api/campaigns/auth/login", ("api", "campaign-manager", "/auth/login")),
+        ("/api/mobile/v1/mobile/offers", ("api", "mobile-api", "/v1/mobile/offers")),
+        # Попади поток событий в -api, его токен писался бы в access-лог.
+        ("/api/campaigns/events/stream", ("events", "campaign-manager", "/events/stream")),
+        # Префикс не срезан: такого маршрута у сервиса нет, ответ — 404.
+        *(
+            (f"/api/{prefix}/{closed}", ("closed", service, f"/api/{prefix}/{closed}"))
+            for prefix, service in (("campaigns", "campaign-manager"), ("mobile", "mobile-api"))
+            for closed in ("metrics", "docs", "redoc", "openapi.json")
+        ),
+        # recommendation_api снаружи нет: 404 отвечает nginx фронтенда.
+        ("/api/recommendations/health/live", ("", "frontend", "/api/recommendations/health/live")),
+    ],
+)
+def test_public_routes(render, path, expected):
+    assert route(render(), path) == expected
+
+
+def test_routes_work_in_traefik(render):
+    """Регулярные выражения Traefik (Go) не знают (?!…): маршрут пропадал целиком."""
     objects = render()
-    web, api, events = (objects["Ingress", name] for name in ("", "api", "events"))
-    prefix = "nginx.ingress.kubernetes.io/"
-    assert not {f"{prefix}rewrite-target", f"{prefix}use-regex"} & set(
-        web["metadata"]["annotations"]
-    )
-    assert api["metadata"]["annotations"][f"{prefix}rewrite-target"] == "/$2"
-
-    def paths(ingress: dict) -> list[tuple[str, str]]:
-        return [
-            (p["path"], p["backend"]["service"]["name"].removeprefix(f"{FULL}-"))
-            for p in ingress["spec"]["rules"][0]["http"]["paths"]
-        ]
-
-    assert paths(web) == [("/", "frontend")]
-    (campaign, service), (mobile, _) = paths(api)
-    assert service == "campaign-manager"
-    # Как nginx: регулярное выражение от начала пути, $2 — путь для сервиса.
-    assert re.match(campaign, "/api/campaigns/auth/login").group(2) == "auth/login"
-    assert re.match(mobile, "/api/mobile/v1/mobile/offers").group(2) == "v1/mobile/offers"
-    for closed in ("/api/campaigns/metrics", "/api/campaigns/docs", "/api/mobile/openapi.json"):
-        assert not any(re.match(path, closed) for path, _ in paths(api)), closed
+    ingresses = {name: o for (kind, name), o in objects.items() if kind == "Ingress"}
+    assert set(ingresses) == {"", "api", "closed", "events"}
+    for name, ingress in ingresses.items():
+        annotations = ingress["metadata"]["annotations"]
+        # Без буфера Traefik не проверяет размер запроса.
+        assert annotations[f"{NGINX}proxy-body-size"] == "8m", name
+        assert annotations[f"{NGINX}proxy-request-buffering"] == "on", name
+        for rule in ingress["spec"]["rules"][0]["http"]["paths"]:
+            assert "(?" not in rule["path"], name
+            assert (f"{NGINX}use-regex" in annotations) == ("(" in rule["path"]), name
 
     # Поток событий: длинный таймаут, без буфера и без токена в access-логе.
-    annotations = events["metadata"]["annotations"]
-    assert int(annotations[f"{prefix}proxy-read-timeout"]) >= 600
-    assert annotations[f"{prefix}proxy-buffering"] == "off"
-    assert annotations[f"{prefix}enable-access-log"] == "false"
-    ((events_path, _),) = paths(events)
-    assert re.match(events_path, "/api/campaigns/events/stream").group(1) == "stream"
-    # Путь API длиннее, ingress-nginx ставит его первым: если он подходит и
-    # потоку, Ingress событий не работает (так токен и попадал в лог).
-    assert not any(re.match(path, "/api/campaigns/events/stream") for path, _ in paths(api))
+    events = ingresses["events"]["metadata"]["annotations"]
+    assert int(events[f"{NGINX}proxy-read-timeout"]) >= 600
+    assert events[f"{NGINX}proxy-buffering"] == "off"
+    assert events[f"{NGINX}enable-access-log"] == "false"
+
+
+def test_certificate_is_requested_once(render, helm_template):
+    """Четыре Ingress делят один Secret: с аннотацией cert-manager спорили бы о нём."""
+    assert not [kind for kind, _ in render() if kind == "Certificate"]
+    objects = render(**{"ingress.tls.clusterIssuer": "letsencrypt"})
+    certificates = [o for (kind, _), o in objects.items() if kind == "Certificate"]
+    assert len(certificates) == 1
+    spec = certificates[0]["spec"]
+    assert spec["issuerRef"]["kind"] == "ClusterIssuer"
+    assert spec["issuerRef"]["name"] == "letsencrypt"
+    for (kind, name), ingress in objects.items():
+        if kind == "Ingress":
+            (tls,) = ingress["spec"]["tls"]
+            assert (tls["secretName"], tls["hosts"]) == (spec["secretName"], spec["dnsNames"]), name
+            assert not [a for a in ingress["metadata"]["annotations"] if "cert-manager" in a], name
+
+    proc = helm_template(
+        **{
+            "campaignManager.forwardedAllowIps": INGRESS_CIDR,
+            "ingress.tls.enabled": "false",
+            "ingress.tls.clusterIssuer": "letsencrypt",
+        }
+    )
+    assert proc.returncode != 0
+    assert "ingress.tls.enabled" in proc.stderr
+
+
+def test_traefik_settings_match_the_chart(render):
+    settings = yaml.safe_load(
+        (CHART.parents[1] / "infrastructure/traefik/values.yaml").read_text("utf-8")
+    )
+    objects = render()
+    provider = settings["providers"]["kubernetesIngressNGINX"]
+    assert provider["enabled"]
+    assert not settings["providers"]["kubernetesIngress"]["enabled"]
+    classes = {
+        o["spec"]["ingressClassName"] for (kind, _), o in objects.items() if kind == "Ingress"
+    }
+    assert classes == {settings["ingressClass"]["name"]} == {provider["ingressClass"]}
+    # Без этого у всех клиентов адрес узла, и троттлинг логина закрывает вход всем.
+    assert settings["service"]["spec"]["externalTrafficPolicy"] == "Local"
+    policies = yaml.safe_dump([o for (kind, _), o in objects.items() if kind == "NetworkPolicy"])
+    assert "kubernetes.io/metadata.name: traefik\n" in policies
 
 
 def test_frontend_proxies_to_the_services_of_the_release(render):

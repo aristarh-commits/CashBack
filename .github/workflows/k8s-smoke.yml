@@ -1,7 +1,7 @@
 # =====================================================================
 # k8s-smoke: Helm-чарт на настоящем Kubernetes (kind) — установка с нуля,
 # обучение модели, e2e денежного пути, helm upgrade, UI и API через
-# ingress-nginx, прогон ETL. Всё делает scripts/k8s-smoke.sh, тот же
+# Traefik, прогон ETL, сертификат HTTPS. Всё делает scripts/k8s-smoke.sh, тот же
 # сценарий запускается локально (make k8s-smoke).
 #
 # `helm lint` и тесты рендера (tests/integration/test_helm_chart.py) идут в
@@ -23,6 +23,7 @@ on:
       - "**/.dockerignore"
       - "**/requirements.lock"
       - "frontend/nginx/**"
+      - "infrastructure/traefik/**"
       - "scripts/k8s-smoke.sh"
       - ".github/workflows/k8s-smoke.yml"
 

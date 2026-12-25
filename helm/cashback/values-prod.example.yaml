@@ -55,6 +55,9 @@ ingress:
   tls:
     enabled: true
     secretName: cashback-tls                 # Secret с сертификатом для host
+    # Сертификат выпускает и продлевает cert-manager (docs/DEPLOYMENT.md, шаг 4).
+    # Кладёте в Secret свой — оставьте пустым.
+    clusterIssuer: letsencrypt
 
 # Ночная копия Postgres с проверкой восстановления: docs/BACKUP.md. Если копии
 # уже делает сама база (лучше — с восстановлением на любой момент), выключите.
@@ -64,7 +67,7 @@ backup:
 
 networkPolicy:
   monitoringNamespace: monitoring            # откуда приходит Prometheus
-  ingressNamespace: ingress-nginx
+  ingressNamespace: traefik
   egress:
     # Только сети ваших баз и Kafka. По умолчанию открыт весь интернет.
     # Нестандартные порты добавьте в networkPolicy.egress.ports (список

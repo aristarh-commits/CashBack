@@ -332,17 +332,24 @@ webFrontend:
     port: 3000
 
 # ---- Ingress --------------------------------------------------------
+# Tested with Traefik 3.8 reading the nginx.ingress.kubernetes.io/* annotations:
+# its settings — infrastructure/traefik/values.yaml, routes — README, Routing.
 ingress:
   enabled: true
   className: nginx
-  # On all three Ingress objects (UI, API, event stream) …
+  # On all Ingress objects (UI, API, closed paths, event stream) …
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
-  # … and per object. Both API objects cut the /api/<service> prefix.
+    # Traefik checks the size only while buffering; ingress-nginx's default.
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "on"
+  # … and per object. The API and event objects cut the /api/<service> prefix.
   apiAnnotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
     nginx.ingress.kubernetes.io/rewrite-target: /$2
     nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+  # Closed paths keep the prefix, so no service has such a route: 404.
+  closedAnnotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
   # SSE: a long-lived unbuffered response; no access log — the short-lived
   # token travels in ?token= (EventSource cannot send headers).
   eventsAnnotations:
@@ -355,15 +362,20 @@ ingress:
   tls:
     enabled: true
     secretName: cashback-tls
+    # cert-manager's ClusterIssuer: the chart asks it for the certificate and
+    # it renews it. Empty: you create the Secret secretName yourself.
+    clusterIssuer: ""
+  # The longest pattern that matches wins, so campaignEvents and *Closed must
+  # stay longer than the API paths they carve out.
   paths:
     web:        /
+    campaignApi: /api/campaigns(/|$)(.*)
+    mobileApi:  /api/mobile(/|$)(.*)
+    campaignEvents: /api/campaigns/events/(.*)
     # /metrics and the API schema stay inside the cluster; recommendation_api
     # has no public path at all: it accepts only service tokens.
-    campaignApi: /api/campaigns(/|$)((?!metrics|docs|redoc|openapi\.json|events/).*)
-    mobileApi:  /api/mobile(/|$)((?!metrics|docs|redoc|openapi\.json).*)
-    # Must stay excluded above: nginx takes the first regex that matches and
-    # ingress-nginx puts the longer pattern first, i.e. campaignApi.
-    campaignEvents: /api/campaigns/events/(.*)
+    campaignClosed: /api/campaigns/(metrics|docs|redoc|openapi\.json)
+    mobileClosed: /api/mobile/(metrics|docs|redoc|openapi\.json)
 
 # ---- NetworkPolicy --------------------------------------------------
 networkPolicy:
@@ -371,7 +383,7 @@ networkPolicy:
   # Allow Prometheus scraping from this namespace.
   monitoringNamespace: monitoring
   # External traffic from the ingress controller's namespace.
-  ingressNamespace: ingress-nginx
+  ingressNamespace: traefik
   # Outgoing traffic besides DNS and the release's own pods. Narrow the CIDRs
   # to your datastores for production; add their ports if they differ.
   egress:

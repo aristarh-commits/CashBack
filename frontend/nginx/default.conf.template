@@ -24,6 +24,10 @@ server {
     root   /usr/share/nginx/html;
     index  index.html;
 
+    # После первого захода по HTTPS браузер год не ходит на этот домен по HTTP.
+    # По HTTP (compose, стенд) браузеры заголовок не учитывают.
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
     # ---- API proxies ------------------------------------------------
     # Метрики и схема API — внутренние: снаружи их нет. Прокси к
     # recommendation_api тоже нет — он принимает только сервисные токены.

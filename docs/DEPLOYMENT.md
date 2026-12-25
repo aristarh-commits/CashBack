@@ -24,14 +24,14 @@
 
 | Что | Требования |
 |---|---|
-| Kubernetes | 1.27+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
+| Kubernetes | 1.30+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
 | Postgres 16 | две базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
 | ClickHouse 24.3+ | доступ по HTTPS (порт 8443) или HTTP |
 | Redis 7 | `maxmemory-policy noeviction`, сохранение на диск (AOF) |
 | Kafka 3.x и Schema Registry | три брокера; вход по паролю — SCRAM или PLAIN |
 | MLflow 2.13 | сервер с `--serve-artifacts` и `--artifacts-destination` на постоянном диске или в S3 |
 | Хранилище секретов | с [external-secrets operator](https://external-secrets.io) в кластере |
-| Ingress-контроллер | понимает аннотации `nginx.ingress.kubernetes.io/*`; TLS-сертификат для домена |
+| Домен | A-запись, которую вы направите на адрес системы на шаге 4; порты 80 и 443 открыты из интернета |
 | Prometheus и Alertmanager | иначе о потерянных покупках и вставших выплатах никто не узнает |
 
 **Решите до запуска:**
@@ -40,8 +40,11 @@
   подписал ваш собственный центр сертификации, понадобится его корневой сертификат. Без шифрования
   Kafka и ClickHouse можно держать только в закрытой сети. Вход в Kafka по клиентским сертификатам,
   Kerberos и OAuth не поддерживается.
-- **Ingress-контроллер.** Чарт проверен с ingress-nginx, а его поддержка прекращена в марте 2026.
-  Для системы в интернете нужен другой контроллер, требования к нему — в README чарта, раздел Routing.
+- **Сертификат HTTPS.** Проще всего бесплатный от Let's Encrypt: cert-manager сам его выпустит и
+  продлит. Центр проверяет домен запросом из интернета на порт 80, поэтому для системы только во
+  внутренней сети он не подойдёт. Некоторым организациям и доменам Let's Encrypt отказывает, это
+  видно на шаге 4 до выпуска рабочего сертификата. Второй вариант — свой сертификат, тогда следить
+  за его сроком нужно самим.
 - **Резервные копии Postgres.** Журнал начислений хранится только в нём. Либо копии делает сама база,
   лучше с восстановлением на любой момент, либо задание чарта: ему нужен том не на диске базы. Как
   включить и как восстановиться — [`BACKUP.md`](BACKUP.md).
@@ -119,8 +122,8 @@ allow --operation Read --resource-pattern-type prefixed --group cashback- --grou
 cp helm/cashback/values-prod.example.yaml prod-values.yaml
 ```
 
-Замените в `prod-values.yaml` все адреса `*.bank.example`, сеть подов ingress-контроллера
-(`campaignManager.forwardedAllowIps`) и сети баз (`networkPolicy.egress.cidrs`). Паролей в этом
+Замените в `prod-values.yaml` все адреса `*.bank.example`, сеть подов кластера, из которой приходит
+Traefik (`campaignManager.forwardedAllowIps`), и сети баз (`networkPolicy.egress.cidrs`). Паролей в этом
 файле нет.
 
 **Свой центр сертификации.** Если сертификаты Postgres, Redis, Kafka, Schema Registry или ClickHouse
@@ -158,14 +161,59 @@ kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a 
 
 ## 4. Установка
 
-Тег образа — sha коммита основной ветки, для которого CI прошёл целиком.
+**Вход из интернета.** Traefik принимает запросы и раздаёт их сервисам:
 
 ```bash
-kubectl create namespace cashback
+helm upgrade --install traefik traefik --repo https://traefik.github.io/charts --version 43.4.0 --skip-crds -n traefik --create-namespace -f infrastructure/traefik/values.yaml
 ```
 
 ```bash
+kubectl -n traefik get service traefik
+```
+
+Запишите адрес из колонки `EXTERNAL-IP` в A-запись домена: сертификат выпустят, только когда домен
+на него указывает. Если в кластере уже работает ingress-nginx, сначала удалите его: Traefik обслуживает
+тот же класс `nginx`.
+
+**Сертификат от Let's Encrypt:**
+
+```bash
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml
+```
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: { name: letsencrypt }
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: { name: letsencrypt-account }
+    solvers: [{ http01: { ingress: { ingressClassName: nginx } } }]
+EOF
+```
+
+Это проверочный центр: неудачные попытки в рабочем ограничены. Браузеры его сертификату не верят, но
+видно, что домен проверяется. Когда сертификат выпущен (проверка в конце шага), замените `server` на
+`https://acme-v02.api.letsencrypt.org/directory`, повторите команду и удалите проверочный сертификат,
+cert-manager выпустит настоящий:
+
+```bash
+kubectl -n cashback delete secret cashback-tls
+```
+
+**Свой сертификат.** Вместо этого оставьте `ingress.tls.clusterIssuer` пустым и положите сертификат
+в Secret, как только создан namespace:
+
+```bash
 kubectl -n cashback create secret tls cashback-tls --cert=fullchain.pem --key=privkey.pem
+```
+
+**Система.** Тег образа — sha коммита основной ветки, для которого CI прошёл целиком.
+
+```bash
+kubectl create namespace cashback
 ```
 
 ```bash
@@ -179,6 +227,9 @@ helm upgrade --install cashback helm/cashback -n cashback -f prod-values.yaml --
 **Проверка:**
 
 - `kubectl -n cashback get pods,jobs` — все поды `Running` и готовы, Job `migrate-1` завершён.
+- `kubectl -n cashback get certificate` показывает `READY True`, обычно через минуту-две. Если нет,
+  причина — в конце вывода `kubectl -n cashback describe challenge,order`. Для своего сертификата
+  этой проверки нет.
 - `https://<домен>/` открывается, вход — `admin@bank.ru` с паролем из `admin-bootstrap`.
 - На странице «Пользователи» заведите именные учётные записи: действия с деньгами записываются на
   того, кто вошёл.
