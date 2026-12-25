@@ -1,7 +1,8 @@
 """E2E: Полный цикл персонализированного кэшбэка (chapter 3.3, 9 шагов + этап C).
 
 Runs against a *live* stack: ``make env`` + ``make up`` + ``make migrate``,
-with a ranking model loaded in recommendation-api (``/health/ready``).
+with a ranking model loaded in recommendation-api (``checks.model_loaded`` of
+``/health/ready``).
 Marked ``e2e`` so the regular test runs ignore it.
 
 Credentials come from the environment or the repo-root ``.env`` written by
@@ -222,17 +223,20 @@ async def test_full_cashback_cycle():
     user_id = str(uuid.uuid4())
 
     async with httpx.AsyncClient(timeout=10) as http:
-        # recommendation-api answers /health/live without a model; without
-        # one step 4 can only end in 502 — wait for readiness, then say so.
+        # recommendation-api is ready without a model too, until the first one
+        # is trained; step 4 asks for the model's explanation, so wait for it.
+        def model_loaded(answer: httpx.Response) -> bool:
+            return answer.status_code == 200 and answer.json()["checks"]["model_loaded"]
+
         deadline = time.monotonic() + READY_TIMEOUT_S
         while True:
             ready = await http.get(f"{RECO_API}/health/ready")
-            if ready.status_code == 200 or time.monotonic() >= deadline:
+            if model_loaded(ready) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(2)
-        assert ready.status_code == 200, (
-            f"recommendation-api is up but not ready within {READY_TIMEOUT_S:.0f} s "
-            f"(ranking model in MLflow 'Production'?): {ready.status_code} {ready.text}"
+        assert model_loaded(ready), (
+            f"recommendation-api is up but has no ranking model after {READY_TIMEOUT_S:.0f} s "
+            f"(one in MLflow 'Production'?): {ready.status_code} {ready.text}"
         )
 
         # The bootstrap admin of migration 002: its password is the one

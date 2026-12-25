@@ -19,7 +19,8 @@ def probe(rec_app, monkeypatch):
 
             monkeypatch.setattr(health, f"_check_{name}", check)
         rec_app.app.state.ch_client = object()
-        rec_app.app.state.model_watcher.loaded = "model" not in down
+        rec_app.app.state.model_watcher.loaded = not {"model", "no model yet"} & {*down}
+        rec_app.app.state.model_watcher.no_model_yet = "no model yet" in down
         if "kafka" in down:
             rec_app.app.state.kafka_producer = None
         return await rec_app.client.get("/health/ready")
@@ -48,3 +49,12 @@ async def test_soft_dependencies_only_degrade(probe):
 @pytest.mark.parametrize("down", ["postgres", "redis", "model"])
 async def test_hard_dependency_makes_it_not_ready(probe, down):
     assert (await probe(down)).status_code == 503
+
+
+async def test_first_launch_is_ready_without_a_model(probe):
+    """Иначе первой модели не на чем учиться: ответов клиентов ещё нет."""
+    r = await probe("no model yet")
+    assert r.status_code == 200
+    assert (r.json()["status"], r.json()["degraded"]) == ("degraded", ["model_loaded"])
+    assert health.DEPENDENCY_UP.labels(component="model_loaded")._value.get() == 0
+    assert (await probe("no model yet", "postgres")).status_code == 503

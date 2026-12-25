@@ -267,6 +267,7 @@ CashBack/
 │   ├── migrations/versions/      # 001_init_oltp.py … 010_ab_control_variant.py
 │   └── tests/                    # SQL money rules of 009 on a real Postgres
 ├── docs/
+│   ├── DEPLOYMENT.md             # первая рабочая установка по шагам
 │   ├── architecture/             # PlantUML diagrams (rendered to PNG)
 │   ├── adr/                      # 14 Architecture Decision Records (Nygard)
 │   ├── screenshots/              # UI screenshots (manual)
@@ -290,6 +291,7 @@ CashBack/
 │   └── kafka/schemas/transaction_event.avsc  # listing 1
 ├── scripts/
 │   ├── init_db.sh                # idempotent PG + CH migrations
+│   ├── load_customers.sql        # клиенты и согласия банка: CSV → Postgres
 │   ├── trigger_etl.sh            # Airflow API trigger
 │   ├── seed_recommendations.py   # binomial accept_rate by segment
 │   ├── run_load_test.sh          # Locust headless
@@ -385,13 +387,16 @@ make migrate
 
 ### Kubernetes (Helm)
 
+Рабочая установка по шагам, от пустых баз до первого кэшбэка, —
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Коротко:
+
 ```bash
 make k8s-smoke      # чарт целиком на локальном kind: установка, модель, e2e
 
 helm install cashback helm/cashback \
     --namespace cashback --create-namespace \
     --set image.repository=<owner>/<repo> --set image.tag=<sha коммита> \
-    -f my-values.yaml
+    -f prod-values.yaml     # из helm/cashback/values-prod.example.yaml
 ```
 
 Образы собирает и публикует CI с тегом-sha; `image.tag` обязателен. Миграции

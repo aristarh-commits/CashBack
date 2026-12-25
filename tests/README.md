@@ -113,8 +113,8 @@ stage C (the money rules, `docs/adr/0014-money-integrity.md`):
 
 The test campaign is completed at the end. It is skipped only when no
 CashBack service answers (stack not running); a partially running stack,
-recommendation-api not ready within `E2E_READY_TIMEOUT_S` (120 s — no
-Production model in MLflow), or a missing accrual fail.
+recommendation-api without a loaded ranking model after `E2E_READY_TIMEOUT_S`
+(120 s — no Production model in MLflow), or a missing accrual fail.
 
 ```bash
 make env && make up && make migrate   # + a Production model in MLflow (make train-models)

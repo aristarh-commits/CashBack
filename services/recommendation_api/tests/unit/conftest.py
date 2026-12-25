@@ -65,6 +65,7 @@ async def rec_app(campaigns):
     )
     st.model_watcher = SimpleNamespace(
         version="7",
+        no_model_yet=False,
         get_for_user=AsyncMock(return_value=(model, "prod")),
     )
     st.bre = BusinessRulesEngine()

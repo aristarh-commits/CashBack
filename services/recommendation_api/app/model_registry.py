@@ -67,6 +67,7 @@ class ModelWatcher:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._loaded: LoadedModel | None = None
+        self._registry_empty = False
         self._holdout_model: LoadedModel | None = None
         self._holdout_enabled = holdout_enabled
         self._holdout_ratio = holdout_ratio
@@ -93,6 +94,15 @@ class ModelWatcher:
     @property
     def loaded(self) -> bool:
         return self._loaded is not None
+
+    @property
+    def no_model_yet(self) -> bool:
+        """Реестр ответил, что Production-версии нет: первый запуск системы.
+
+        Модель учится на ответах клиентов, поэтому первые предложения выдаются
+        без неё. Недоступный реестр и версия, которая не загрузилась, — другое:
+        модель есть, и показывать вместо неё популярное нельзя."""
+        return self._loaded is None and self._registry_empty
 
     @property
     def version(self) -> str | None:
@@ -134,6 +144,7 @@ class ModelWatcher:
 
     async def _refresh(self) -> None:
         latest = await asyncio.to_thread(self._fetch_production_version)
+        self._registry_empty = latest is None
         if latest is not None and (
             self._loaded is None or str(latest.version) != self._loaded.version
         ):
@@ -180,8 +191,16 @@ class ModelWatcher:
         return MlflowClient()
 
     def _fetch_production_version(self):
+        from mlflow.exceptions import MlflowException
+
         client = self._client()
-        versions = client.get_latest_versions(self._name, stages=[self.PRODUCTION_STAGE])
+        try:
+            versions = client.get_latest_versions(self._name, stages=[self.PRODUCTION_STAGE])
+        except MlflowException as exc:
+            # До первого обучения в реестре нет и самой модели.
+            if exc.error_code == "RESOURCE_DOES_NOT_EXIST":
+                return None
+            raise
         return versions[0] if versions else None
 
     def _fetch_holdout_version(self, production):

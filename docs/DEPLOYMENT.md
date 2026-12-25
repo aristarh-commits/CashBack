@@ -1,0 +1,291 @@
+# Первое развёртывание
+
+Инструкция для рабочей установки в Kubernetes: от пустых баз до первого кэшбэка. Каждый
+шаг кончается проверкой: пока она не сошлась, дальше идти рано. Для пробы на ноутбуке
+она не нужна, там хватает `make k8s-smoke`.
+
+Имена в командах — для релиза `cashback` в namespace `cashback`: объекты чарта начинаются с
+`cashback-cashback-`. Параметры чарта — [`helm/cashback/README.md`](../helm/cashback/README.md),
+разбор алертов и ежедневная работа — [README](../README.md#наблюдаемость).
+
+1. [Что подготовить](#1-что-подготовить)
+2. [Базы и топики](#2-базы-и-топики)
+3. [Настройки и секреты](#3-настройки-и-секреты)
+4. [Установка](#4-установка)
+5. [Мониторинг](#5-мониторинг)
+6. [Клиенты и согласия](#6-клиенты-и-согласия)
+7. [Первая кампания и мобильное приложение](#7-первая-кампания-и-мобильное-приложение)
+8. [Покупки](#8-покупки)
+9. [Первая ночь](#9-первая-ночь)
+10. [Первая модель](#10-первая-модель)
+11. [Если что-то пошло не так](#11-если-что-то-пошло-не-так)
+
+## 1. Что подготовить
+
+| Что | Требования |
+|---|---|
+| Kubernetes | 1.27+; сеть, которая применяет NetworkPolicy; `helm` 3.13+ |
+| Postgres 16 | две базы на одном сервере; `max_connections` от 300: каждый под сервиса держит до 30 соединений, подов от 8 |
+| ClickHouse 24.3+ | доступ по HTTP |
+| Redis 7 | `maxmemory-policy noeviction`, сохранение на диск (AOF) |
+| Kafka 3.x и Schema Registry | три брокера; без SASL и TLS |
+| MLflow 2.13 | сервер с `--serve-artifacts` и `--artifacts-destination` на постоянном диске или в S3 |
+| Хранилище секретов | с [external-secrets operator](https://external-secrets.io) в кластере |
+| Ingress-контроллер | понимает аннотации `nginx.ingress.kubernetes.io/*`; TLS-сертификат для домена |
+| Prometheus и Alertmanager | иначе о потерянных покупках и вставших выплатах никто не узнает |
+
+**Решите до запуска:**
+
+- **Шифрование.** Соединения с Kafka и ClickHouse не шифруются, это не реализовано. Держите их в
+  закрытой сети.
+- **Ingress-контроллер.** Чарт проверен с ingress-nginx, а его поддержка прекращена в марте 2026.
+  Для системы в интернете нужен другой контроллер, требования к нему — в README чарта, раздел Routing.
+- **Резервные копии Postgres.** Чарт их не делает. Журнал начислений хранится только в Postgres,
+  поэтому включите копии у самой базы до первой покупки и проверьте восстановление.
+
+## 2. Базы и топики
+
+**Postgres.** Прав суперпользователя роли не нужны: расширения `uuid-ossp` и `pgcrypto` создаёт
+владелец базы.
+
+```sql
+CREATE ROLE cashback LOGIN PASSWORD '…';
+CREATE DATABASE cashback OWNER cashback;
+CREATE ROLE airflow LOGIN PASSWORD '…';
+CREATE DATABASE airflow OWNER airflow;
+```
+
+**ClickHouse:**
+
+```sql
+CREATE DATABASE cashback;
+CREATE USER cashback IDENTIFIED WITH sha256_password BY '…';
+GRANT ALL ON cashback.* TO cashback;
+```
+
+**Топики Kafka.** Созданные заранее лучше созданных сервисами: те получили бы одну копию данных.
+
+| Топик | Партиций | Срок хранения | Что в нём |
+|---|---|---|---|
+| `transactions.raw` | 8 — столько копий сервиса начислений смогут работать | 14 дней: столько можно чинить ETL без потерь | покупки |
+| `transactions.refunds` | 3 | 14 дней | возвраты |
+| `transactions.accrual.dlq` | 1 | **бессрочно** (`retention.ms=-1`) | отложенные покупки, другой копии может не быть |
+| `cashback.accrued` | 3 | 7 дней | начисления |
+| `recommendations.created` | 3 | 7 дней | показанные предложения |
+| `offer.accepted` | 3 | 7 дней | принятые предложения |
+
+```bash
+KAFKA=kafka-1.bank.example:9092
+create() { kafka-topics.sh --bootstrap-server "$KAFKA" --create --if-not-exists --replication-factor 3 --config min.insync.replicas=2 --topic "$1" --partitions "$2" --config retention.ms="$3"; }
+create transactions.raw 8 1209600000
+create transactions.refunds 3 1209600000
+create transactions.accrual.dlq 1 -1
+create cashback.accrued 3 604800000
+create recommendations.created 3 604800000
+create offer.accepted 3 604800000
+```
+
+**Проверка:** `kafka-topics.sh --bootstrap-server "$KAFKA" --describe` показывает шесть топиков, у всех
+`ReplicationFactor: 3`.
+
+## 3. Настройки и секреты
+
+```bash
+cp helm/cashback/values-prod.example.yaml prod-values.yaml
+```
+
+Замените в `prod-values.yaml` все адреса `*.bank.example`, сеть подов ingress-контроллера
+(`campaignManager.forwardedAllowIps`) и сети баз (`networkPolicy.egress.cidrs`). Паролей в этом
+файле нет.
+
+**Секреты** положите в хранилище под именами из README чарта, раздел Secrets: пароли
+Postgres, Redis, ClickHouse и Airflow, четыре ключа и два первых пароля администраторов.
+
+```bash
+openssl rand -hex 32
+```
+
+- `jwt`, `service-jwt` и `mobile-jwt` — три **разных** ключа: чарт не видит значений из хранилища и
+  одинаковые не заметит.
+- `mobile-jwt` получает ещё и сервис банка, который выпускает токены клиентов (шаг 7).
+
+**Проверка.** Первая команда ничего не печатает, вторая не находит ошибок:
+
+```bash
+grep -n 'bank.example' prod-values.yaml
+```
+
+```bash
+helm template cashback helm/cashback -n cashback -f prod-values.yaml --set image.tag=<sha> | kubectl apply --dry-run=server -f -
+```
+
+Базы видны из кластера (подставьте все адреса из `prod-values.yaml`):
+
+```bash
+kubectl run probe --rm -it --restart=Never --image=busybox:1.36 -- sh -c 'for a in postgres:5432 redis:6379 kafka-1:9092 clickhouse:8123 schema-registry:8081 mlflow:5000; do h=${a%:*}.bank.example; nc -z -w 3 $h ${a#*:} && echo "есть $h" || echo "НЕТ $h"; done'
+```
+
+## 4. Установка
+
+Тег образа — sha коммита основной ветки, для которого CI прошёл целиком.
+
+```bash
+kubectl create namespace cashback
+```
+
+```bash
+kubectl -n cashback create secret tls cashback-tls --cert=fullchain.pem --key=privkey.pem
+```
+
+```bash
+helm upgrade --install cashback helm/cashback -n cashback -f prod-values.yaml --set image.tag=<sha> --wait --timeout 15m
+```
+
+Схему баз накатывает Job чарта, поды сервисов ждут её. Модели на этом шаге ещё нет, и это не
+мешает: до первой модели предложения выдаются в порядке популярности категорий.
+
+**Проверка:**
+
+- `kubectl -n cashback get pods,jobs` — все поды `Running` и готовы, Job `migrate-1` завершён.
+- `https://<домен>/` открывается, вход — `admin@bank.ru` с паролем из `admin-bootstrap`.
+- На странице «Пользователи» заведите именные учётные записи: действия с деньгами записываются на
+  того, кто вошёл.
+
+## 5. Мониторинг
+
+Сделайте это до первых покупок. Чарт Prometheus не ставит, но даёт для него всё нужное:
+
+- [`scrape-kubernetes.yml`](../infrastructure/prometheus/scrape-kubernetes.yml) — где собирать метрики;
+- [`alerts.yml`](../infrastructure/prometheus/alerts.yml) — алерты. Что делать по каждому, написано в его
+  описании и в README.
+
+**Обычный Prometheus:** положите оба файла рядом с его конфигурацией и добавьте в неё
+
+```yaml
+rule_files: [alerts.yml]
+scrape_config_files: [scrape-kubernetes.yml]
+```
+
+**kube-prometheus-stack:** список под `scrape_configs` перенесите в
+`prometheus.prometheusSpec.additionalScrapeConfigs`, а правила загрузите так (метка `release` — имя
+вашего релиза стека):
+
+```bash
+{ printf 'apiVersion: monitoring.coreos.com/v1\nkind: PrometheusRule\nmetadata:\n  name: cashback\n  labels: { release: kube-prometheus-stack }\nspec:\n'; sed 's/^/  /' infrastructure/prometheus/alerts.yml; } | kubectl -n monitoring apply -f -
+```
+
+Prometheus должен работать в namespace из `networkPolicy.monitoringNamespace`, иначе сеть его не
+пустит. Два алерта зависят от того, чего в чарте нет: `KafkaConsumerLagHigh` — от
+[kafka-exporter](https://github.com/danielqsj/kafka_exporter), `ModelDriftDetected` — от Pushgateway.
+Под, который не может запуститься, `ServiceDown` не видит: его ловят стандартные алерты
+kube-state-metrics (`KubePodNotReady`).
+
+**Проверка:** в Prometheus на странице Targets есть четыре сервиса — `recommendation-api`,
+`campaign-manager`, `mobile-api`, `transaction-listener`, — и все `UP`. Пробный алерт дошёл до дежурного.
+
+## 6. Клиенты и согласия
+
+Клиентов система сама не заводит: их присылает банк. Без клиента в таблице и без его согласия
+нет ни предложений, ни кэшбэка.
+
+```bash
+psql "$POSTGRES_URL" -f scripts/load_customers.sql < customers.csv
+```
+
+Формат файла описан в начале [`load_customers.sql`](../scripts/load_customers.sql). Главное:
+
+- **`user_id` один и тот же везде:** в этом файле, в токене клиента (`sub`) и в событиях покупок.
+- **Согласия нужно обновлять.** Пока вы не загрузили отзыв, клиент продолжает получать предложения.
+  Поставьте загрузку в расписание, хотя бы раз в день: повторно загружаются только отличия.
+- **`external_id` видят сотрудники в админке:** это номер клиента, а не имя и не телефон.
+
+**Проверка:** команда напечатала, сколько клиентов в файле и сколько из них с согласием, и числа
+совпали с ожидаемыми.
+
+## 7. Первая кампания и мобильное приложение
+
+Начните с маленькой кампании: небольшой общий бюджет и дневной лимит, один сегмент, одна-две
+категории. Мастер кампаний сразу покажет, скольким клиентам она положена. Ноль означает, что нет
+согласий или сегмента.
+
+Приложение ходит на `https://<домен>/api/mobile/v1/mobile/…` с токеном клиента:
+
+| Поле токена | Значение |
+|---|---|
+| алгоритм и ключ | HS256, ключ `mobile-jwt` |
+| `iss` | `config.mobileJwtIssuer` |
+| `aud` | `cashback-mobile` |
+| `type` | `customer` |
+| `sub` | UUID клиента, тот же `user_id` |
+| `iat`, `exp` | обязательны |
+
+**Проверка:** тестовый сотрудник видит предложения в приложении и принимает одно из них.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "https://<домен>/api/mobile/v1/mobile/recommendations/$USER_ID"
+```
+
+## 8. Покупки
+
+Банк публикует покупки в `transactions.raw`, возвраты — в `transactions.refunds`, в формате Avro. Схемы:
+[`transaction_event.avsc`](../infrastructure/kafka/schemas/transaction_event.avsc) и
+[`refund_event.avsc`](../infrastructure/kafka/schemas/refund_event.avsc); регистрирует их издатель.
+
+- **`transaction_date` — с часовым поясом:** `2026-01-15T14:30:00+03:00`. Время без пояса читается как
+  UTC, и московская покупка окажется на три часа в будущем: такие покупки откладываются.
+- **`transaction_id` уникален** и при повторной отправке не меняется. По нему покупка оплачивается
+  один раз.
+- **`amount` — строка** с точкой и не более чем двумя знаками: `"1499.90"`.
+
+**Историю можно прислать заранее.** Покупки не старше года, отправленные в тот же топик до запуска
+кампании, попадут в аналитику, и у клиентов сразу появится оценка RFM. Кэшбэка за них не будет:
+принятых предложений на тот момент не было.
+
+**Проверка.** Тестовый сотрудник, принявший предложение, платит картой в этой категории. В течение
+минуты кэшбэк виден в приложении, а страница «Операции» пуста. Если на ней появилась отложенная
+покупка, там же написана причина.
+
+После этого включайте поток для всех.
+
+## 9. Первая ночь
+
+ETL запускается в 02:00 UTC, а сразу после установки — ещё один раз. Утром проверьте:
+
+- алерта `EtlStageOverdue` нет, прогон `cashback_daily_etl` в Airflow зелёный:
+  `kubectl -n cashback port-forward svc/cashback-cashback-etl-webserver 8080`;
+- на странице «Операции» нет покупок без кэшбэка и отложенных покупок;
+- алерта `BudgetLedgerMismatch` нет: расход каждой кампании сошёлся с её начислениями.
+
+## 10. Первая модель
+
+Модель учится на ответах клиентов: приняли предложение, отказались или не ответили до конца срока.
+Поэтому обучать её сразу после запуска не на чем. Начинайте, когда ответов хотя бы несколько сотен,
+из них принятых — несколько десятков:
+
+```sql
+SELECT response_status, count(*) FROM recommendations GROUP BY 1;
+```
+
+```bash
+kubectl -n cashback create job --from=cronjob/cashback-cashback-ml-training first-train
+```
+
+До этого еженедельное обучение (понедельник, 03:00 UTC) завершается ошибкой
+`no answered or expired recommendations yet`, а через 8 дней после установки сработает
+`ModelTrainingOverdue`. Это ожидаемо: заглушите алерт до первого обучения.
+
+**Проверка:** в логе задания `"promoted": true`, а в ответе приложению `model_version` больше не `null`.
+Сервис подхватывает модель сам, за минуту.
+
+## 11. Если что-то пошло не так
+
+- **Остановить кампанию:** пауза на странице кампаний. Новых предложений и начислений по ней не
+  будет.
+- **Остановить все начисления**, не теряя покупок:
+  `kubectl -n cashback scale deploy/cashback-cashback-transaction-listener --replicas=0`. Покупки
+  дождутся в Kafka и после запуска (`--replicas=2`) будут оплачены по дню покупки, если простой короче
+  срока хранения топика. Сами поды не вернутся: HPA не трогает сервис, у которого ноль копий.
+- **Вернуть прошлую версию:** `helm -n cashback rollback cashback`. Схема баз назад не откатывается: старая
+  версия работает с новой схемой.
+- **Под не стартует:** `Init:0/1` — ждёт миграций, смотрите лог `job/cashback-cashback-migrate-<ревизия>`.
+  `CreateContainerConfigError` — оператор не принёс секрет: `kubectl -n cashback get externalsecret`.
