@@ -1,9 +1,9 @@
 """Purchases and refunds the listener set aside in the DLQ: show, process again, close.
 
     python -m app.dlq list
-    python -m app.dlq replay ID [ID ...]
-    python -m app.dlq replay --all
-    python -m app.dlq close ID [ID ...] --reason TEXT
+    python -m app.dlq replay ID [ID ...] --by NAME
+    python -m app.dlq replay --all --by NAME
+    python -m app.dlq close ID [ID ...] --reason TEXT --by NAME
 
 ID is ``partition:offset`` in the DLQ topic, as ``list`` prints it.
 
@@ -18,8 +18,8 @@ Postgres (``dead_letters_closed``, migration 014).
 
 Exit code: 0 — everything asked for is done, 1 — something is not.
 
-The admin panel does the same on the page "Операции" (app/operations.py). It
-cannot read Kafka, so ``DeadLetterCopier``, a loop of the service, copies the
+The admin panel does the same on the page "Операции" (app/operations.py); its
+journal shows what was done here too, and by whom (app/journal.py). The page cannot read Kafka, so ``DeadLetterCopier``, a loop of the service, copies the
 topic to Postgres (``dead_letters``, migration 023).
 """
 
@@ -39,6 +39,7 @@ from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient
 from sqlalchemy import text
 
+from app import journal
 from app.accrual.engine import AccrualEngine
 from app.clients import build_clients
 from app.config import Settings, get_settings
@@ -106,6 +107,12 @@ def _shown_fields(event: dict) -> tuple[str, ...]:
     return REFUND_FIELDS if "refund_id" in event else REQUIRED_FIELDS
 
 
+def letter_id(record: Any) -> str:
+    """The message's name on the page and in the journal, as in
+    ``dead_letters_open``: an offset alone is reused if the topic is recreated."""
+    return f"{_id(record)}@{record.timestamp}"
+
+
 async def read_topic(settings: Settings) -> list[Any]:
     """Every record of the DLQ topic, oldest first; no topic — no dead letters."""
     topic = settings.dlq_topic
@@ -160,14 +167,23 @@ class DeadLetters:
         closed = {tuple(row) for row in rows}
         return [r for r in records if (r.partition, r.offset, _message_at(r)) not in closed]
 
-    async def retry(self, record: Any) -> str:
-        """Process the message again → outcome; whatever it raises, it stays open."""
+    async def retry(self, record: Any, by: Optional[str] = None) -> str:
+        """Process the message again → outcome; whatever it raises, it stays open.
+        ``by`` — a command does it: the journal has no row about it yet."""
         source_topic = _headers(record).get("dlq.source.topic", "")
         outcome = await self._listener.process(source_topic, record.value)
-        await self._close(record, outcome)
+        await self._close(record, outcome, by=by)
         return outcome
 
-    async def _close(self, record: Any, outcome: str, reason: Optional[str] = None) -> None:
+    async def _write(self, conn: Any, record: Any, action: str, by: str, **result: Any) -> None:
+        target = letter_id(record)
+        await journal.write(
+            conn, object="dead_letter", action=action, target=target, by=by, **result
+        )
+
+    async def _close(
+        self, record: Any, outcome: str, reason: Optional[str] = None, by: Optional[str] = None
+    ) -> None:
         async with self._db.begin() as conn:
             await conn.execute(
                 _CLOSE_SQL,
@@ -179,6 +195,26 @@ class DeadLetters:
                     "outcome": outcome,
                     "reason": reason,
                 },
+            )
+            if by is None:
+                return
+            if reason is None:
+                done = f"обработано: {journal.explain(outcome)}"
+                await self._write(conn, record, "retry", by, status=journal.DONE, result=done)
+            else:
+                await self._write(
+                    conn, record, "close", by, status=journal.DONE, result="закрыто", reason=reason
+                )
+
+    async def _failed(self, record: Any, by: str, error: str) -> None:
+        async with self._db.begin() as conn:
+            await self._write(
+                conn,
+                record,
+                "retry",
+                by,
+                status=journal.FAILED,
+                result=f"не обработано снова: {error}",
             )
 
     # ------------------------------------------------------------------
@@ -215,13 +251,13 @@ class DeadLetters:
                 print(f"{message_id}: нет среди отложенных (разобрано или не было)")
         return chosen, unknown
 
-    async def replay(self, records: Sequence[Any], wanted: Optional[Sequence[str]]) -> int:
+    async def replay(self, records: Sequence[Any], wanted: Optional[Sequence[str]], by: str) -> int:
         """``wanted=None`` — every open message."""
         chosen, failed = (records, 0) if wanted is None else self._choose(records, wanted)
         done = 0
         for record in chosen:
             try:
-                outcome = await self.retry(record)
+                outcome = await self.retry(record, by)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 print(f"{_id(record)}: не обработано — {type(exc).__name__}: {exc}")
@@ -229,16 +265,19 @@ class DeadLetters:
                     # About a dependency, not the message: the next would fail too.
                     print("Похоже на временный сбой, остальные не трогаю. Повторите позже.")
                     break
+                await self._failed(record, by, f"{type(exc).__name__}: {exc}")
                 continue
             done += 1
             print(f"{_id(record)}: обработано — {outcome}")
         print(f"Обработано: {done}, осталось отложенных: {len(records) - done}")
         return 1 if failed else 0
 
-    async def close(self, records: Sequence[Any], wanted: Sequence[str], reason: str) -> int:
+    async def close(
+        self, records: Sequence[Any], wanted: Sequence[str], reason: str, by: str
+    ) -> int:
         chosen, unknown = self._choose(records, wanted)
         for record in chosen:
-            await self._close(record, "dismissed", reason)
+            await self._close(record, "dismissed", reason, by)
             print(f"{_id(record)}: закрыто")
         print(f"Закрыто: {len(chosen)}, осталось отложенных: {len(records) - len(chosen)}")
         return 1 if unknown else 0
@@ -341,8 +380,7 @@ class DeadLetterCopier:
 
 
 def _printable(value: Any) -> Optional[str]:
-    """Text Postgres accepts: it has no NUL, a broken message may."""
-    return None if value is None else str(value).replace("\x00", "\ufffd")
+    return None if value is None else journal.printable(str(value))
 
 
 async def run(args: argparse.Namespace, settings: Settings) -> int:
@@ -361,8 +399,8 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
         if args.command == "list":
             return await letters.show(records)
         if args.command == "close":
-            return await letters.close(records, args.ids, args.reason)
-        return await letters.replay(records, None if args.all else args.ids)
+            return await letters.close(records, args.ids, args.reason, args.by)
+        return await letters.replay(records, None if args.all else args.ids, args.by)
     finally:
         await redis.aclose()
         await db_engine.dispose()
@@ -381,6 +419,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     close = commands.add_parser("close", help="закрыть без обработки")
     close.add_argument("ids", nargs="+", metavar="ID")
     close.add_argument("--reason", required=True, help="почему обрабатывать не нужно")
+    for command in (replay, close):
+        journal.add_by(command)
     args = parser.parse_args(argv)
     if args.command == "replay" and bool(args.ids) == args.all:
         replay.error("укажите ID или --all")

@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from app import journal
 from app.unpaid import parse_args, run
 from sqlalchemy import text
 
@@ -23,6 +24,7 @@ from tests.integration.seed import Offer, Seed
 pytestmark = pytest.mark.integration
 
 SERVICE = Path(__file__).resolve().parents[2]
+BY = ("--by", "ivanov")
 
 
 @pytest.fixture()
@@ -64,6 +66,19 @@ async def _finding(seed: Seed, offer: Offer, *, amount="1000.00", cashback="50.0
     return transaction_id
 
 
+async def _journal(seed: Seed, transaction_id: str) -> list[tuple]:
+    async with seed.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT object, action, status, result, reason, requested_by, requested_by_email, "
+                "finished_at IS NOT NULL FROM operation_requests WHERE target = :tx "
+                "ORDER BY requested_at"
+            ),
+            {"tx": transaction_id},
+        )
+        return [tuple(row) for row in rows]
+
+
 async def test_pays_only_the_chosen_findings_once(seed, command):
     cid = await seed.campaign()
     chosen, other = await seed.accepted_offer(cid), await seed.accepted_offer(cid)
@@ -74,7 +89,7 @@ async def test_pays_only_the_chosen_findings_once(seed, command):
     assert "Открытых находок: 2, кэшбэк по ним: 100.00 ₽" in out
     assert await seed.accruals(campaign_id=cid) == []  # list pays nothing
 
-    code, out = await command("pay", tx, tx)
+    code, out = await command("pay", tx, tx, *BY)
     assert code == 0
     assert f"{tx}: начислено 50.00 ₽" in out
     assert "Начислено: 1 на 50.00 ₽, не начислено: 0" in out
@@ -84,11 +99,16 @@ async def test_pays_only_the_chosen_findings_once(seed, command):
     assert await seed.redis.get(chosen.key) is None
     [event] = await seed.events(cid)  # the listener's relay publishes it
     assert event.payload["transaction_id"] == tx
+    # The page shows who paid; the name is marked: nobody has checked it.
+    done = ("unpaid", "retry", "DONE", "начислено 50.00 ₽", None, None, "ivanov (командой)", True)
+    assert await _journal(seed, tx) == [done]
+    assert await _journal(seed, tx_other) == []
 
     # Paid: not an open finding any more.
-    code, out = await command("pay", tx)
+    code, out = await command("pay", tx, *BY)
     assert code == 1 and f"{tx}: нет среди открытых находок" in out
     assert len(await seed.accruals(campaign_id=cid)) == 1
+    assert len(await _journal(seed, tx)) == 1  # nothing was done — nothing to add
     code, out = await command("list")
     assert tx not in out and "Открытых находок: 1" in out
 
@@ -102,7 +122,7 @@ async def test_all_pays_what_the_rules_allow_and_names_the_refusals(seed, comman
     tx_first = await _finding(seed, await seed.accepted_offer(capped))
     tx_second = await _finding(seed, await seed.accepted_offer(capped))
 
-    code, out = await command("pay", "--all")
+    code, out = await command("pay", "--all", *BY)
 
     assert code == 1
     assert f"{tx_good}: начислено 50.00 ₽" in out
@@ -113,9 +133,23 @@ async def test_all_pays_what_the_rules_allow_and_names_the_refusals(seed, comman
     assert f"{second}: не начислено — daily_limit_reached" in out
     assert "Начислено: 2 на 100.00 ₽, не начислено: 2" in out
     assert await seed.budget_spent(capped) == Decimal("50.00")
+    [refusal] = await _journal(seed, second)
+    assert refusal[2:4] == ("FAILED", "не начислено: выбран дневной лимит кампании на день покупки")
     # The refused ones stay on the list.
     _code, out = await command("list")
     assert tx_paused in out and second in out and "Открытых находок: 2" in out
+
+
+async def test_a_payment_stands_when_the_journal_fails(seed, command, monkeypatch):
+    cid = await seed.campaign()
+    findings = [await _finding(seed, await seed.accepted_offer(cid)) for _ in range(2)]
+    monkeypatch.setattr(journal, "_WRITE_SQL", text("INSERT INTO no_such_table VALUES (1)"))
+
+    code, out = await command("pay", "--all", *BY)
+
+    assert code == 0 and "Начислено: 2 на 100.00 ₽" in out
+    assert out.count("в журнал «Операций» не записано — ProgrammingError") == 2
+    assert {a.transaction_id for a in await seed.accruals(campaign_id=cid)} == set(findings)
 
 
 async def test_dismissed_finding_is_not_paid(seed, command):
@@ -130,9 +164,9 @@ async def test_dismissed_finding_is_not_paid(seed, command):
             {"tx": tx},
         )
 
-    code, out = await command("pay", tx)
+    code, out = await command("pay", tx, *BY)
     assert code == 1 and "нет среди открытых находок" in out
-    code, out = await command("pay", "--all")
+    code, out = await command("pay", "--all", *BY)
     assert code == 0 and "Начислено: 0" in out
     assert await seed.accruals(campaign_id=cid) == []
 
@@ -141,7 +175,7 @@ async def test_as_a_process_the_answer_is_on_stdout_and_the_log_on_stderr(seed, 
     cid = await seed.campaign()
     tx = await _finding(seed, await seed.accepted_offer(cid))
     done = subprocess.run(
-        [sys.executable, "-m", "app.unpaid", "pay", tx],
+        [sys.executable, "-m", "app.unpaid", "pay", tx, *BY],
         cwd=SERVICE,
         env={**os.environ, "POSTGRES_DSN": pg_dsn, "REDIS_URL": redis_url},
         capture_output=True,

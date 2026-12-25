@@ -528,7 +528,7 @@ check_set_aside() {
     done
     printf '%s\n' "$out"
     grep -q "Отложенных сообщений: 1$" <<<"$out" || die "мусор из transactions.raw не попал в DLQ"
-    dlq replay --all && die "мусор обработан как покупка"
+    dlq replay --all --by смоук && die "мусор обработан как покупка"
     # Страница показывает копию топика, её ведёт transaction_listener.
     token=$(admin_token)
     for _ in $(seq 1 20); do
@@ -538,6 +538,11 @@ print(next((i["letter_id"] for i in json.load(sys.stdin)["dead_letters"]["items"
         sleep 3
     done
     [ -n "$letter" ] || die "отложенное сообщение не видно на странице «Операции»"
+    operations "$token" | TARGET="$letter" python3 -c 'import json,os,sys
+row = next(r for r in json.load(sys.stdin)["requests"] if r["target"] == os.environ["TARGET"])
+print("   журнал:", row["requested_by_email"], row["status"], row["result"])
+raise SystemExit((row["requested_by_email"], row["status"]) != ("смоук (командой)", "FAILED"))' ||
+        die "сделанное командой не видно в журнале «Операций»"
     operations "$token" '{"object":"dead_letter","action":"close","targets":["'"$letter"'"],
         "reason":"проверка смоука"}' >/dev/null || die "сообщение не закрыто"
     grep -q "Отложенных сообщений: 0$" <<<"$(dlq list)" || die "закрытое сообщение осталось"
@@ -566,7 +571,7 @@ print(json.dumps({"rule": "R3_mcc_iso18245", "reason": "smoke", "record": record
 PY
     quarantine list
     # Команда обновляет число и тогда, когда разобрать ничего не удалось.
-    quarantine replay dt=2000-01-01/нет.jsonl && die "несуществующий файл разобран"
+    quarantine replay dt=2000-01-01/нет.jsonl --by смоук && die "несуществующий файл разобран"
     [ "$(quarantine_open)" = $((before + 1)) ] || die "запись в карантине не видна алерту"
     # Действия с карантином исполняет DAG: сам — раз в 5 минут, здесь — сразу.
     operations "$token" '{"object":"quarantine","action":"retry","targets":["'"$file"'"]}' >/dev/null ||

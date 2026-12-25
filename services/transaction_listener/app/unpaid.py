@@ -1,10 +1,11 @@
 """Pay what the nightly reconciliation found (services/etl/app/reconcile.py).
 
     python -m app.unpaid list
-    python -m app.unpaid pay TRANSACTION_ID [TRANSACTION_ID ...]
-    python -m app.unpaid pay --all
+    python -m app.unpaid pay TRANSACTION_ID [TRANSACTION_ID ...] --by NAME
+    python -m app.unpaid pay --all --by NAME
 
-The admin panel does the same on the page "Операции" (app/operations.py).
+The admin panel does the same on the page "Операции" (app/operations.py); its
+journal shows what was paid here too, and by whom (app/journal.py).
 
 A person decides which findings to pay. ``AccrualEngine`` pays them, by the
 rules and under the locks of any other purchase: a finding that is paid already
@@ -26,7 +27,9 @@ from typing import Any, Optional, Sequence
 
 import structlog
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
+from app import journal
 from app.accrual.engine import AccrualEngine, AccrualResult
 from app.clients import build_clients
 from app.config import Settings, get_settings
@@ -63,6 +66,13 @@ async def pay(engine: AccrualEngine, finding: Any) -> AccrualResult:
     )
 
 
+def outcome(result: AccrualResult) -> tuple[str, str]:
+    """Status and result for the journal."""
+    if result.accrued:
+        return journal.DONE, f"начислено {result.cashback_amount} ₽"
+    return journal.FAILED, f"не начислено: {journal.explain(str(result.skipped_reason))}"
+
+
 def _describe(finding: Any) -> str:
     return (
         f"{finding.transaction_id}  {finding.transaction_at:%Y-%m-%d %H:%M:%S%z}  "
@@ -79,8 +89,25 @@ def _show(findings: Sequence[Any]) -> int:
     return 0
 
 
+async def _journal(db_engine: Any, target: str, by: str, status: str, result: str) -> None:
+    async with db_engine.begin() as conn:
+        await journal.write(
+            conn,
+            object="unpaid",
+            action="retry",
+            target=target,
+            by=by,
+            status=status,
+            result=result,
+        )
+
+
 async def _pay_chosen(
-    engine: AccrualEngine, findings: Sequence[Any], wanted: Optional[list[str]]
+    db_engine: Any,
+    engine: AccrualEngine,
+    findings: Sequence[Any],
+    wanted: Optional[list[str]],
+    by: str,
 ) -> int:
     """``wanted=None`` — every open finding."""
     by_id = {finding.transaction_id: finding for finding in findings}
@@ -101,6 +128,10 @@ async def _pay_chosen(
             refused += 1
             details = " ".join(f"{key}={value}" for key, value in result.metadata.items())
             print(f"{transaction_id}: не начислено — {result.skipped_reason} {details}".rstrip())
+        try:
+            await _journal(db_engine, transaction_id, by, *outcome(result))
+        except SQLAlchemyError as exc:  # the payment is committed: say it and go on
+            print(f"{transaction_id}: в журнал «Операций» не записано — {type(exc).__name__}")
     print(f"Начислено: {paid} на {total} ₽, не начислено: {refused}")
     return 1 if refused else 0
 
@@ -117,7 +148,8 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             accruals_topic=settings.accruals_topic,
             accepted_offer_key_fmt=settings.accepted_offer_key_fmt,
         )
-        return await _pay_chosen(engine, findings, None if args.all else args.transaction_ids)
+        wanted = None if args.all else args.transaction_ids
+        return await _pay_chosen(db_engine, engine, findings, wanted, args.by)
     finally:
         await redis.aclose()
         await db_engine.dispose()
@@ -132,6 +164,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     pay = commands.add_parser("pay", help="начислить кэшбэк по находкам")
     pay.add_argument("transaction_ids", nargs="*", metavar="TRANSACTION_ID")
     pay.add_argument("--all", action="store_true", help="по всем открытым находкам")
+    journal.add_by(pay)
     args = parser.parse_args(argv)
     if args.command == "pay" and bool(args.transaction_ids) == args.all:
         pay.error("укажите TRANSACTION_ID или --all")
