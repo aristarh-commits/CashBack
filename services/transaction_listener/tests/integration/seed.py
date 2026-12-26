@@ -212,6 +212,22 @@ class Seed:
         return Offer(user_id, campaign_id, rec_id, mcc, key)
 
     # ------------------------------------------------------------------
+    async def refusals(self, user_id: str) -> list[Any]:
+        async with self.db.connect() as conn:
+            return list(
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT transaction_id, campaign_id::text AS campaign_id,"
+                            " recommendation_id::text AS recommendation_id, amount,"
+                            " transaction_at, reason, causes"
+                            " FROM accrual_refusals WHERE user_id = :u ORDER BY transaction_id"
+                        ),
+                        {"u": user_id},
+                    )
+                ).all()
+            )
+
     async def accruals(
         self, *, campaign_id: Optional[str] = None, recommendation_id: Optional[str] = None
     ) -> list[Any]:

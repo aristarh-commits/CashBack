@@ -86,6 +86,7 @@ admin_role_enum = PGEnum(
     "ADMIN",
     "MARKETER",
     "ANALYST",
+    "SUPPORT",
     name="admin_role",
     create_type=False,
 )

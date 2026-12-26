@@ -43,8 +43,9 @@
 в stderr, одна строка причины попадает в итоговую сводку, exit-code — 1.
 
 Демо-логины админ-панели (m.sokolova@bank.ru — MARKETER, d.ivanov@bank.ru —
-ANALYST) получают пароль ``DEMO_USERS_PASSWORD`` из окружения или ``.env``
-(``make env``); без него — случайный, он печатается в сводке шага 2b.
+ANALYST, e.morozova@bank.ru — SUPPORT) получают пароль ``DEMO_USERS_PASSWORD``
+из окружения или ``.env`` (``make env``); без него — случайный, он печатается в
+сводке шага 2b.
 Существующие логины не трогаются, кроме тех, у кого остался публичный пароль
 старого сидера (marketer / analyst): он заменяется.
 
@@ -1152,6 +1153,7 @@ def seed_accruals(
 DEMO_ADMIN_USERS = [
     ("m.sokolova@bank.ru", "Мария Соколова", "MARKETER"),
     ("d.ivanov@bank.ru", "Дмитрий Иванов", "ANALYST"),
+    ("e.morozova@bank.ru", "Елена Морозова", "SUPPORT"),
 ]
 DEMO_PASSWORD_ENV = "DEMO_USERS_PASSWORD"
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -1227,7 +1229,7 @@ class DemoLogins(NamedTuple):
 
 
 def seed_admin_users(cur, password: str) -> DemoLogins:
-    """Демо-логины маркетолога и аналитика (админ приходит из миграции).
+    """Демо-логины маркетолога, аналитика и поддержки (админ — из миграции).
 
     Хэш считает Postgres (pgcrypto, как миграции 002/008): хосту не нужен
     bcrypt. Существующий логин не трогается, кроме одного случая — его хэш

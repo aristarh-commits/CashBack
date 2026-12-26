@@ -16,6 +16,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   campaigns_edit:     "Кампании — редактирование",
   campaigns_delete:   "Кампании — удаление",
   analytics:          "Аналитика — просмотр",
+  customers:          "Клиенты — личные данные",
   users:              "Пользователи — управление",
 };
 
@@ -23,6 +24,7 @@ const PERMISSION_GROUPS = [
   { label: "Дашборд", keys: ["dashboard"] },
   { label: "Кампании", keys: ["campaigns_view", "campaigns_create", "campaigns_edit", "campaigns_delete"] },
   { label: "Аналитика", keys: ["analytics"] },
+  { label: "Клиенты", keys: ["customers"] },
   { label: "Система", keys: ["users"] },
 ];
 
@@ -200,6 +202,7 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
     admin:    { bg: "#ede9fe", color: "#7c3aed" },
     marketer: { bg: "#dbeafe", color: "#1d4ed8" },
     analyst:  { bg: "#dcfce7", color: "#15803d" },
+    support:  { bg: "#fef3c7", color: "#92400e" },
   };
 
   return (
@@ -218,7 +221,7 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
           }} />
         </div>
         <div style={{ display: "flex", gap: 2, background: "white", borderRadius: 8, padding: 3, border: "1px solid #e2e8f0" }}>
-          {[{ v: "all", l: "Все" }, { v: "admin", l: "Администраторы" }, { v: "marketer", l: "Маркетологи" }, { v: "analyst", l: "Аналитики" }].map(f => (
+          {[{ v: "all", l: "Все" }, { v: "admin", l: "Администраторы" }, { v: "marketer", l: "Маркетологи" }, { v: "analyst", l: "Аналитики" }, { v: "support", l: "Поддержка" }].map(f => (
             <button key={f.v} onClick={() => setRoleFilter(f.v)} style={{
               padding: "6px 12px", borderRadius: 6, fontSize: 12, fontWeight: 600,
               border: "none", cursor: "pointer", transition: "all 0.15s",
@@ -233,12 +236,13 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
       </div>
 
       {/* Stats row */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12 }}>
         {[
           { label: "Всего", count: users.length, color: "#374151" },
           { label: "Администраторов", count: users.filter(u => u.role === "admin").length, color: "#7c3aed" },
           { label: "Маркетологов", count: users.filter(u => u.role === "marketer").length, color: "#1d4ed8" },
           { label: "Аналитиков", count: users.filter(u => u.role === "analyst").length, color: "#15803d" },
+          { label: "Поддержка", count: users.filter(u => u.role === "support").length, color: "#92400e" },
         ].map(s => (
           <div key={s.label} style={{ background: "white", borderRadius: 10, padding: "14px 18px", border: "1px solid #e8edf4" }}>
             <div style={{ fontSize: 11, color: "#8896a8", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px" }}>{s.label}</div>
@@ -299,6 +303,7 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
                         {actorIsAdmin && <option value="admin">Администратор</option>}
                         <option value="marketer">Маркетолог</option>
                         <option value="analyst">Аналитик</option>
+                        <option value="support">Поддержка</option>
                       </select>
                     )}
                   </td>
@@ -332,7 +337,7 @@ function PermissionsMatrix({ permissions, onToggle, editable }: {
   permissions: RolePermissions; onToggle: (role: Role, key: string) => void; editable: boolean;
 }) {
 
-  const roleColors = { admin: "oklch(0.55 0.18 280)", marketer: "oklch(0.55 0.18 230)", analyst: "oklch(0.55 0.18 160)" };
+  const roleColors = { admin: "oklch(0.55 0.18 280)", marketer: "oklch(0.55 0.18 230)", analyst: "oklch(0.55 0.18 160)", support: "oklch(0.55 0.13 70)" };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -364,7 +369,7 @@ function PermissionsMatrix({ permissions, onToggle, editable }: {
             {PERMISSION_GROUPS.map((group, gi) => (
               <React.Fragment key={gi}>
                 <tr>
-                  <td colSpan={4} style={{ padding: "10px 20px 6px", background: "#fafbfc", borderBottom: "1px solid #f1f5f9" }}>
+                  <td colSpan={ROLES.length + 1} style={{ padding: "10px 20px 6px", background: "#fafbfc", borderBottom: "1px solid #f1f5f9" }}>
                     <span style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.5px" }}>{group.label}</span>
                   </td>
                 </tr>

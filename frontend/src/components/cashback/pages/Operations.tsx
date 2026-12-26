@@ -2,8 +2,9 @@
 // отложенные покупки начислений и ETL, — состояние ночных задач и долги
 // клиентов после возвратов (их удерживает выплата, здесь только видно). Для
 // администратора: действия здесь начисляют деньги. Каждое попадает в журнал.
-import { useState, type ReactNode } from "react";
-import { Button, Card, Input, LiveStatus, Modal, Table, Toast, type TableColumn } from "../UI";
+import { useState } from "react";
+import { Button, Input, LiveStatus, Modal, Pill, Section, Table, Toast, type TableColumn } from "../UI";
+import { code, money, muted, when } from "../uiFormat";
 import type {
   DeadLetter, NightlyJob, OperationRequest, OperationRequestCreate, OperationsOverview,
   QuarantineFile, RefundDebt, UnpaidFinding,
@@ -53,11 +54,6 @@ const CAMPAIGN_STATUS: Record<string, string> = {
   DRAFT: "черновик", ACTIVE: "активна", PAUSED: "на паузе", COMPLETED: "завершена",
 };
 
-const money = (value: string | number) =>
-  `${Number(value).toLocaleString("ru", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
-const when = (iso: string) => new Date(iso).toLocaleString("ru", {
-  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-});
 /** Номер сообщения без служебного времени: «0:42@1766224800123» → «0:42». */
 const shortTarget = (r: OperationRequest) =>
   r.object === "dead_letter" ? `сообщение ${r.target.split("@")[0]}` : r.target;
@@ -115,21 +111,6 @@ function demoOverview(): OperationsOverview {
 }
 
 // ── Части страницы ────────────────────────────────────────────────────────────
-function Pill({ children, tone }: { children: ReactNode; tone: "ok" | "warn" | "bad" | "idle" }) {
-  const c = {
-    ok:   { bg: "oklch(0.93 0.06 160)", color: "oklch(0.35 0.15 160)" },
-    warn: { bg: "#fef3c7", color: "#92400e" },
-    bad:  { bg: "#fee2e2", color: "#991b1b" },
-    idle: { bg: "#f1f5f9", color: "#64748b" },
-  }[tone];
-  return (
-    <span style={{
-      display: "inline-flex", padding: "3px 10px", borderRadius: 20, fontSize: 11, fontWeight: 700,
-      background: c.bg, color: c.color, whiteSpace: "nowrap",
-    }}>{children}</span>
-  );
-}
-
 function Job({ job }: { job: NightlyJob }) {
   const [tone, label] = job.overdue ? ["bad", "Просрочено"] as const
     : job.rejected ? ["warn", "Модель забракована"] as const
@@ -151,30 +132,6 @@ function Job({ job }: { job: NightlyJob }) {
     </div>
   );
 }
-
-function Section({ title, about, count, children, action, testid }: {
-  title: string; about: string; count?: number; children: ReactNode; action?: ReactNode; testid: string;
-}) {
-  return (
-    <div data-testid={testid}>
-    <Card style={{ padding: 24 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: "#0d1929" }}>
-            {title}{count !== undefined && <span style={{ color: "#8896a8", fontWeight: 600 }}> · {count}</span>}
-          </div>
-          <div style={{ fontSize: 12, color: "#8896a8", marginTop: 4, maxWidth: 760 }}>{about}</div>
-        </div>
-        {action}
-      </div>
-      {children}
-    </Card>
-    </div>
-  );
-}
-
-const muted = { fontSize: 11, color: "#8896a8", marginTop: 3 };
-const code = { ...muted, fontFamily: "'JetBrains Mono', monospace", overflowWrap: "anywhere" as const };
 
 interface Pending { object: OperationObject; action: OperationAction; targets: string[]; note: string }
 

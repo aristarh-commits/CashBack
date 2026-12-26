@@ -4,7 +4,7 @@
 import { campaignClient, refreshSession } from '@/shared/api/client';
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/shared/api/tokenStore';
 
-export type AdminRole = 'ADMIN' | 'MARKETER' | 'ANALYST';
+export type AdminRole = 'ADMIN' | 'MARKETER' | 'ANALYST' | 'SUPPORT';
 
 export interface AdminUser {
   user_id: string;
@@ -127,7 +127,7 @@ export const rolesApi = {
 };
 
 /** ADMIN → admin и т.п. — роли UI написаны в нижнем регистре (mockData). */
-export function toUiRole(role: AdminRole): 'admin' | 'marketer' | 'analyst' {
+export function toUiRole(role: AdminRole): Lowercase<AdminRole> {
   return role.toLowerCase() as Lowercase<AdminRole>;
 }
 

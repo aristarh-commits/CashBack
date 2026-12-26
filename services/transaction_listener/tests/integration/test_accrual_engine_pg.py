@@ -398,8 +398,10 @@ async def test_revoked_or_missing_consent_is_not_paid(env):
     regranted = await seed.accepted_offer(cid, user_id=regranted_user)
     no_consent = await seed.accepted_offer(cid, user_id=no_consent_user)
 
-    assert (await _accrue(engine, revoked)).skipped_reason == "not_eligible"
-    assert (await _accrue(engine, no_consent)).skipped_reason == "not_eligible"
+    for offer in (revoked, no_consent):
+        refused = await _accrue(engine, offer)
+        assert refused.skipped_reason == "not_eligible"
+        assert refused.metadata["causes"] == ["consent"]
     assert (await _accrue(engine, regranted)).accrued  # the LATEST consent counts
 
 
@@ -713,3 +715,29 @@ async def test_accrual_that_cannot_store_its_event_is_not_booked(env, monkeypatc
     assert await seed.accruals(campaign_id=cid) == []
     assert await seed.budget_spent(cid) == Decimal("0")
     assert await seed.redis.get(offer.key) is not None  # the retry still finds it
+
+
+async def test_the_first_reason_of_a_refusal_is_kept(env):
+    seed, engine = env
+    offer = await seed.accepted_offer(await seed.campaign())
+    at = _now().replace(microsecond=0)
+    refusal = {
+        "transaction_id": f"tx-{uuid.uuid4().hex}",
+        "user_id": offer.user_id,
+        "campaign_id": offer.campaign_id,
+        "recommendation_id": offer.recommendation_id,
+        "mcc": offer.mcc,
+        "amount": Decimal("1500.00"),
+        "transaction_at": at,
+    }
+    await engine.record_refusal(**refusal, reason="not_eligible", causes=["consent", "rfm"])
+    await engine.record_refusal(**refusal, reason="offer_expired", causes=[])
+
+    [row] = await seed.refusals(offer.user_id)
+    assert (row.transaction_id, row.reason) == (refusal["transaction_id"], "not_eligible")
+    assert row.causes == ["consent", "rfm"]
+    assert (row.amount, row.transaction_at) == (Decimal("1500.00"), at)
+    assert (row.campaign_id, row.recommendation_id) == (
+        offer.campaign_id,
+        offer.recommendation_id,
+    )

@@ -203,6 +203,9 @@ _ELIGIBLE_SQL = text(
     """
 )
 
+# Which of those conditions fail (migration 030): support tells the customer.
+_REFUSALS_SQL = text("SELECT campaign_refusals(:cid, :uid, :mcc, :amount, :at) AS causes")
+
 _CASHBACK_SQL = text("SELECT purchase_cashback(:cid, :uid, :mcc, :amount, :at) AS cashback")
 
 # No conflict target: the PK, (transaction_id, campaign_id), transaction_id
@@ -229,6 +232,19 @@ _UPDATE_BUDGET_SQL = text(
     UPDATE cashback_campaigns
        SET budget_spent = budget_spent + :amount
      WHERE campaign_id = :cid
+    """
+)
+
+# The first reason stays: a replay may find the campaign paused since.
+_INSERT_REFUSAL_SQL = text(
+    """
+    INSERT INTO accrual_refusals (
+        transaction_id, user_id, campaign_id, recommendation_id, mcc_code,
+        amount, transaction_at, reason, causes
+    ) VALUES (
+        :tid, :uid, :cid, :rid, :mcc, :amount, :at, :reason, :causes
+    )
+    ON CONFLICT (transaction_id) DO NOTHING
     """
 )
 
@@ -444,37 +460,20 @@ class AccrualEngine:
         await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": campaign_id})
 
         # ---- 3) eligibility at the transaction time --------------------
-        elig = (
-            await conn.execute(
-                _ELIGIBLE_SQL,
-                {
-                    "uid": user_id,
-                    "mcc": mcc,
-                    "amount": amount,
-                    "at": transaction_at,
-                    "cid": campaign_id,
-                },
-            )
-        ).first()
+        purchase = {
+            "uid": user_id,
+            "mcc": mcc,
+            "amount": amount,
+            "at": transaction_at,
+            "cid": campaign_id,
+        }
+        elig = (await conn.execute(_ELIGIBLE_SQL, purchase)).first()
         if elig is None:
-            return self._skip("not_eligible", campaign_id=campaign_id), False
+            causes = (await conn.execute(_REFUSALS_SQL, purchase)).scalar()
+            return self._skip("not_eligible", campaign_id=campaign_id, causes=causes or []), False
 
         # ---- 4) cashback (category + its minimum, rate tiers, caps) -----
-        full = Decimal(
-            (
-                await conn.execute(
-                    _CASHBACK_SQL,
-                    {
-                        "cid": campaign_id,
-                        "uid": user_id,
-                        "mcc": mcc,
-                        "amount": amount,
-                        "at": transaction_at,
-                    },
-                )
-            ).scalar()
-            or 0
-        )
+        full = Decimal((await conn.execute(_CASHBACK_SQL, purchase)).scalar() or 0)
         cashback = after_refund(full, amount, refunded)
         if cashback <= 0:
             return self._skip("zero_cashback"), False
@@ -550,6 +549,38 @@ class AccrualEngine:
             },
         )
         return AccrualResult(accrual_id=accrual_id, cashback_amount=cashback), True
+
+    # ------------------------------------------------------------------
+    async def record_refusal(
+        self,
+        *,
+        transaction_id: str,
+        user_id: str,
+        campaign_id: Optional[str],
+        recommendation_id: Optional[str],
+        mcc: str,
+        amount: Decimal,
+        transaction_at: datetime,
+        reason: str,
+        causes: list[str],
+    ) -> None:
+        """Keep why a purchase with an offer was not paid: the customer card of the
+        admin panel shows it to support."""
+        async with self._db.begin() as conn:
+            await conn.execute(
+                _INSERT_REFUSAL_SQL,
+                {
+                    "tid": transaction_id,
+                    "uid": user_id,
+                    "cid": campaign_id,
+                    "rid": recommendation_id,
+                    "mcc": mcc,
+                    "amount": amount,
+                    "at": transaction_at,
+                    "reason": reason,
+                    "causes": causes,
+                },
+            )
 
     # ------------------------------------------------------------------
     async def refund(

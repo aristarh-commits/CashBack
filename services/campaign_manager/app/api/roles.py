@@ -25,7 +25,7 @@ from app.db import get_session_dep
 from app.models import RolePermission
 from app.rbac import PERMISSION_KEYS, effective_permissions, require_permission
 from app.schemas import RolePermissionsUpdate
-from app.security import AuthUser, get_current_user, require_role
+from app.security import ROLES, AuthUser, get_current_user, require_role
 
 log = structlog.get_logger("api.roles")
 
@@ -35,9 +35,8 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
-_ROLES = ("ADMIN", "MARKETER", "ANALYST")
 
-# Строки нет (007 сеет все три роли, но таблицу могли почистить) → вставка
+# Строки нет (007 сеет первые три роли, таблицу могли почистить) → вставка
 # патча; есть → слияние под блокировкой строки. Ключи, которых нет в
 # строке, при чтении берутся из дефолтов роли (rbac.effective_permissions).
 _MERGE_PERMISSIONS = (
@@ -68,7 +67,7 @@ async def get_permissions(
     rows = (await session.execute(select(RolePermission))).scalars().all()
     by_role = {r.role: r.permissions for r in rows}
     # Дополняем дефолтами отсутствующие роли/ключи (устойчивость к миграции).
-    return {role: effective_permissions(role, by_role.get(role)) for role in _ROLES}
+    return {role: effective_permissions(role, by_role.get(role)) for role in ROLES}
 
 
 @router.patch(
@@ -78,7 +77,7 @@ async def get_permissions(
 )
 async def update_permissions(
     payload: RolePermissionsUpdate,
-    role: str = Path(..., pattern="^(ADMIN|MARKETER|ANALYST)$"),
+    role: str = Path(..., pattern=f"^({'|'.join(ROLES)})$"),
     current: AuthUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_session_dep),
 ) -> dict[str, bool]:

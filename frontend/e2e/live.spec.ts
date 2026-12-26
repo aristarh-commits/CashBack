@@ -906,6 +906,56 @@ test('правка черновика сохраняет каналы, шкал�
   await expect(page.getByText('Кампания обновлена')).toBeVisible();
 });
 
+// ── Клиенты ─────────────────────────────────────────────────────────────────
+test('клиенты: карточка объясняет, почему не пришёл кэшбэк', async () => {
+  await page.locator('aside >> text=Клиенты').first().click();
+  const number = page.getByPlaceholder(/Номер в банке/);
+  await expect(page.getByRole('button', { name: 'Найти' })).toBeDisabled();
+  await number.fill('  client-777 ');
+  await number.press('Enter');
+
+  const profile = page.getByTestId('customer-profile');
+  await expect(profile.getByText('Согласие отозвано')).toBeVisible();
+  await expect(profile).toContainText('Ждёт выплаты75,00 ₽');
+  await expect(profile).toContainText('Удержим после возвратов40,00 ₽');
+  await expect(profile).toContainText('Отключил категорииРестораны');
+
+  const refusals = page.getByTestId('customer-refusals');
+  await expect(refusals).toContainText('Покупка tx-dead ждёт решения администратора');
+  const refused = refusals.locator('tr', { hasText: 'tx-refused' });
+  await expect(refused).toContainText('Кампания не подходила клиенту');
+  await expect(refused).toContainText('нет согласия на персональные предложения');
+
+  const accruals = page.getByTestId('customer-accruals');
+  await expect(accruals.locator('tr', { hasText: 'tx-pending' })).toContainText('Выплата 01.01.2027');
+  const returned = accruals.locator('tr', { hasText: 'tx-returned' });
+  await expect(returned).toContainText('Покупку вернули');
+  await expect(returned).toContainText('Выплатили 40,00 ₽, разницу удержим из следующих выплат');
+  await expect(page.getByTestId('customer-offers')).toContainText('tx-pending');
+  await expect(page.getByTestId('customer-campaigns')).toContainText('нет согласия на персональные предложения');
+});
+
+test('клиенты: нет такого номера → так и сказано, прежней карточки не видно', async () => {
+  await page.getByPlaceholder(/Номер в банке/).fill('client-000');
+  await page.getByRole('button', { name: 'Найти' }).click();
+  await expect(page.getByText('Клиента с номером «client-000» нет')).toBeVisible();
+  await expect(page.getByTestId('customer-profile')).toHaveCount(0);
+});
+
+test('клиенты: карточка не загрузилась → ошибка, а не «клиента нет»', async () => {
+  const repair = await openWithFailure('Клиенты', '/customers/card');
+  try {
+    await page.getByPlaceholder(/Номер в банке/).fill('client-777');
+    await page.getByRole('button', { name: 'Найти' }).click();
+    await expect(page.getByText('Карточка не загрузилась')).toBeVisible();
+    await expect(page.getByText(/Клиента с номером/)).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByTestId('customer-profile')).toBeVisible();
+});
+
 // ── Операции ────────────────────────────────────────────────────────────────
 test('операции: не загрузились → ошибка, а не «таких покупок нет»', async () => {
   const repair = await openWithFailure('Операции', '/operations');

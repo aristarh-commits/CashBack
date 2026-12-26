@@ -238,6 +238,21 @@ class Transaction:
 
 
 @dataclass(frozen=True)
+class Decision:
+    """What became of a purchase and which offer it was about."""
+
+    outcome: str
+    campaign_id: Optional[str] = None
+    recommendation_id: Optional[str] = None
+    causes: tuple[str, ...] = ()
+
+
+# Nothing to explain: paid (now or before), or there was no offer to pay for —
+# as with nearly every purchase of the bank.
+_NOT_REFUSED = frozenset({"accrued", "duplicate", "no_offer"})
+
+
+@dataclass(frozen=True)
 class Refund:
     refund_id: str
     transaction_id: str
@@ -466,7 +481,22 @@ class TransactionListener:
                 f"transaction_date is in the future: {tx.transaction_at.isoformat()}"
                 " (can be replayed after that time)"
             )
+        decision = await self._decide(tx)
+        if decision.outcome not in _NOT_REFUSED and _is_uuid(tx.user_id):
+            await self._accrual.record_refusal(
+                transaction_id=tx.transaction_id,
+                user_id=tx.user_id,
+                campaign_id=decision.campaign_id,
+                recommendation_id=decision.recommendation_id,
+                mcc=tx.mcc,
+                amount=tx.amount,
+                transaction_at=tx.transaction_at,
+                reason=decision.outcome,
+                causes=list(decision.causes),
+            )
+        return decision.outcome
 
+    async def _decide(self, tx: Transaction) -> Decision:
         # ---- O(1) Redis check -----------------------------------------
         key = self._settings.accepted_offer_key_fmt.format(
             user_id=tx.user_id,
@@ -476,8 +506,8 @@ class TransactionListener:
         if not offer_payload:
             age_s = (datetime.now(UTC) - tx.transaction_at).total_seconds()
             if age_s < self._settings.late_purchase_after_s or not _is_uuid(tx.user_id):
-                return "no_offer"
-            return await self._accrue_by_past_offer(tx) or "no_offer"
+                return Decision("no_offer")
+            return await self._accrue_by_past_offer(tx) or Decision("no_offer")
 
         try:
             offer = json.loads(offer_payload)
@@ -485,24 +515,24 @@ class TransactionListener:
             offer = None
         if not isinstance(offer, dict):
             log.warning("offer_payload_corrupt", key=key)
-            return "bad_offer"
+            return Decision("bad_offer")
         recommendation_id = offer.get("recommendation_id")
         if not recommendation_id:
             # Written before stage C: no offer row to consume — never paid.
             log.warning("legacy_offer_ignored", key=key)
-            return "legacy_offer"
+            return Decision("legacy_offer")
         if not (_is_uuid(recommendation_id) and _is_uuid(offer.get("campaign_id"))):
             log.warning("offer_payload_corrupt", key=key)
-            return "bad_offer"
+            return Decision("bad_offer")
         if not _is_uuid(tx.user_id):
             raise PermanentMessageError(f"user_id is not a UUID: {tx.user_id!r}")
 
-        outcome = await self._accrue(tx, str(recommendation_id), str(offer["campaign_id"]))
-        if outcome == "accepted_after_purchase":
-            return await self._accrue_by_past_offer(tx) or outcome
-        return outcome
+        decision = await self._accrue(tx, str(recommendation_id), str(offer["campaign_id"]))
+        if decision.outcome == "accepted_after_purchase":
+            return await self._accrue_by_past_offer(tx) or decision
+        return decision
 
-    async def _accrue(self, tx: Transaction, recommendation_id: str, campaign_id: str) -> str:
+    async def _accrue(self, tx: Transaction, recommendation_id: str, campaign_id: str) -> Decision:
         result = await self._accrual.accrue(
             user_id=tx.user_id,
             campaign_id=campaign_id,
@@ -512,10 +542,15 @@ class TransactionListener:
             amount=tx.amount,
             transaction_at=tx.transaction_at,
         )
-        return "accrued" if result.accrued else result.skipped_reason
+        return Decision(
+            "accrued" if result.accrued else str(result.skipped_reason),
+            campaign_id,
+            recommendation_id,
+            tuple(result.metadata.get("causes", ())),
+        )
 
-    async def _accrue_by_past_offer(self, tx: Transaction) -> Optional[str]:
-        """Outcome under the offer that covered the purchase; ``None`` — there
+    async def _accrue_by_past_offer(self, tx: Transaction) -> Optional[Decision]:
+        """Decision under the offer that covered the purchase; ``None`` — there
         was none."""
         found = await self._accrual.find_offer(
             user_id=tx.user_id, mcc=tx.mcc, transaction_at=tx.transaction_at
@@ -524,15 +559,15 @@ class TransactionListener:
         if found is None:
             return None
         recommendation_id, campaign_id = found
-        outcome = await self._accrue(tx, recommendation_id, campaign_id)
+        decision = await self._accrue(tx, recommendation_id, campaign_id)
         log.info(
             "late_purchase",
             transaction_id=tx.transaction_id,
             recommendation_id=recommendation_id,
             transaction_at=tx.transaction_at.isoformat(),
-            outcome=outcome,
+            outcome=decision.outcome,
         )
-        return outcome
+        return decision
 
     async def _handle(self, msg: Any) -> str:
         """Outcome of ``msg``; a permanent failure and one unexpected too many

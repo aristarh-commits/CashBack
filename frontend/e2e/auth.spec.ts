@@ -401,6 +401,24 @@ test('ML-объяснения: campaign_manager /ml/explain, в recommendation_a
   ]));
 });
 
+// ── Поддержка: карточка клиента и ничего больше ─────────────────────────────
+test('поддержка после входа видит только «Клиенты», лишнего не запрашивает', async ({ browser }) => {
+  const page = await openApp(browser);
+  const calls = recordApi(page);
+  await loginAs(page, STUB_USERS.support);
+  await expect(page.getByPlaceholder(/Номер в банке/)).toBeVisible();
+  await expect(page.locator('aside').getByText('Клиенты')).toBeVisible();
+  for (const closed of ['Дашборд', 'Кампании', 'Аналитика', 'Операции', 'Пользователи']) {
+    await expect(page.locator('aside').getByText(closed)).toHaveCount(0);
+  }
+  await page.getByPlaceholder(/Номер в банке/).fill('client-777');
+  await page.getByRole('button', { name: 'Найти' }).click();
+  await expect(page.getByTestId('customer-profile').getByText('client-777')).toBeVisible();
+  expect(calls).toContain('GET /customers/card');
+  expect(calls.filter(c => /\/(campaigns|analytics|operations|ml|events)/.test(c))).toEqual([]);
+  await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
+});
+
 // ── Пользователи: правила для ADMIN-аккаунтов ────────────────────────────────
 test('делегированное право users не даёт трогать ADMIN и матрицу прав', async ({ browser }) => {
   await stubControl('role-permissions/MARKETER', { users: true });
@@ -422,7 +440,7 @@ test('делегированное право users не даёт трогать
     await expect(adminRow.locator('button[title="Редактировать"]')).toHaveCount(0);
     await expect(adminRow.locator('button[title="Удалить"]')).toHaveCount(0);
     const analystRow = page.locator('tr', { hasText: STUB_USERS.analyst.email });
-    await expect(analystRow.locator('select option')).toHaveText(['Маркетолог', 'Аналитик']);
+    await expect(analystRow.locator('select option')).toHaveText(['Маркетолог', 'Аналитик', 'Поддержка']);
 
     await page.getByRole('button', { name: /Добавить/ }).click();
     const modal = page.locator('div', { hasText: /^Добавить пользователя/ }).last();

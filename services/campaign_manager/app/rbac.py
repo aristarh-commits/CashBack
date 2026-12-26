@@ -39,13 +39,20 @@ PERMISSION_KEYS = (
     "campaigns_edit",
     "campaigns_delete",
     "analytics",
+    "customers",
     "users",
 )
 
 _ALL = {k: True for k in PERMISSION_KEYS}
 DEFAULT_PERMISSIONS: dict[str, dict[str, bool]] = {
     "ADMIN": dict(_ALL),
-    "MARKETER": {**_ALL, "campaigns_delete": False, "analytics": False, "users": False},
+    "MARKETER": {
+        **_ALL,
+        "campaigns_delete": False,
+        "analytics": False,
+        "customers": False,
+        "users": False,
+    },
     "ANALYST": {
         "dashboard": True,
         "campaigns_view": True,
@@ -53,8 +60,11 @@ DEFAULT_PERMISSIONS: dict[str, dict[str, bool]] = {
         "campaigns_edit": False,
         "campaigns_delete": False,
         "analytics": True,
+        "customers": False,
         "users": False,
     },
+    # Поддержка: карточка клиента (личные данные) и ничего больше.
+    "SUPPORT": {**dict.fromkeys(PERMISSION_KEYS, False), "customers": True},
 }
 
 

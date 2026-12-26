@@ -472,6 +472,23 @@ export interface paths {
         patch: operations["patch_status_campaigns__campaign_id__status_patch"];
         trace?: never;
     };
+    "/customers/card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Customer Card */
+        get: operations["customer_card_customers_card_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events/stream": {
         parameters: {
             query?: never;
@@ -1487,6 +1504,171 @@ export interface components {
             period: number;
             /** Retention */
             retention: number;
+        };
+        /** CustomerAccrual */
+        CustomerAccrual: {
+            /** Amount */
+            amount: string;
+            /** Campaign Name */
+            campaign_name: string;
+            /** Cashback */
+            cashback: string;
+            /** Last Refund At */
+            last_refund_at?: string | null;
+            /** Mcc Code */
+            mcc_code: string;
+            /** Paid Amount */
+            paid_amount?: string | null;
+            /** Payout Date */
+            payout_date?: string | null;
+            /**
+             * Purchased At
+             * Format: date-time
+             */
+            purchased_at: string;
+            /** Refunded Amount */
+            refunded_amount: string;
+            /** Refunded Cashback */
+            refunded_cashback: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PENDING" | "PAID" | "CANCELLED";
+            /** Transaction Id */
+            transaction_id: string;
+        };
+        /** CustomerCampaign */
+        CustomerCampaign: {
+            /**
+             * Campaign Id
+             * Format: uuid
+             */
+            campaign_id: string;
+            /** Causes */
+            causes: string[];
+            /** Name */
+            name: string;
+        };
+        /** CustomerCard */
+        CustomerCard: {
+            /** Accruals */
+            accruals: components["schemas"]["CustomerAccrual"][];
+            /** Campaigns */
+            campaigns: components["schemas"]["CustomerCampaign"][];
+            /** Consent */
+            consent?: ("GRANTED" | "REVOKED" | "PENDING") | null;
+            /** Consent At */
+            consent_at?: string | null;
+            /** Excluded Mcc */
+            excluded_mcc: string[];
+            /** External Id */
+            external_id: string;
+            money: components["schemas"]["CustomerMoney"];
+            /** Offers */
+            offers: components["schemas"]["CustomerOffer"][];
+            /** Refusals */
+            refusals: components["schemas"]["CustomerRefusal"][];
+            /**
+             * Registered At
+             * Format: date-time
+             */
+            registered_at: string;
+            /** Rfm Score */
+            rfm_score?: number | null;
+            /** Rows Shown */
+            rows_shown: number;
+            /** Segment */
+            segment?: string | null;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+            /** Waiting */
+            waiting: components["schemas"]["CustomerWaiting"][];
+        };
+        /** CustomerMoney */
+        CustomerMoney: {
+            /** Paid */
+            paid: string;
+            /** Pending */
+            pending: string;
+            /** Refund Debt */
+            refund_debt: string;
+        };
+        /** CustomerOffer */
+        CustomerOffer: {
+            /** Campaign Name */
+            campaign_name: string;
+            /** Cashback Rate */
+            cashback_rate: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Offered At
+             * Format: date-time
+             */
+            offered_at: string;
+            /**
+             * Recommendation Id
+             * Format: uuid
+             */
+            recommendation_id: string;
+            /** Responded At */
+            responded_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PENDING" | "ACCEPTED" | "DECLINED" | "EXPIRED" | "SNOOZE";
+            /** Used By */
+            used_by?: string | null;
+        };
+        /** CustomerRefusal */
+        CustomerRefusal: {
+            /** Amount */
+            amount: string;
+            /** Campaign Name */
+            campaign_name?: string | null;
+            /** Causes */
+            causes: string[];
+            /** Code */
+            code: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Purchased At
+             * Format: date-time
+             */
+            purchased_at: string;
+            /** Reason */
+            reason: string;
+            /** Transaction Id */
+            transaction_id: string;
+        };
+        /**
+         * CustomerWaiting
+         * @description Покупка, которую разбирают на странице «Операции».
+         */
+        CustomerWaiting: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "unpaid" | "dead_letter";
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Transaction Id */
+            transaction_id?: string | null;
         };
         /** DailyTrendPoint */
         DailyTrendPoint: {
@@ -2917,6 +3099,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    customer_card_customers_card_get: {
+        parameters: {
+            query: {
+                number: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerCard"];
                 };
             };
             /** @description Validation Error */

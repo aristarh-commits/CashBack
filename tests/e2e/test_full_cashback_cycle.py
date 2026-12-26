@@ -660,6 +660,26 @@ async def test_full_cashback_cycle():
             assert message["transaction_id"] == purchase["transaction_id"]
             assert Decimal(message["cancelled_cashback"]) == expected, message
             assert Decimal(message["to_withhold"]) == 0, message
+
+            # ----------------------------------------------------------
+            # Step 12 — support opens the customer card: the returned
+            # purchase, and why the one below the minimum was not paid
+            # ----------------------------------------------------------
+            card = await http.get(
+                f"{CAMPAIGN_API}/customers/card", params={"number": user_id}, headers=auth
+            )
+            assert card.status_code == 200, card.text
+            [row] = card.json()["accruals"]
+            assert (row["transaction_id"], row["status"]) == (
+                purchase["transaction_id"],
+                "CANCELLED",
+            ), row
+            [refusal] = card.json()["refusals"]
+            assert (refusal["transaction_id"], refusal["code"], refusal["causes"]) == (
+                small["transaction_id"],
+                "not_eligible",
+                ["сумма меньше минимальной"],
+            ), refusal
         finally:
             # A leftover ACTIVE test campaign would take over every popular
             # MCC in the stack's recommendations — complete it.

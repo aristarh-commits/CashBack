@@ -64,7 +64,7 @@ def test_get_permissions_defaults_when_table_empty(client, auth):
     r = client.get("/roles/permissions", headers=auth("ADMIN"))
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"ADMIN", "MARKETER", "ANALYST"}
+    assert set(body) == {"ADMIN", "MARKETER", "ANALYST", "SUPPORT"}
     for role, perms in body.items():
         assert set(perms) == set(PERMISSION_KEYS)
         assert perms == {k: DEFAULT_PERMISSIONS[role].get(k, False) for k in PERMISSION_KEYS}

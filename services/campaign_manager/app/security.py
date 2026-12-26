@@ -43,7 +43,7 @@ from app.models import AdminUser
 log = structlog.get_logger("security")
 
 ALGORITHM = "HS256"
-ROLES = ("ADMIN", "MARKETER", "ANALYST")
+ROLES = ("ADMIN", "MARKETER", "ANALYST", "SUPPORT")
 
 ISSUER = "cashback-campaign-manager"
 ADMIN_AUDIENCE = "cashback-admin"

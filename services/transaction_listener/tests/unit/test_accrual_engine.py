@@ -120,6 +120,8 @@ class FakeConn:
             return FakeResult(Row(campaign_id=CAMPAIGN))
         if stmt is mod._ELIGIBLE_SQL:
             return FakeResult(None if self.missing_eligible else w.eligible)
+        if stmt is mod._REFUSALS_SQL:
+            return FakeResult(["consent", "budget"])
         if stmt is mod._CASHBACK_SQL:
             return FakeResult(w.cashback)
         if stmt is mod._INSERT_ACCRUAL_SQL:
@@ -430,7 +432,9 @@ async def test_campaign_that_is_not_eligible_is_not_paid():
     result = await accrue(engine)
 
     assert result.skipped_reason == "not_eligible"
-    assert conn.statements()[-1] is mod._ELIGIBLE_SQL
+    assert result.metadata["causes"] == ["consent", "budget"]
+    assert conn.statements()[-2:] == [mod._ELIGIBLE_SQL, mod._REFUSALS_SQL]
+    assert conn.params(mod._REFUSALS_SQL) == conn.params(mod._ELIGIBLE_SQL)
     assert redis.evals == [] and outbox.sent == []
 
 

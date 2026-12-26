@@ -398,3 +398,41 @@ export function Toast({ message, type = "success", onClose }: {
     </div>
   );
 }
+
+// ── Разделы страниц «Операции» и «Клиенты» ────────────────────────────────────
+export function Pill({ children, tone }: { children: ReactNode; tone: "ok" | "warn" | "bad" | "idle" }) {
+  const c = {
+    ok:   { bg: "oklch(0.93 0.06 160)", color: "oklch(0.35 0.15 160)" },
+    warn: { bg: "#fef3c7", color: "#92400e" },
+    bad:  { bg: "#fee2e2", color: "#991b1b" },
+    idle: { bg: "#f1f5f9", color: "#64748b" },
+  }[tone];
+  return (
+    <span style={{
+      display: "inline-flex", padding: "3px 10px", borderRadius: 20, fontSize: 11, fontWeight: 700,
+      background: c.bg, color: c.color, whiteSpace: "nowrap",
+    }}>{children}</span>
+  );
+}
+
+/** Раздел страницы: заголовок, счётчик, пояснение и содержимое. */
+export function Section({ title, about, count, children, action, testid }: {
+  title: string; about: string; count?: number; children: ReactNode; action?: ReactNode; testid: string;
+}) {
+  return (
+    <div data-testid={testid}>
+    <Card style={{ padding: 24 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "#0d1929" }}>
+            {title}{count !== undefined && <span style={{ color: "#8896a8", fontWeight: 600 }}> · {count}</span>}
+          </div>
+          <div style={{ fontSize: 12, color: "#8896a8", marginTop: 4, maxWidth: 760 }}>{about}</div>
+        </div>
+        {action}
+      </div>
+      {children}
+    </Card>
+    </div>
+  );
+}

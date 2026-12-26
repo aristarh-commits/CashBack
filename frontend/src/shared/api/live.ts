@@ -13,6 +13,7 @@ import { campaignApi, campaignKeys } from '@/features/campaigns/api/campaignApi'
 import { analyticsApi } from '@/features/analytics/api/analyticsApi';
 import { authApi, initialsOf, rolesApi, toUiRole, type AdminRole, type AdminUser } from '@/features/auth/api/authApi';
 import { abApi, abKeys } from '@/features/ab-testing/api/abApi';
+import { customersApi, customersKeys } from '@/features/customers/api/customersApi';
 import { operationsApi, operationsKeys } from '@/features/operations/api/operationsApi';
 import { recommendationsApi } from '@/features/recommendations/api/recommendationsApi';
 import { campaignClient, httpStatus } from '@/shared/api/client';
@@ -346,6 +347,19 @@ export function useExperimentOps() {
   return { create, setStatus };
 }
 
+// ── Клиенты ─────────────────────────────────────────────────────────────────
+
+export function useCustomerCard(number: string, enabled: boolean) {
+  return useQuery({
+    queryKey: customersKeys.card(number),
+    queryFn: () => customersApi.card(number),
+    enabled: enabled && number !== '',
+    retry: (failures, error) => httpStatus(error) !== 404 && failures < 1,
+    staleTime: 0,
+    gcTime: 0, // личные данные: ушли со страницы — карточки в памяти нет
+  });
+}
+
 // ── Операции ────────────────────────────────────────────────────────────────
 
 export function useOperations(enabled: boolean) {
@@ -551,7 +565,7 @@ export interface UiAdminUser {
   id: string;
   name: string;
   email: string;
-  role: 'admin' | 'marketer' | 'analyst';
+  role: Lowercase<AdminRole>;
   avatar: string;
   lastLogin: string;
   isActive: boolean;
