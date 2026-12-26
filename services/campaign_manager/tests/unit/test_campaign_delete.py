@@ -126,7 +126,7 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
         return_reason=None,
         archived_at="2026-01-15T00:00:00Z",
     )
-    session = ScriptedSession((cid,), [("5411", None)], rows={cid: row})
+    session = ScriptedSession((cid,), [("5411", None)], [], rows={cid: row})
     resp = await archive_campaign(cid, session=session)
     assert resp.archived_at is not None and resp.mcc_codes == ["5411"]
     update = sql(session.statements[0])

@@ -162,6 +162,21 @@ def launch(**known):
             "submitted_at": None, "approved_by_name": None, "approved_at": None,
             "return_reason": None, **known}
 
+
+def campaign_change(c, user_id, name, **new):
+    """CampaignChange: запрос на пополнение или продление, решения ещё нет."""
+    return {"change_id": str(uuid.uuid4()), "status": "PENDING",
+            "budget_from": c["budget_total"], "budget_to": None,
+            "end_from": c["end_date"], "end_to": None,
+            "requested_by": user_id, "requested_by_name": name,
+            "requested_at": iso(datetime.now(UTC)),
+            "decided_by_name": None, "decided_at": None, "reason": None, **new}
+
+
+def offers_stopped(c):
+    return float(c["budget_spent"]) >= 0.9 * float(c["budget_total"])
+
+
 # Поля визарда (фаза 22): дневной лимит, авто-пауза, RFM, автор,
 # per-категорийные мин. суммы. Нормализуем сид-кампании к новой схеме.
 for _c in CAMPAIGNS:
@@ -173,10 +188,11 @@ for _c in CAMPAIGNS:
     _c.setdefault("rfm_min", 1)
     _c.setdefault("rfm_max", 5)
     _c.setdefault("control_share", "0.10")
-    _c.setdefault("offers_stopped", float(_c["budget_spent"]) >= 0.9 * float(_c["budget_total"]))
+    _c.setdefault("offers_stopped", offers_stopped(_c))
     _c.setdefault("created_by", None)
     _c.setdefault("archived_at", None)
     _c.setdefault("launch", launch())
+    _c.setdefault("changes", [])
     _c.setdefault("min_tx_amounts", {
         code: _c["min_transaction_amount"]
         for code in _c["mcc_codes"]
@@ -925,6 +941,9 @@ ROUTE_REQUIREMENTS = [
     ("PATCH", rf"/campaigns/{_UUID}(/status)?", "campaigns_edit"),
     ("POST", rf"/campaigns/{_UUID}/submit", "campaigns_edit"),
     ("POST", rf"/campaigns/{_UUID}/(approve|return)", "campaigns_approve"),
+    ("POST", rf"/campaigns/{_UUID}/changes", "campaigns_edit"),
+    ("DELETE", rf"/campaigns/{_UUID}/changes/{_UUID}", "campaigns_edit"),
+    ("POST", rf"/campaigns/{_UUID}/changes/{_UUID}/(approve|reject)", "campaigns_approve"),
     ("DELETE", rf"/campaigns/{_UUID}", "campaigns_delete"),
     ("POST", rf"/campaigns/{_UUID}/archive", "campaigns_delete"),
     ("GET", r"/analytics/[^/]+", "analytics"),
@@ -1258,6 +1277,12 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/(submit|approve|return)", p)
         if m:
             return self._launch_campaign(m.group(1), m.group(2), user)
+        m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/changes", p)
+        if m:
+            return self._request_change(m.group(1), user)
+        m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/changes/([0-9a-f-]{36})/(approve|reject)", p)
+        if m:
+            return self._decide_change(*m.groups(), user)
         return self._send(404, {"detail": "not found"})
 
     def _operations(self):
@@ -1391,6 +1416,58 @@ class Handler(BaseHTTPRequestHandler):
         c["launch"] = {**now, "approved_by_name": user["full_name"],
                        "approved_at": iso(datetime.now(UTC))}
         return self._send(200, status_action_response(c, "DRAFT", "activate"))
+
+    def _still_runs(self, c):
+        """Отказ, если кампанию уже не пополнить и не продлить."""
+        if c["status"] not in ("ACTIVE", "PAUSED") or c["archived_at"]:
+            return f"only a running campaign is topped up or extended (status={c['status']})"
+        return CAMPAIGN_ENDED if parse_dt(c["end_date"]) <= datetime.now(UTC) else None
+
+    def _request_change(self, campaign_id, user):
+        c = next((x for x in CAMPAIGNS if x["campaign_id"] == campaign_id), None)
+        if c is None:
+            return self._send(404, {"detail": "campaign not found"})
+        body = self._read_body()
+        budget, end = body.get("budget_total"), body.get("end_date")
+        if problem := self._still_runs(c):
+            return self._send(409, {"detail": problem})
+        if any(ch["status"] == "PENDING" for ch in c["changes"]):
+            return self._send(409, {"detail": "a change is already waiting for approval"})
+        if budget is None and end is None:
+            return self._send(422, {"detail": "budget_total or end_date is required"})
+        if budget is not None and float(budget) <= float(c["budget_total"]):
+            return self._send(422, {"detail": "budget_total can only grow"})
+        if end is not None and parse_dt(end) <= parse_dt(c["end_date"]):
+            return self._send(422, {"detail": "end_date can only move later"})
+        c["changes"].insert(0, campaign_change(
+            c, user["user_id"], user["full_name"], budget_to=budget, end_to=end))
+        return self._send(201, c)
+
+    def _decide_change(self, campaign_id, change_id, decision, user):
+        c = next((x for x in CAMPAIGNS if x["campaign_id"] == campaign_id), None)
+        if c is None:
+            return self._send(404, {"detail": "campaign not found"})
+        body = self._read_body() if decision == "reject" else {}
+        change = next((x for x in c["changes"] if x["change_id"] == change_id), None)
+        if change is None:
+            return self._send(404, {"detail": "change not found"})
+        if change["status"] != "PENDING":
+            return self._send(
+                409, {"detail": f"the change is already decided (status={change['status']})"})
+        if decision == "approve":
+            if change["requested_by"] == user["user_id"]:
+                return self._forbidden(
+                    "you requested this change — another employee has to approve it")
+            if problem := self._still_runs(c):
+                return self._send(409, {"detail": problem})
+            c["budget_total"] = change["budget_to"] or c["budget_total"]
+            c["end_date"] = change["end_to"] or c["end_date"]
+            c["offers_stopped"] = offers_stopped(c)
+        change.update(
+            status={"approve": "APPROVED", "reject": "REJECTED", "withdraw": "WITHDRAWN"}[decision],
+            decided_by_name=user["full_name"], decided_at=iso(datetime.now(UTC)),
+            reason=body["reason"].strip() if decision == "reject" else None)
+        return self._send(200, c)
 
     def _client_ip(self):
         return self.client_address[0]
@@ -1549,6 +1626,7 @@ class Handler(BaseHTTPRequestHandler):
             "created_by": user["user_id"],
             "archived_at": None,
             "launch": launch(author=user["full_name"]),
+            "changes": [],
             "min_tx_amounts": {
                 code: str((body.get("min_tx_amounts") or {}).get(
                     code, body.get("min_transaction_amount")))
@@ -1712,6 +1790,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/auth/users/([0-9a-f-]{36})/code", p)
         if m:
             return self._reset_login_code(actor, m.group(1))
+        m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/changes/([0-9a-f-]{36})", p)
+        if m:
+            return self._decide_change(m.group(1), m.group(2), "withdraw", actor)
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})", p)
         if m:
             c = next((x for x in CAMPAIGNS if x["campaign_id"] == m.group(1)), None)

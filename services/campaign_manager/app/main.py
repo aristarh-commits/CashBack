@@ -19,6 +19,7 @@ from app.api import (
     ab_testing,
     analytics,
     auth,
+    campaign_changes,
     campaigns,
     customers,
     events,
@@ -197,6 +198,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(campaigns.router)
+    app.include_router(campaign_changes.router)
     app.include_router(analytics.router)
     app.include_router(ab_testing.router)
     app.include_router(ml_limits.router)

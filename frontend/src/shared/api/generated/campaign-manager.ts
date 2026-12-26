@@ -429,9 +429,8 @@ export interface paths {
         head?: never;
         /**
          * Update Campaign
-         * @description Edit campaign fields. Only DRAFT campaigns are mutable — everything
-         *     после активации меняется исключительно через FSM-переходы статуса,
-         *     чтобы не ломать аудит и уже начисленный кэшбэк. Отправку на запуск
+         * @description Поля черновика. У запущенной кампании меняется только статус, а бюджет и
+         *     срок — в большую сторону и вдвоём (``POST …/changes``). Отправку на запуск
          *     правка отменяет: подтверждать будут новый вариант.
          */
         patch: operations["update_campaign_campaigns__campaign_id__patch"];
@@ -505,6 +504,87 @@ export interface paths {
         get: operations["campaign_budget_campaigns__campaign_id__budget_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Change
+         * @description Запросить пополнение или продление. Кампания пока работает как работала.
+         */
+        post: operations["request_change_campaigns__campaign_id__changes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/changes/{change_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Withdraw Change
+         * @description Отозвать запрос, пока по нему нет решения.
+         */
+        delete: operations["withdraw_change_campaigns__campaign_id__changes__change_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/changes/{change_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Change
+         * @description Подтвердить: новый бюджет и срок действуют сразу. Тому, кто запросил, — 403,
+         *     даже администратору; в БД это же держит ``ck_campaign_change_two_people``.
+         */
+        post: operations["approve_change_campaigns__campaign_id__changes__change_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/changes/{change_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Change
+         * @description Отклонить с причиной: бюджет и срок остаются прежними.
+         */
+        post: operations["reject_change_campaigns__campaign_id__changes__change_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1305,6 +1385,66 @@ export interface components {
             spent_today: string;
         };
         /**
+         * CampaignChange
+         * @description Пополнение бюджета или продление срока запущенной кампании.
+         *
+         *     ``budget_to`` и ``end_to`` null — не меняется. ``reason`` — почему отклонили.
+         */
+        CampaignChange: {
+            /** Budget From */
+            budget_from: string;
+            /** Budget To */
+            budget_to?: string | null;
+            /**
+             * Change Id
+             * Format: uuid
+             */
+            change_id: string;
+            /** Decided At */
+            decided_at?: string | null;
+            /** Decided By Name */
+            decided_by_name?: string | null;
+            /**
+             * End From
+             * Format: date-time
+             */
+            end_from: string;
+            /** End To */
+            end_to?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Requested At
+             * Format: date-time
+             */
+            requested_at: string;
+            /** Requested By */
+            requested_by?: string | null;
+            /** Requested By Name */
+            requested_by_name?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
+        };
+        /** CampaignChangeRejection */
+        CampaignChangeRejection: {
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * CampaignChangeRequest
+         * @description Больше бюджета, позже конец или то и другое. Остальные условия запущенной
+         *     кампании не меняются: лишнее поле — 422, а не молчаливый пропуск.
+         */
+        CampaignChangeRequest: {
+            /** Budget Total */
+            budget_total?: number | string | null;
+            /** End Date */
+            end_date?: string | null;
+        };
+        /**
          * CampaignCreate
          * @description Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой
          *     итоговое состояние черновика (``merged_draft``), своих правил у него нет.
@@ -1493,6 +1633,8 @@ export interface components {
             campaign_id: string;
             /** Cashback Rate */
             cashback_rate: string;
+            /** Changes */
+            changes?: components["schemas"]["CampaignChange"][];
             /**
              * Control Share
              * @default 0
@@ -3442,6 +3584,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CampaignBudget"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_change_campaigns__campaign_id__changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_change_campaigns__campaign_id__changes__change_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_change_campaigns__campaign_id__changes__change_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_change_campaigns__campaign_id__changes__change_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignChangeRejection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
                 };
             };
             /** @description Validation Error */

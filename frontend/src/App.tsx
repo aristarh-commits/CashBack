@@ -3,10 +3,10 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { Toaster, toast } from "sonner";
 
 import {
-  ReferenceContext, type CampaignOps, type CurrentUser, type LiveMlLimits,
-  type LiveUsersOps, type Permissions, type Role,
+  ReferenceContext, type CampaignOps, type ChangeDecision, type CurrentUser,
+  type LiveMlLimits, type LiveUsersOps, type Permissions, type Role,
 } from "./shared/model";
-import type { CampaignForm, UiCampaign } from "./shared/api/adapters";
+import type { CampaignForm, UiCampaign, UiChange, UiChangeRequest } from "./shared/api/adapters";
 import { AppShell } from "./components/cashback/Layout";
 import { LiveStatus } from "./components/cashback/UI";
 import Dashboard from "./components/cashback/pages/Dashboard";
@@ -355,6 +355,49 @@ function AppContent() {
     }
   }
 
+  async function requestChange(c: UiCampaign, change: UiChangeRequest): Promise<boolean> {
+    if (!isLive) {
+      patchDemo(c.id, x => ({ changes: [{
+        id: crypto.randomUUID(), status: "pending",
+        budgetFrom: x.budget, budgetTo: change.budget ?? null,
+        endFrom: x.endDate, endTo: change.endDate ?? null,
+        requestedBy: demoUser.id, requestedByName: demoUser.name,
+        requestedAt: new Date().toISOString(), decidedByName: null, decidedAt: null, reason: null,
+      }, ...(x.changes ?? [])] }));
+      return true;
+    }
+    try {
+      await ops.requestChange.mutateAsync({ id: String(c.id), change });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function decideChange(
+    c: UiCampaign, change: UiChange, decision: ChangeDecision,
+  ): Promise<boolean> {
+    if (!isLive) {
+      const status = ({ approve: "approved", reject: "rejected", withdraw: "withdrawn" } as const)[decision.kind];
+      patchDemo(c.id, x => ({
+        ...(status === "approved" && {
+          budget: change.budgetTo ?? x.budget, endDate: change.endTo ?? x.endDate,
+        }),
+        changes: x.changes?.map(ch => ch.id !== change.id ? ch : {
+          ...ch, status, decidedByName: demoUser.name, decidedAt: new Date().toISOString(),
+          reason: decision.kind === "reject" ? decision.reason : null,
+        }),
+      }));
+      return true;
+    }
+    try {
+      await ops.decideChange.mutateAsync({ id: String(c.id), changeId: change.id, decision });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function changeStatus(
     id: UiCampaign["id"], newStatus: UiCampaign["status"],
   ): ReturnType<CampaignOps["changeStatus"]> {
@@ -406,6 +449,8 @@ function AppContent() {
     submit: submitCampaign,
     approve: approveCampaign,
     sendBack: sendBackCampaign,
+    requestChange,
+    decideChange,
     changeStatus,
     remove: deleteCampaign,
     archive: archiveCampaign,

@@ -33,6 +33,7 @@ import {
   audienceFilters,
   campaignFromApi,
   campaignToPayload,
+  changeToPayload,
   channelsFromApi,
   explanationFromApi,
   funnelFromApi,
@@ -44,12 +45,14 @@ import {
   trendFromApi,
   type CampaignForm,
   type UiCampaign,
+  type UiChangeRequest,
   type UiExplanation,
   type UiFunnelStage,
   type UiKpis,
   type UiMatrix,
   type UiMlLimits,
 } from '@/shared/api/adapters';
+import type { ChangeDecision } from '@/shared/model';
 
 // ── Health (без интерцепторов — не спамит тостами в демо-режиме) ────────────
 const quiet = axios.create({ timeout: 3000 });
@@ -204,6 +207,21 @@ export function useCampaignOps() {
       campaignApi.sendBack(id, submittedAt, reason),
     onSettled: invalidate,
   });
+  const requestChange = useMutation({
+    mutationFn: ({ id, change }: { id: string; change: UiChangeRequest }) =>
+      campaignApi.requestChange(id, changeToPayload(change)),
+    onSettled: invalidate,
+  });
+  const decideChange = useMutation({
+    mutationFn: ({ id, changeId, decision }: {
+      id: string; changeId: string; decision: ChangeDecision;
+    }) => decision.kind === 'reject'
+      ? campaignApi.rejectChange(id, changeId, decision.reason)
+      : decision.kind === 'approve'
+        ? campaignApi.approveChange(id, changeId)
+        : campaignApi.withdrawChange(id, changeId),
+    onSettled: invalidate,
+  });
   const remove = useMutation({
     mutationFn: (id: string) => campaignApi.remove(id),
     onSuccess: invalidate,
@@ -212,7 +230,10 @@ export function useCampaignOps() {
     mutationFn: (id: string) => campaignApi.archive(id),
     onSuccess: invalidate,
   });
-  return { create, update, setStatus, submit, approve, sendBack, remove, archive, invalidate };
+  return {
+    create, update, setStatus, submit, approve, sendBack, requestChange, decideChange,
+    remove, archive, invalidate,
+  };
 }
 
 /** UI-статус → FSM-действие бэкенда. */

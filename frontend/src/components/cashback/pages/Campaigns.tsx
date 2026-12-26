@@ -3,11 +3,11 @@ import type { ReactNode } from "react";
 import { Button, Input, ProgressBar, StatusBadge, Toast } from "../UI";
 import { Icon } from "../Icon";
 import { effectSummary } from "../uiFormat";
-import type { CampaignForm, UiCampaign } from "@/shared/api/adapters";
+import type { CampaignForm, UiCampaign, UiChange, UiChangeRequest } from "@/shared/api/adapters";
 import { useAudienceEstimate } from "@/shared/api/live";
 import type { AudienceEstimate } from "@/shared/api/types";
 import {
-  useReferenceData, type CampaignOps, type CurrentUser, type MccOption,
+  useReferenceData, type CampaignOps, type ChangeDecision, type CurrentUser, type MccOption,
   type SegmentOption, type ToastMessage,
 } from "@/shared/model";
 
@@ -30,6 +30,15 @@ const fmtMoment = (iso: string) => new Date(iso).toLocaleString("ru", {
 });
 /** Черновик отправлен на запуск и ждёт подтверждения другого сотрудника. */
 const awaitsLaunch = (c: UiCampaign) => c.status === "draft" && !!c.launch?.submittedAt;
+/** Запущена и ещё не завершена: бюджет можно пополнить, срок — продлить. */
+const isRunning = (c: UiCampaign) => (c.status === "active" || c.status === "paused") && !c.archivedAt;
+/** Запрос на пополнение или продление, по которому нет решения. */
+const pendingChange = (c: UiCampaign) =>
+  (isRunning(c) ? c.changes?.find(ch => ch.status === "pending") : undefined);
+const changeSummary = (ch: UiChange) => [
+  ch.budgetTo !== null && `бюджет ${fmtRub(ch.budgetFrom)} → ${fmtRub(ch.budgetTo)}`,
+  ch.endTo !== null && `окончание ${fmtDay(ch.endFrom)} → ${fmtDay(ch.endTo)}`,
+].filter(Boolean).join(", ");
 /** Идёт, но новых предложений не делает: остался запас бюджета для принятых. */
 const offersStopped = (c: UiCampaign) => c.status === "active" && !c.archivedAt && !!c.offersStopped;
 /** Доля бюджета, %: у кампании без бюджета — 0, а не NaN. */
@@ -59,11 +68,13 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
     { id: "active", label: "Активные" },
     { id: "paused", label: "Приостановленные" },
     { id: "draft", label: "Черновики" },
-    { id: "waiting", label: "Ждут запуска" },
+    { id: "waiting", label: "Ждут решения" },
     { id: "completed", label: "Завершённые" },
   ];
+  // Работающая кампания с запросом на изменение — и в своей вкладке, и в «Ждут решения».
   const inTab = (c: UiCampaign, tab: string) =>
-    tab === "all" || (awaitsLaunch(c) ? "waiting" : c.status) === tab;
+    tab === "all" || (tab === "waiting" ? awaitsLaunch(c) || !!pendingChange(c)
+      : c.status === tab && !awaitsLaunch(c));
 
   const filtered = campaigns.filter(c => {
     const matchStatus = inTab(c, filter);
@@ -124,6 +135,21 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
 
   async function handleSendBack(c: UiCampaign, reason: string) {
     if (await ops.sendBack(c, reason)) setToast({ msg: "Кампания возвращена на доработку", type: "info" });
+  }
+
+  async function handleRequestChange(c: UiCampaign, change: UiChangeRequest) {
+    const asked = await ops.requestChange(c, change);
+    if (asked) setToast({ msg: "Изменение отправлено на подтверждение", type: "success" });
+    return asked;
+  }
+
+  async function handleDecideChange(c: UiCampaign, change: UiChange, decision: ChangeDecision) {
+    if (!(await ops.decideChange(c, change, decision))) return;
+    setToast({
+      approve: { msg: "Изменение подтверждено и уже действует", type: "success" } as const,
+      reject: { msg: "Изменение отклонено", type: "info" } as const,
+      withdraw: { msg: "Запрос отозван", type: "info" } as const,
+    }[decision.kind]);
   }
 
   async function handleDelete(id: UiCampaign["id"]) {
@@ -213,6 +239,8 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
           onSubmit={handleSubmit}
           onApprove={handleApprove}
           onSendBack={handleSendBack}
+          onRequestChange={handleRequestChange}
+          onDecideChange={handleDecideChange}
           onDelete={handleDelete}
           onArchive={handleArchive}
           currentUser={currentUser}
@@ -265,6 +293,7 @@ function CampaignBadges({ campaign: c }: { campaign: UiCampaign }) {
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
       <StatusBadge status={c.status} />
       {awaitsLaunch(c) && <Badge background="#ffedd5" color="#c2410c">Ждёт запуска</Badge>}
+      {pendingChange(c) && <Badge background="#ffedd5" color="#c2410c">Ждёт решения</Badge>}
       {offersStopped(c) && <Badge background="#ffedd5" color="#c2410c">Бюджет на исходе</Badge>}
       {c.archivedAt && <Badge background="#e2e8f0" color="#475569">В архиве</Badge>}
     </div>
@@ -357,6 +386,16 @@ function CampaignEffectBlock({ campaign: c }: { campaign: UiCampaign }) {
   );
 }
 
+/** Чего кампания ждёт от сотрудников. */
+function Notice({ testId, children }: { testId: string; children: ReactNode }) {
+  return (
+    <div data-testid={testId} style={{
+      margin: "14px 0 4px", padding: "12px 14px", borderRadius: 10, fontSize: 13, lineHeight: 1.5,
+      background: "#fff7ed", border: "1px solid #fed7aa", color: "#7c2d12",
+    }}>{children}</div>
+  );
+}
+
 /** Черновик запускают вдвоём: кто отправил, чего он ждёт или почему вернули. */
 function LaunchNote({ campaign: c, own, canApprove }: {
   campaign: UiCampaign; own: boolean; canApprove: boolean;
@@ -365,10 +404,7 @@ function LaunchNote({ campaign: c, own, canApprove }: {
   const waiting = awaitsLaunch(c);
   if (!waiting && !(c.status === "draft" && l?.returnReason)) return null;
   return (
-    <div data-testid="campaign-launch" style={{
-      margin: "14px 0 4px", padding: "12px 14px", borderRadius: 10, fontSize: 13, lineHeight: 1.5,
-      background: "#fff7ed", border: "1px solid #fed7aa", color: "#7c2d12",
-    }}>
+    <Notice testId="campaign-launch">
       {waiting ? <>
         <strong>Ждёт запуска.</strong> На запуск отправлено {fmtMoment(l!.submittedAt!)}
         {l!.submittedByName && <> — {l!.submittedByName}</>}.{" "}
@@ -376,13 +412,71 @@ function LaunchNote({ campaign: c, own, canApprove }: {
           : canApprove ? "Проверьте условия и запустите или верните на доработку."
           : "Подтвердит сотрудник с правом запуска."}
       </> : <><strong>Вернули на доработку:</strong> {l!.returnReason}</>}
+    </Notice>
+  );
+}
+
+/** Бюджет и срок запущенной кампании тоже меняют вдвоём: что просят или почему отказали. */
+function ChangeNote({ campaign: c, own, canApprove }: {
+  campaign: UiCampaign; own: boolean; canApprove: boolean;
+}) {
+  const latest = isRunning(c) ? c.changes?.[0] : undefined;
+  if (latest?.status !== "pending" && latest?.status !== "rejected") return null;
+  return (
+    <Notice testId="campaign-change">
+      {latest.status === "rejected" ? <>
+        <strong>Изменение отклонено:</strong> {latest.reason} (просили: {changeSummary(latest)})
+      </> : <>
+        <strong>Ждёт решения:</strong> {changeSummary(latest)}. Отправлено {fmtMoment(latest.requestedAt)}
+        {latest.requestedByName && <> — {latest.requestedByName}</>}.{" "}
+        {own ? "Подтвердить должен другой сотрудник."
+          : canApprove ? "Подтвердите или отклоните с причиной."
+          : "Решит сотрудник с правом запуска."}
+      </>}
+    </Notice>
+  );
+}
+
+/** Больше бюджета, позже конец или то и другое. */
+function ChangeForm({ campaign: c, onSend, onCancel }: {
+  campaign: UiCampaign; onSend: (change: UiChangeRequest) => Promise<boolean>; onCancel: () => void;
+}) {
+  const [budget, setBudget] = useState(String(c.budget));
+  const [endDate, setEndDate] = useState(c.endDate);
+  const [busy, setBusy] = useState(false);
+  const amount = Number(budget);
+  const problem = !budget || amount < c.budget ? "Бюджет можно только увеличить"
+    : !endDate || endDate < c.endDate ? "Срок можно только продлить" : null;
+  const change: UiChangeRequest = {
+    ...(amount > c.budget ? { budget: amount } : {}),
+    ...(endDate > c.endDate ? { endDate } : {}),
+  };
+
+  async function send() {
+    setBusy(true);
+    try { if (await onSend(change)) onCancel(); } finally { setBusy(false); }
+  }
+
+  return (
+    <div data-testid="campaign-change-form" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <Input label="Новый бюджет" type="number" prefix="₽" value={budget} onChange={setBudget} />
+      <Input label="Новая дата окончания" type="date" value={endDate} onChange={setEndDate} />
+      <div style={{ fontSize: 12, color: problem ? "#dc2626" : "#8896a8" }}>
+        {problem ?? "Подтвердит другой сотрудник. До этого кампания работает как сейчас."}
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="primary" style={{ flex: 1 }} onClick={send}
+          disabled={busy || !!problem || !Object.keys(change).length}>На подтверждение</Button>
+        <Button variant="ghost" onClick={onCancel}>Отмена</Button>
+      </div>
     </div>
   );
 }
 
-/** Подтверждение чужого черновика. */
-function LaunchDecision({ onApprove, onSendBack }: {
-  onApprove: () => Promise<void>; onSendBack: (reason: string) => Promise<void>;
+/** Решение по чужому черновику или запросу: согласиться или отказать с причиной. */
+function Decision({ approve, refuse, refuseWith, ask, onApprove, onRefuse }: {
+  approve: string; refuse: string; refuseWith: string; ask: string;
+  onApprove: () => Promise<void>; onRefuse: (reason: string) => Promise<void>;
 }) {
   const [returning, setReturning] = useState(false);
   const [reason, setReason] = useState("");
@@ -396,14 +490,14 @@ function LaunchDecision({ onApprove, onSendBack }: {
   if (!returning) {
     return (
       <div style={{ display: "flex", gap: 8 }}>
-        <Button variant="success" style={{ flex: 1 }} disabled={busy} onClick={() => run(onApprove)}>Запустить</Button>
-        <Button variant="secondary" style={{ flex: 1 }} disabled={busy} onClick={() => setReturning(true)}>Вернуть</Button>
+        <Button variant="success" style={{ flex: 1 }} disabled={busy} onClick={() => run(onApprove)}>{approve}</Button>
+        <Button variant="secondary" style={{ flex: 1 }} disabled={busy} onClick={() => setReturning(true)}>{refuse}</Button>
       </div>
     );
   }
   return (
     <>
-      <textarea value={reason} aria-label="Что исправить" placeholder="Что исправить" maxLength={500} rows={3}
+      <textarea value={reason} aria-label={ask} placeholder={ask} maxLength={500} rows={3}
         autoFocus onChange={e => setReason(e.target.value)} style={{
           width: "100%", boxSizing: "border-box", padding: "9px 12px", resize: "vertical",
           border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13, fontFamily: "inherit",
@@ -411,7 +505,7 @@ function LaunchDecision({ onApprove, onSendBack }: {
         }} />
       <div style={{ display: "flex", gap: 8 }}>
         <Button variant="danger" style={{ flex: 1 }} disabled={busy || !reason.trim()}
-          onClick={() => run(() => onSendBack(reason.trim()))}>Вернуть на доработку</Button>
+          onClick={() => run(() => onRefuse(reason.trim()))}>{refuseWith}</Button>
         <Button variant="ghost" onClick={() => setReturning(false)}>Отмена</Button>
       </div>
     </>
@@ -426,6 +520,8 @@ interface CampaignDetailProps {
   onSubmit: (id: UiCampaign["id"]) => void;
   onApprove: (campaign: UiCampaign) => Promise<void>;
   onSendBack: (campaign: UiCampaign, reason: string) => Promise<void>;
+  onRequestChange: (campaign: UiCampaign, change: UiChangeRequest) => Promise<boolean>;
+  onDecideChange: (campaign: UiCampaign, change: UiChange, decision: ChangeDecision) => Promise<void>;
   onDelete: (id: UiCampaign["id"]) => void;
   onArchive: (id: UiCampaign["id"]) => void;
   currentUser: CurrentUser;
@@ -434,10 +530,11 @@ interface CampaignDetailProps {
 }
 
 function CampaignDetail({
-  campaign: c, onClose, onEdit, onStatusChange, onSubmit, onApprove, onSendBack, onDelete, onArchive,
-  currentUser, segName, mccName,
+  campaign: c, onClose, onEdit, onStatusChange, onSubmit, onApprove, onSendBack,
+  onRequestChange, onDecideChange, onDelete, onArchive, currentUser, segName, mccName,
 }: CampaignDetailProps) {
   const [confirm, setConfirm] = useState<"delete" | "archive" | null>(null);
+  const [changing, setChanging] = useState(false);
   const { perms } = currentUser;
   const archived = !!c.archivedAt;
   // Условия запущенной кампании не меняются; архивная не меняется вовсе.
@@ -446,6 +543,9 @@ function CampaignDetail({
   // это администратор.
   const own = c.createdBy === currentUser.id || c.launch?.submittedBy === currentUser.id;
   const canApprove = perms.campaigns_approve && !own;
+  const change = pendingChange(c);
+  const ownChange = change?.requestedBy === currentUser.id;
+  const canDecideChange = !!change && perms.campaigns_approve && !ownChange;
   // B24 (право campaigns_delete): удалить можно только черновик без истории;
   // журнал начислений не удаляется — приостановленную или завершённую
   // кампанию отправляют в архив. ACTIVE — сначала пауза.
@@ -473,6 +573,7 @@ function CampaignDetail({
       {/* Body */}
       <div style={{ flex: 1, overflowY: "auto", padding: "0 20px" }}>
         {!archived && <LaunchNote campaign={c} own={own} canApprove={canApprove} />}
+        <ChangeNote campaign={c} own={ownChange} canApprove={perms.campaigns_approve} />
         <DetailRow label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontSize: 16 }}>{c.cashbackRate}%</span>} />
         <DetailRow label="Период" value={`${c.startDate} — ${c.endDate}`} />
         <DetailRow label="Охват" value={fmt(c.reach) + " клиентов"} />
@@ -488,6 +589,10 @@ function CampaignDetail({
         {c.launch?.approvedAt && (
           <DetailRow label="Запуск подтверждён" value={[c.launch.approvedByName, fmtMoment(c.launch.approvedAt)].filter(Boolean).join(", ")} />
         )}
+        {c.changes?.filter(ch => ch.status === "approved").map(ch => (
+          <DetailRow key={ch.id} label={`Изменено ${new Date(ch.decidedAt!).toLocaleDateString("ru")}`}
+            value={[changeSummary(ch), ch.decidedByName].filter(Boolean).join(" — ")} />
+        ))}
         {c.archivedAt && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
 
         <CampaignEffectBlock campaign={c} />
@@ -501,27 +606,39 @@ function CampaignDetail({
           <ProgressBar value={c.spent} max={c.budget} color="oklch(0.65 0.18 230)" height={8} />
           {offersStopped(c) && (
             <div data-testid="campaign-offers-stopped" style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5, color: "#7c2d12" }}>
-              Новых предложений больше нет: последние 10% бюджета — для клиентов, которые уже приняли предложение.
+              Новых предложений больше нет: последние 10% бюджета — для клиентов, которые уже приняли предложение. Они появятся снова, если пополнить бюджет.
             </div>
           )}
         </div>
       </div>
 
       {/* Actions — у архивной кампании их нет (статус больше не меняется) */}
-      {!archived && (perms.campaigns_edit || perms.campaigns_delete || (canApprove && awaitsLaunch(c))) && (
+      {!archived && (perms.campaigns_edit || perms.campaigns_delete || canDecideChange || (canApprove && awaitsLaunch(c))) && (
         <div style={{ padding: "14px 20px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: 8 }}>
           {canApprove && awaitsLaunch(c) && (
-            <LaunchDecision onApprove={() => onApprove(c)} onSendBack={reason => onSendBack(c, reason)} />
+            <Decision approve="Запустить" refuse="Вернуть" refuseWith="Вернуть на доработку" ask="Что исправить"
+              onApprove={() => onApprove(c)} onRefuse={reason => onSendBack(c, reason)} />
           )}
-          {perms.campaigns_edit && (
+          {canDecideChange && (
+            <Decision approve="Подтвердить" refuse="Отклонить" refuseWith="Отклонить изменение" ask="Почему отклоняете"
+              onApprove={() => onDecideChange(c, change, { kind: "approve" })}
+              onRefuse={reason => onDecideChange(c, change, { kind: "reject", reason })} />
+          )}
+          {perms.campaigns_edit && changing && (
+            <ChangeForm campaign={c} onSend={asked => onRequestChange(c, asked)} onCancel={() => setChanging(false)} />
+          )}
+          {perms.campaigns_edit && !changing && (
             <div style={{ display: "flex", gap: 8 }}>
-              <Button
+              {isRunning(c) ? (change
+                ? !canDecideChange && <Button variant="secondary" style={{ flex: 1 }} onClick={() => onDecideChange(c, change, { kind: "withdraw" })}>Отозвать запрос</Button>
+                : <Button variant="primary" style={{ flex: 1 }} onClick={() => setChanging(true)}>Бюджет и срок</Button>
+              ) : <Button
                 variant="primary" style={{ flex: 1 }}
                 disabled={!canEditFields}
                 title={!canEditFields ? "Редактируются только черновики — условия запущенной кампании не меняются"
                   : awaitsLaunch(c) ? "После правки черновик нужно будет отправить на запуск снова" : undefined}
                 onClick={() => { if (canEditFields) onEdit(); }}
-              >Редактировать</Button>
+              >Редактировать</Button>}
               {c.status === "active" && <Button variant="secondary" onClick={() => onStatusChange(c.id, "paused")}>⏸</Button>}
               {c.status === "paused" && <Button variant="success" onClick={() => onStatusChange(c.id, "active")}>▶</Button>}
               {c.status === "draft" && !awaitsLaunch(c) && <Button variant="success" style={{ flex: 1 }} onClick={() => onSubmit(c.id)}>На запуск</Button>}

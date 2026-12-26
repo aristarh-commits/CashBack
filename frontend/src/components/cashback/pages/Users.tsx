@@ -14,7 +14,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   campaigns_view:     "Кампании — просмотр",
   campaigns_create:   "Кампании — создание",
   campaigns_edit:     "Кампании — редактирование",
-  campaigns_approve:  "Кампании — запуск чужих черновиков",
+  campaigns_approve:  "Кампании — подтверждение запуска и изменений",
   campaigns_delete:   "Кампании — удаление",
   analytics:          "Аналитика — просмотр",
   customers:          "Клиенты — личные данные",

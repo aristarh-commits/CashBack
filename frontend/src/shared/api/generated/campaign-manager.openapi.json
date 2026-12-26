@@ -694,6 +694,179 @@
         "title": "CampaignBudget",
         "type": "object"
       },
+      "CampaignChange": {
+        "description": "Пополнение бюджета или продление срока запущенной кампании.\n\n``budget_to`` и ``end_to`` null — не меняется. ``reason`` — почему отклонили.",
+        "properties": {
+          "budget_from": {
+            "title": "Budget From",
+            "type": "string"
+          },
+          "budget_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget To"
+          },
+          "change_id": {
+            "format": "uuid",
+            "title": "Change Id",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By Name"
+          },
+          "end_from": {
+            "format": "date-time",
+            "title": "End From",
+            "type": "string"
+          },
+          "end_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End To"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "title": "Requested At",
+            "type": "string"
+          },
+          "requested_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
+          },
+          "requested_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By Name"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "APPROVED",
+              "REJECTED",
+              "WITHDRAWN"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_id",
+          "status",
+          "budget_from",
+          "end_from",
+          "requested_at"
+        ],
+        "title": "CampaignChange",
+        "type": "object"
+      },
+      "CampaignChangeRejection": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "CampaignChangeRejection",
+        "type": "object"
+      },
+      "CampaignChangeRequest": {
+        "additionalProperties": false,
+        "description": "Больше бюджета, позже конец или то и другое. Остальные условия запущенной\nкампании не меняются: лишнее поле — 422, а не молчаливый пропуск.",
+        "properties": {
+          "budget_total": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Total"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          }
+        },
+        "title": "CampaignChangeRequest",
+        "type": "object"
+      },
       "CampaignCreate": {
         "description": "Поля кампании и все их правила. ``PATCH`` проверяет этой же схемой\nитоговое состояние черновика (``merged_draft``), своих правил у него нет.",
         "properties": {
@@ -1240,6 +1413,13 @@
             "title": "Cashback Rate",
             "type": "string"
           },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
           "control_share": {
             "default": "0",
             "title": "Control Share",
@@ -1410,6 +1590,7 @@
         "properties": {
           "reason": {
             "maxLength": 500,
+            "minLength": 1,
             "title": "Reason",
             "type": "string"
           },
@@ -5391,7 +5572,7 @@
         ]
       },
       "patch": {
-        "description": "Edit campaign fields. Only DRAFT campaigns are mutable — everything\nпосле активации меняется исключительно через FSM-переходы статуса,\nчтобы не ломать аудит и уже начисленный кэшбэк. Отправку на запуск\nправка отменяет: подтверждать будут новый вариант.",
+        "description": "Поля черновика. У запущенной кампании меняется только статус, а бюджет и\nсрок — в большую сторону и вдвоём (``POST …/changes``). Отправку на запуск\nправка отменяет: подтверждать будут новый вариант.",
         "operationId": "update_campaign_campaigns__campaign_id__patch",
         "parameters": [
           {
@@ -5600,6 +5781,252 @@
           }
         ],
         "summary": "Campaign Budget",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/changes": {
+      "post": {
+        "description": "Запросить пополнение или продление. Кампания пока работает как работала.",
+        "operationId": "request_change_campaigns__campaign_id__changes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Request Change",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/changes/{change_id}": {
+      "delete": {
+        "description": "Отозвать запрос, пока по нему нет решения.",
+        "operationId": "withdraw_change_campaigns__campaign_id__changes__change_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Withdraw Change",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/changes/{change_id}/approve": {
+      "post": {
+        "description": "Подтвердить: новый бюджет и срок действуют сразу. Тому, кто запросил, — 403,\nдаже администратору; в БД это же держит ``ck_campaign_change_two_people``.",
+        "operationId": "approve_change_campaigns__campaign_id__changes__change_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Change",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/changes/{change_id}/reject": {
+      "post": {
+        "description": "Отклонить с причиной: бюджет и срок остаются прежними.",
+        "operationId": "reject_change_campaigns__campaign_id__changes__change_id__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignChangeRejection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reject Change",
         "tags": [
           "campaigns"
         ]

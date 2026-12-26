@@ -331,6 +331,14 @@ ledger mutable and lacks `transaction_at`.
   stale). The row is locked `FOR UPDATE`, so two approvals launch once.
 * Pause, resume and complete need one person: a launched campaign's terms do
   not change, and stopping the spending must not wait for a colleague.
+* Its budget may only grow and its end only move later, again by two people
+  (migration 034). `POST …/changes` records the request in `campaign_changes`,
+  another employee approves or rejects it; the new values and the decision are
+  one transaction under the campaign's row lock, which accruals take as well.
+  `ck_campaign_change_grows` and `ck_campaign_change_two_people` hold the rules in
+  the database, a partial unique index allows one open request per campaign. The
+  requester cannot approve; the campaign's author can, if somebody else asked.
+  A COMPLETED campaign stays completed.
 * Not covered: an administrator can create a second account and approve with it.
   The log names both (`user_created … by`, `campaign_approved … by`); preventing
   it needs accounts issued outside this system.
@@ -655,7 +663,8 @@ PAID.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
   `013_unpaid_purchases.py`, `014_dead_letters_closed.py`, `023_operations.py`,
-  `030_customer_card.py`, `032_launch_approval_and_login_code.py`;
+  `030_customer_card.py`, `032_launch_approval_and_login_code.py`,
+  `034_campaign_changes.py`;
   `services/etl/app/reconcile.py`, `services/etl/app/quarantine.py`,
   `services/transaction_listener/app/unpaid.py`, `app/dlq.py`, `app/operations.py`;
   `services/campaign_manager/app/api/operations.py`, `app/api/customers.py`,

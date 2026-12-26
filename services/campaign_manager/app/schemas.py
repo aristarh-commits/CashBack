@@ -204,6 +204,25 @@ class CampaignLaunch(BaseModel):
     return_reason: str | None = None
 
 
+class CampaignChange(BaseModel):
+    """Пополнение бюджета или продление срока запущенной кампании.
+
+    ``budget_to`` и ``end_to`` null — не меняется. ``reason`` — почему отклонили."""
+
+    change_id: uuid.UUID
+    status: Literal["PENDING", "APPROVED", "REJECTED", "WITHDRAWN"]
+    budget_from: Decimal
+    budget_to: Decimal | None = None
+    end_from: datetime
+    end_to: datetime | None = None
+    requested_by: uuid.UUID | None = None
+    requested_by_name: str | None = None
+    requested_at: datetime
+    decided_by_name: str | None = None
+    decided_at: datetime | None = None
+    reason: str | None = None
+
+
 class CampaignResponse(BaseModel):
     """Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37)."""
@@ -242,6 +261,8 @@ class CampaignResponse(BaseModel):
     # Этап C (B24): когда кампанию отправили в архив; null — не в архиве.
     archived_at: datetime | None = None
     launch: CampaignLaunch = Field(default_factory=CampaignLaunch)
+    # Пополнения и продления после запуска, последнее — первым.
+    changes: list[CampaignChange] = Field(default_factory=list)
 
 
 class CampaignLaunchVersion(BaseModel):
@@ -251,15 +272,42 @@ class CampaignLaunchVersion(BaseModel):
     submitted_at: AwareDatetime
 
 
-class CampaignReturn(CampaignLaunchVersion):
-    reason: str = Field(max_length=500)
+def _no_nul(value: str) -> str:
+    """Postgres не хранит NUL в тексте: без проверки это 500, а не 422."""
+    if "\x00" in value:
+        raise ValueError("NUL characters are not allowed")
+    return value
 
-    @field_validator("reason")
-    @classmethod
-    def _said_something(cls, v: str) -> str:
-        if not (v := v.strip()):
-            raise ValueError("must not be blank")
-        return v
+
+Reason = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    AfterValidator(_no_nul),
+]
+
+
+class CampaignReturn(CampaignLaunchVersion):
+    reason: Reason
+
+
+class CampaignChangeRequest(BaseModel):
+    """Больше бюджета, позже конец или то и другое. Остальные условия запущенной
+    кампании не меняются: лишнее поле — 422, а не молчаливый пропуск."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    budget_total: Money | None = Field(default=None, gt=0)
+    end_date: UtcDatetime | None = None
+
+    @model_validator(mode="after")
+    def _changes_something(self):
+        if self.budget_total is None and self.end_date is None:
+            raise ValueError("budget_total or end_date is required")
+        return self
+
+
+class CampaignChangeRejection(BaseModel):
+    reason: Reason
 
 
 class CampaignSummary(BaseModel):
@@ -1009,15 +1057,9 @@ class CustomerErasure(BaseModel):
 
 
 class CustomerErasureCreate(BaseModel):
-    number: str = Field(max_length=64)  # повторённый номер — подтверждение
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-
-    @field_validator("number", "reason")
-    @classmethod
-    def _no_nul(cls, value: str) -> str:
-        if "\x00" in value:
-            raise ValueError("NUL characters are not allowed")
-        return value
+    # Повторённый номер — подтверждение.
+    number: Annotated[str, Field(max_length=64), AfterValidator(_no_nul)]
+    reason: Reason
 
 
 class CustomerCard(BaseModel):

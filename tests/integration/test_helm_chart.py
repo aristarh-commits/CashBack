@@ -510,6 +510,16 @@ def test_traefik_settings_match_the_chart(render):
         o["spec"]["ingressClassName"] for (kind, _), o in objects.items() if kind == "Ingress"
     }
     assert classes == {settings["ingressClass"]["name"]} == {provider["ingressClass"]}
+    # Срок ответа Traefik отсчитывает и на простаивающем соединении: что съел
+    # простой, того не хватит запросу, и клиент получит 504 на выполненный запрос.
+    timeouts = [
+        int(value)
+        for (kind, _), o in objects.items()
+        if kind == "Ingress"
+        for name, value in o["metadata"].get("annotations", {}).items()
+        if name.endswith("/proxy-read-timeout")
+    ]
+    assert timeouts and provider["upstreamKeepaliveTimeout"] * 4 <= min(timeouts)
     # Без этого у всех клиентов адрес узла, и троттлинг логина закрывает вход всем.
     assert settings["service"]["spec"]["externalTrafficPolicy"] == "Local"
     policies = yaml.safe_dump([o for (kind, _), o in objects.items() if kind == "NetworkPolicy"])

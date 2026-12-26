@@ -263,6 +263,34 @@ class CashbackCampaign(Base):
     )
 
 
+class CampaignChange(Base):
+    """Пополнение бюджета и продление срока запущенной кампании (миграция 034):
+    один сотрудник просит, другой решает. ``*_to`` NULL — не меняется."""
+
+    __tablename__ = "campaign_changes"
+
+    change_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cashback_campaigns.campaign_id", ondelete="RESTRICT")
+    )
+    status: Mapped[str] = mapped_column(Text, default="PENDING")
+    budget_from: Mapped[Decimal] = mapped_column(Numeric(15, 2))
+    budget_to: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2))
+    end_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    requested_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("admin_users.user_id", ondelete="SET NULL")
+    )
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("admin_users.user_id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+
+
 class CampaignCategory(Base):
     __tablename__ = "campaign_categories"
 
