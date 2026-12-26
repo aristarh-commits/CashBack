@@ -189,6 +189,13 @@
             "title": "Period To",
             "type": "string"
           },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/CashbackRefusal"
+            },
+            "title": "Refusals",
+            "type": "array"
+          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -199,9 +206,98 @@
           "user_id",
           "period_from",
           "period_to",
-          "items"
+          "items",
+          "refusals"
         ],
         "title": "CashbackHistoryResponse",
+        "type": "object"
+      },
+      "CashbackRefusal": {
+        "description": "Покупка, на которую было предложение, но кэшбэк не начислен.",
+        "properties": {
+          "campaign_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Name"
+          },
+          "category_name": {
+            "title": "Category Name",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "min_purchase_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "От какой суммы кэшбэк был бы; только у amount_too_small.",
+            "title": "Min Purchase Amount"
+          },
+          "purchased_at": {
+            "format": "date-time",
+            "title": "Purchased At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_consent",
+                  "campaign_stopped",
+                  "budget_spent",
+                  "monthly_cap",
+                  "daily_limit",
+                  "not_suitable"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "amount_too_small",
+                  "offer_expired",
+                  "accepted_later",
+                  "refunded",
+                  "no_cashback",
+                  "other"
+                ],
+                "type": "string"
+              }
+            ],
+            "title": "Reason"
+          },
+          "transaction_amount": {
+            "title": "Transaction Amount",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "mcc_code",
+          "category_name",
+          "transaction_amount",
+          "purchased_at",
+          "campaign_name",
+          "reason",
+          "min_purchase_amount"
+        ],
+        "title": "CashbackRefusal",
         "type": "object"
       },
       "CustomerOffer": {
@@ -284,6 +380,26 @@
               }
             ],
             "title": "Min Purchase Amount"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_consent",
+                  "campaign_stopped",
+                  "budget_spent",
+                  "monthly_cap",
+                  "daily_limit",
+                  "not_suitable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Почему за покупку сейчас не заплатят; null — предложение действует. Бывает только у принятых: остальные такие не показываются.",
+            "title": "Problem"
           },
           "recommendation_id": {
             "format": "uuid",

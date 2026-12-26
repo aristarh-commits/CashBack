@@ -52,10 +52,12 @@ budget, under the campaign row lock.
 ### One definition of "who gets which campaign" (B26, B21, B25, B22)
 
 Migration 009 adds `eligible_campaigns(p_user_id, p_mcc, p_amount, p_at)` —
-a `STABLE` SQL function, the **only** eligibility definition. rec_api (offers,
-`p_amount = NULL`), the listener (accrual, the purchase amount and
-`transaction_date`) and `GET /campaigns/applicable/{user_id}` all call it; no
-caller adds conditions of its own. A campaign is eligible when all hold:
+a `STABLE` SQL function, the **only** eligibility definition. The listener calls
+it for the accrual (the purchase amount and `transaction_date`); offers (rec_api,
+mobile_api, `GET /campaigns/applicable/{user_id}`, `p_amount = NULL`) call
+`offerable_campaigns`, which is the same rows minus the campaigns down to their
+budget reserve (below). No caller adds conditions of its own. A campaign is
+eligible when all hold:
 
 * `status = 'ACTIVE'` and `archived_at IS NULL`;
 * `start_date <= p_at < end_date`;
@@ -333,6 +335,29 @@ ledger mutable and lacks `transaction_at`.
   The log names both (`user_created … by`, `campaign_approved … by`); preventing
   it needs accounts issued outside this system.
 
+### The last tenth of the budget is for accepted offers (migration 033)
+
+An accepted offer is a promise, but accruals are first come, first served: with
+the budget gone before the purchase, the customer got nothing and no reason.
+
+* `campaign_budget_reserved(total, spent)` is `spent >= total * 0.9`.
+  `offerable_campaigns` drops such campaigns, so they are neither recommended nor
+  accepted any more (409 `the campaign of this offer is not available now`), and
+  offers not answered yet disappear. The accrual still goes by
+  `eligible_campaigns` and spends the budget to the end.
+* A share, not a reservation per offer: the size of the purchase is unknown until
+  it happens, and holding `max_cashback_per_purchase` for every accepted offer
+  would freeze budgets on offers most customers never use. The budget is never
+  exceeded, so very large purchases can still exhaust the reserve.
+* What cannot be kept is said. `GET /v1/mobile/offers` lists accepted offers that
+  would not be paid now with a `problem` taken from `campaign_refusals` — the
+  accrual's own conditions — and `GET /v1/mobile/cashback/history` lists purchases
+  from `accrual_refusals` with a `reason`. Budget, limits, consent, amount and term
+  are named; segment, RFM and the control group are only "not suitable".
+* An accepted offer whose campaign has no budget left no longer blocks its
+  category: the customer can accept another one.
+* The alert `CampaignBudgetNearlyExhausted` fires at 85 %, before offers stop.
+
 ### Budget is spent only by accruals (B23)
 
 `POST /campaigns/{id}/budget/check` and its Redis holds are gone. Read-only
@@ -468,7 +493,7 @@ reason, raises `SchedulerJobOverdue`.
 ### Demo data obeys the same rules
 
 `scripts/seed_demo_data.py` writes `rfm_score` for demo users (step 4b),
-seeds recommendations only for (user, campaign) pairs `eligible_campaigns`
+seeds recommendations only for (user, campaign) pairs `offerable_campaigns`
 returns now, and creates an accrual only for an ACCEPTED recommendation (its
 `recommendation_id`, at most one per offer), with the purchase between
 acceptance and expiry, and only if the accrual engine would pay it:

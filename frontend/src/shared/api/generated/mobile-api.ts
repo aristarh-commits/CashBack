@@ -367,11 +367,41 @@ export interface components {
              * Format: date-time
              */
             period_to: string;
+            /** Refusals */
+            refusals: components["schemas"]["CashbackRefusal"][];
             /**
              * User Id
              * Format: uuid
              */
             user_id: string;
+        };
+        /**
+         * CashbackRefusal
+         * @description Покупка, на которую было предложение, но кэшбэк не начислен.
+         */
+        CashbackRefusal: {
+            /** Campaign Name */
+            campaign_name: string | null;
+            /** Category Name */
+            category_name: string;
+            /** Mcc Code */
+            mcc_code: string;
+            /**
+             * Min Purchase Amount
+             * @description От какой суммы кэшбэк был бы; только у amount_too_small.
+             */
+            min_purchase_amount: string | null;
+            /**
+             * Purchased At
+             * Format: date-time
+             */
+            purchased_at: string;
+            /** Reason */
+            reason: ("no_consent" | "campaign_stopped" | "budget_spent" | "monthly_cap" | "daily_limit" | "not_suitable") | ("amount_too_small" | "offer_expired" | "accepted_later" | "refunded" | "no_cashback" | "other");
+            /** Transaction Amount */
+            transaction_amount: string;
+            /** Transaction Id */
+            transaction_id: string;
         };
         /**
          * CustomerOffer
@@ -409,6 +439,11 @@ export interface components {
             mcc_code: string;
             /** Min Purchase Amount */
             min_purchase_amount?: string | null;
+            /**
+             * Problem
+             * @description Почему за покупку сейчас не заплатят; null — предложение действует. Бывает только у принятых: остальные такие не показываются.
+             */
+            problem?: ("no_consent" | "campaign_stopped" | "budget_spent" | "monthly_cap" | "daily_limit" | "not_suitable") | null;
             /**
              * Recommendation Id
              * Format: uuid

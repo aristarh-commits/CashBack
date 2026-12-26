@@ -130,6 +130,14 @@ test('видно, когда и сколько придёт, что действ
   expect(await text(card(page, 'Для вас', 'Книги'))).toContain('Не больше 2 000 ₽ в месяц.');
 });
 
+test('принятое, которое не сработает, стоит отдельно и с причиной', async ({ page }) => {
+  await open(page);
+  await expect(cards(page, 'Действуют сейчас')).toHaveCount(1);
+  await expect(cards(page, 'Сейчас не действуют')).toHaveCount(1);
+  expect(await text(card(page, 'Сейчас не действуют', 'Одежда')))
+    .toMatch(/6% Не сработает: у акции закончился бюджет\.$/);
+});
+
 test('принять, отложить, отказаться', async ({ page }) => {
   await open(page);
   const toast = page.getByRole('status');
@@ -160,6 +168,8 @@ for (const [status, detail, message] of [
     'В этой категории у вас уже действует предложение.'],
   [409, 'recommendation already responded (status=ACCEPTED)',
     'На это предложение вы уже ответили.'],
+  [409, 'the campaign of this offer is not available now',
+    'Принять уже нельзя: акция сейчас недоступна.'],
   [410, 'recommendation expired', 'Срок этого предложения закончился.'],
   [503, 'offer activation is temporarily unavailable, retry',
     'Не получилось сохранить ответ. Попробуйте ещё раз.'],
@@ -216,6 +226,12 @@ test('история объясняет, что с каждой покупкой
     .toMatch(/Вернули 400 ₽, кэшбэк уменьшен \+21 ₽/);
   expect(await text(card(page, 'Начисления', 'Электроника'))).toMatch(/ 0 ₽ Покупку вернули$/);
   expect(await text(card(page, 'Начисления', 'Такси'))).toMatch(/\+32 ₽ Выплачено 1 [а-я]+$/);
+
+  // Покупки, за которые кэшбэка нет, и почему.
+  await expect(cards(page, 'Без кэшбэка')).toHaveCount(2);
+  expect(await text(cards(page, 'Без кэшбэка').nth(0)))
+    .toMatch(/^Рестораны Покупка на 250 ₽, .+ Кэшбэк — за покупку от 500 ₽\.$/);
+  expect(await text(cards(page, 'Без кэшбэка').nth(1))).toMatch(/ У акции закончился бюджет\.$/);
 
   // Предложения среди сообщений не повторяются: у них своя вкладка.
   await expect(cards(page, 'Сообщения')).toHaveCount(2);

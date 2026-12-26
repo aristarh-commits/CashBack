@@ -12,14 +12,15 @@
 хранилища, используя те же SQL-определения, что и боевой код:
 * RFM_QUERY (Listing 3.6, services/etl/app/feature_eng.py)
 * Топ-50 MCC + их веса (services/tx_simulator/app/simulator.py)
-* eligible_campaigns и calculate_cashback (db_migrations/009) — кому
-  положена кампания и сколько платить (категория, её минимум, rate_tiers)
+* offerable_campaigns, eligible_campaigns и calculate_cashback (db_migrations) —
+  кому предлагать кампанию, платить ли за покупку и сколько (категория, её
+  минимум, rate_tiers)
 
 Деньги в демо-данных — те же, что заплатил бы боевой путь (этап C):
 * ``users.rfm_score`` демо-пользователей — RFM-квинтиль 1…5 по признакам
   user_rfm_features (шаг 4b);
-* рекомендации — только в кампании, которые eligible_campaigns отдаёт
-  клиенту сейчас (сегмент, последнее согласие, RFM, окно дат, бюджет);
+* рекомендации — только в кампании, которые offerable_campaigns отдаёт
+  клиенту сейчас (сегмент, последнее согласие, RFM, окно дат, бюджет без запаса);
 * начисление — только по ACCEPTED-рекомендации (``recommendation_id``, не
   больше одного на оффер), покупка — после принятия и до истечения оффера,
   по правилам движка начислений: eligible_campaigns в момент покупки,
@@ -756,7 +757,7 @@ def warm_redis_features(
 # ---------------------------------------------------------------------------
 # 6. Recommendations в Postgres (с биномиальным accept_rate по сегменту)
 # ---------------------------------------------------------------------------
-# Кампании, которые eligible_campaigns отдаёт каждому из пользователей по
+# Кампании, которые offerable_campaigns отдаёт каждому из пользователей по
 # каждому MCC демо-кампаний (сумма покупки неизвестна — NULL, как у офферов
 # recommendation_api). Аргументы — столбцы, не подзапросы: функция
 # встраивается в запрос.
@@ -765,7 +766,7 @@ _ELIGIBLE_PAIRS_SQL = """
            e.min_transaction_amount
       FROM unnest(%s::uuid[]) AS u(user_id)
      CROSS JOIN unnest(%s::text[]) AS m(mcc)
-     CROSS JOIN LATERAL eligible_campaigns(u.user_id, m.mcc, NULL, %s) AS e
+     CROSS JOIN LATERAL offerable_campaigns(u.user_id, m.mcc, NULL, %s) AS e
      WHERE e.campaign_id = ANY(%s::uuid[])
 """
 
@@ -784,7 +785,7 @@ def seed_recommendations(
     или живой recommendation-api), пропускаются — повторный запуск
     не удваивает воронку и начисления.
 
-    Оффер — только в ACTIVE демо-кампанию, которую eligible_campaigns отдаёт
+    Оффер — только в ACTIVE демо-кампанию, которую offerable_campaigns отдаёт
     клиенту сейчас (сегмент, последнее согласие, RFM, окно дат, бюджет и
     дневной лимит): демо не показывает офферов, которых боевой путь не дал
     бы. Клиент без положенной кампании (не тот сегмент, отозванное согласие)

@@ -1238,7 +1238,7 @@ export interface components {
         };
         /**
          * ApplicableCampaign
-         * @description Кампания, положенная клиенту (``eligible_campaigns``), и MCC, по
+         * @description Кампания, которую клиенту можно предложить (``offerable_campaigns``), и MCC, по
          *     которым она ему положена.
          */
         ApplicableCampaign: {
@@ -1522,6 +1522,12 @@ export interface components {
             };
             /** Name */
             name: string;
+            /**
+             * Offers Stopped
+             * @description Остались последние 10 % бюджета: новых предложений нет, кампания платит только по уже принятым.
+             * @default false
+             */
+            offers_stopped: boolean;
             /** Rate Tiers */
             rate_tiers?: {
                 [key: string]: unknown;

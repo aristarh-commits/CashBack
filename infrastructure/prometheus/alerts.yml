@@ -41,16 +41,16 @@ groups:
   - name: cashback-money
     rules:
       - alert: CampaignBudgetNearlyExhausted
-        expr: campaign_budget_utilization_ratio > 0.95
+        expr: campaign_budget_utilization_ratio > 0.85
         for: 1m
         labels:
           severity: warning
         annotations:
           summary: "Бюджет кампании «{{ $labels.name }}» почти исчерпан"
           description: >-
-            Освоено {{ $value | humanizePercentage }} бюджета —
-            R6 (Budget Reservation) скоро начнёт отклонять рекомендации,
-            маркетологу пора пополнить бюджет или завершить кампанию.
+            Освоено {{ $value | humanizePercentage }} бюджета. С 90 % новых
+            предложений нет: остаток — для уже принятых клиентами.
+            Маркетологу пора решить, что с кампанией делать дальше.
 
       - alert: OutboxStuck
         # Начисления при этом идут: событие ждёт в event_outbox, а не теряется.

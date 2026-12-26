@@ -161,6 +161,8 @@ export interface UiCampaign {
   cashbackRate: number;
   budget: number;
   spent: number;
+  /** Остался запас бюджета — для уже принятых предложений; новых нет. */
+  offersStopped?: boolean;
   dailyLimit: number;
   /** Потолок кэшбэка, ₽; null/undefined — без предела. */
   maxPerPurchase?: number | null;
@@ -225,6 +227,7 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     cashbackRate: num(c.cashback_rate),
     budget: num(c.budget_total),
     spent: num(c.budget_spent),
+    offersStopped: c.offers_stopped,
     dailyLimit: num(c.daily_limit),         // фаза 22: реальный дневной лимит
     maxPerPurchase: c.max_cashback_per_purchase == null ? null : num(c.max_cashback_per_purchase),
     maxPerMonth: c.max_cashback_per_month == null ? null : num(c.max_cashback_per_month),

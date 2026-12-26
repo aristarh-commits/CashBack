@@ -30,6 +30,8 @@ const fmtMoment = (iso: string) => new Date(iso).toLocaleString("ru", {
 });
 /** Черновик отправлен на запуск и ждёт подтверждения другого сотрудника. */
 const awaitsLaunch = (c: UiCampaign) => c.status === "draft" && !!c.launch?.submittedAt;
+/** Идёт, но новых предложений не делает: остался запас бюджета для принятых. */
+const offersStopped = (c: UiCampaign) => c.status === "active" && !c.archivedAt && !!c.offersStopped;
 /** Доля бюджета, %: у кампании без бюджета — 0, а не NaN. */
 const spentPct = (c: UiCampaign) => (c.budget > 0 ? Math.round(c.spent / c.budget * 100) : 0);
 
@@ -263,6 +265,7 @@ function CampaignBadges({ campaign: c }: { campaign: UiCampaign }) {
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
       <StatusBadge status={c.status} />
       {awaitsLaunch(c) && <Badge background="#ffedd5" color="#c2410c">Ждёт запуска</Badge>}
+      {offersStopped(c) && <Badge background="#ffedd5" color="#c2410c">Бюджет на исходе</Badge>}
       {c.archivedAt && <Badge background="#e2e8f0" color="#475569">В архиве</Badge>}
     </div>
   );
@@ -496,6 +499,11 @@ function CampaignDetail({
             <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{spentPct(c)}%</span>
           </div>
           <ProgressBar value={c.spent} max={c.budget} color="oklch(0.65 0.18 230)" height={8} />
+          {offersStopped(c) && (
+            <div data-testid="campaign-offers-stopped" style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5, color: "#7c2d12" }}>
+              Новых предложений больше нет: последние 10% бюджета — для клиентов, которые уже приняли предложение.
+            </div>
+          )}
         </div>
       </div>
 

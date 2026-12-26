@@ -108,6 +108,18 @@ test('пауза кампании проходит через PATCH /status', as
   await expect(page.getByText('Кампания приостановлена')).toBeVisible();
 });
 
+test('бюджет на исходе: кампания работает, но новых предложений не делает', async () => {
+  const stopped = page.getByTestId('campaign-offers-stopped');
+  await page.getByText(/Аптеки 6% \(live\)/).first().click();
+  await expect(page.getByText('⏸')).toHaveCount(0);
+  await expect(stopped).toHaveCount(0); // на паузе предложений нет и так
+  await page.getByText('▶').first().click();
+  await expect(stopped).toContainText('Новых предложений больше нет');
+  await expect(page.getByText('Бюджет на исходе')).toHaveCount(2); // карточка и подробности
+  await page.getByText('⏸').first().click();
+  await expect(stopped).toHaveCount(0);
+});
+
 test('ML-объяснения: ростер из /ml/customers + force plot (фаза 25)', async () => {
   await page.locator('aside >> text=ML-объяснения').first().click();
   // Левая панель заполняется реальными клиентами из /ml/customers.

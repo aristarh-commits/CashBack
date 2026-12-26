@@ -45,6 +45,18 @@ class MobileRecommendationsResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Почему принятое предложение сейчас не сработает:
+#   no_consent       — клиент отозвал согласие на персональные предложения;
+#   campaign_stopped — банк остановил кампанию;
+#   budget_spent     — у кампании кончился бюджет;
+#   monthly_cap      — клиент уже получил всё, что кампания даёт за месяц;
+#   daily_limit      — кампания исчерпала сегодняшний лимит, завтра заработает снова;
+#   not_suitable     — клиент перестал подходить под условия кампании.
+OfferProblem = Literal[
+    "no_consent", "campaign_stopped", "budget_spent", "monthly_cap", "daily_limit", "not_suitable"
+]
+
+
 class CustomerOffer(CashbackCaps):
     """Предложение, которое клиенту уже показали, со всеми условиями."""
 
@@ -61,11 +73,17 @@ class CustomerOffer(CashbackCaps):
     expires_at: datetime
     # Когда клиент его принял; null — ещё не ответил.
     accepted_at: datetime | None = None
+    problem: OfferProblem | None = Field(
+        default=None,
+        description="Почему за покупку сейчас не заплатят; null — предложение действует. "
+        "Бывает только у принятых: остальные такие не показываются.",
+    )
 
 
 class CustomerOffersResponse(BaseModel):
     user_id: uuid.UUID
-    # Приняты и действуют: ждут покупку в своей категории. Каждое — за одну.
+    # Приняты: ждут покупку в своей категории, каждое — одну. С ``problem`` — не
+    # сработают, пока причина не исчезнет.
     accepted: list[CustomerOffer]
     # Ждут ответа: принять, отложить или отказаться.
     open: list[CustomerOffer]
@@ -127,11 +145,42 @@ class CashbackHistoryItem(BaseModel):
     )
 
 
+# К причинам принятого предложения добавляются свои у покупки:
+#   amount_too_small — дешевле ``min_purchase_amount``;
+#   offer_expired    — предложение к этому времени закончилось;
+#   accepted_later   — предложение приняли уже после покупки;
+#   refunded         — покупку вернули;
+#   no_cashback      — по условиям кампании за неё ничего не положено;
+#   other            — предложение не подошло, подробности — у поддержки банка.
+RefusalReason = (
+    OfferProblem
+    | Literal[
+        "amount_too_small", "offer_expired", "accepted_later", "refunded", "no_cashback", "other"
+    ]
+)
+
+
+class CashbackRefusal(BaseModel):
+    """Покупка, на которую было предложение, но кэшбэк не начислен."""
+
+    transaction_id: str
+    mcc_code: str
+    category_name: str
+    transaction_amount: Decimal
+    purchased_at: datetime
+    campaign_name: str | None
+    reason: RefusalReason
+    min_purchase_amount: Decimal | None = Field(
+        description="От какой суммы кэшбэк был бы; только у amount_too_small."
+    )
+
+
 class CashbackHistoryResponse(BaseModel):
     user_id: uuid.UUID
     period_from: datetime
     period_to: datetime
     items: list[CashbackHistoryItem]
+    refusals: list[CashbackRefusal]
 
 
 class OfferNotification(CashbackCaps):

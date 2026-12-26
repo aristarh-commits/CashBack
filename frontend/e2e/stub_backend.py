@@ -73,7 +73,7 @@ CAMPAIGNS = [
         "cashback_rate": "6.00",
         "min_transaction_amount": "200.00",
         "budget_total": "500000.00",
-        "budget_spent": "410000.00",
+        "budget_spent": "460000.00",  # больше 90 %: остался запас для принятых
         "status": "PAUSED",
         "start_date": iso(NOW - timedelta(days=20)),
         "end_date": iso(NOW + timedelta(days=40)),
@@ -173,6 +173,7 @@ for _c in CAMPAIGNS:
     _c.setdefault("rfm_min", 1)
     _c.setdefault("rfm_max", 5)
     _c.setdefault("control_share", "0.10")
+    _c.setdefault("offers_stopped", float(_c["budget_spent"]) >= 0.9 * float(_c["budget_total"]))
     _c.setdefault("created_by", None)
     _c.setdefault("archived_at", None)
     _c.setdefault("launch", launch())
@@ -1527,6 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
             ),
             "budget_total": str(body.get("budget_total", "0")),
             "budget_spent": "0",
+            "offers_stopped": False,
             "status": "DRAFT",
             "start_date": body.get("start_date"),
             "end_date": body.get("end_date"),

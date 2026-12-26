@@ -60,6 +60,8 @@ export interface Campaign {
   min_transaction_amount: string | null;
   budget_total: string;
   budget_spent: string;
+  /** Остались последние 10 % бюджета: новых предложений нет, платят по принятым. */
+  offers_stopped: boolean;
   status: CampaignStatus;
   start_date: string;
   end_date: string;

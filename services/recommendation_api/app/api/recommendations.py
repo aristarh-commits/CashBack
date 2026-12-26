@@ -22,8 +22,8 @@ SHAP top-5 factors are attached on the explain route only.
 только в боевой выдаче; explain показывает решение самой модели.
 
 Кампанию кандидату оба маршрута берут одинаково — из SQL-функции
-``eligible_campaigns`` (миграция 009, stage C): кандидат без положенной
-клиенту кампании отбрасывается до BRE.
+``offerable_campaigns`` (миграция 033): кандидат без кампании, которую
+клиенту можно предложить, отбрасывается до BRE.
 """
 
 from __future__ import annotations
@@ -255,7 +255,9 @@ KAFKA_SEND_TIMEOUT_S = 2.0
 
 # B21/B26: «кому положена кампания» решает только eligible_campaigns
 # (статус и архив, окно дат, категория, таргет-сегменты, последнее согласие,
-# RFM, остаток бюджета и дневной лимит). Сумма покупки при выдаче неизвестна
+# RFM, остаток бюджета и дневной лимит). offerable_campaigns — она же без
+# кампаний, у которых остались последние 10 % бюджета: они — для уже принятых
+# предложений (миграция 033). Сумма покупки при выдаче неизвестна
 # (NULL): минимум проверяет R2 по min_transaction_amount — эффективному
 # минимуму категории. На MCC — первая строка функции в её же порядке:
 # лучшая ставка, затем более свежая кампания.
@@ -284,9 +286,9 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
       FROM unnest(CAST(:mccs AS text[])) AS m(mcc_code)
      CROSS JOIN LATERAL (
            SELECT ec.*
-             FROM eligible_campaigns(CAST(:user_id AS uuid), m.mcc_code,
-                                     CAST(:amount AS numeric),
-                                     CAST(:at AS timestamptz)) AS ec
+             FROM offerable_campaigns(CAST(:user_id AS uuid), m.mcc_code,
+                                      CAST(:amount AS numeric),
+                                      CAST(:at AS timestamptz)) AS ec
             -- B42: лучшая кампания среди подходящих по сумме (p_amount) и
             -- каналу — иначе лучшую по ставке отсекали R2/R5, хотя
             -- подходящая кампания с меньшей ставкой была.
@@ -294,6 +296,7 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
                    OR CAST(:channel AS text) = ANY(ec.allowed_channels))
               -- В категории уже есть действующий принятый оффер: второй
               -- mobile_api не примет (409, _OTHER_ACCEPTED_SQL) — не предлагаем.
+              -- Кампания того потратила весь бюджет — он не заплатит и не мешает.
               AND NOT EXISTS (
                   SELECT 1
                     FROM recommendations o
@@ -304,6 +307,7 @@ _ELIGIBLE_CAMPAIGNS_SQL = text(
                      AND o.expires_at > now()
                      AND c.status = 'ACTIVE'
                      AND c.end_date > now()
+                     AND c.budget_spent < c.budget_total
                      AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
                                       WHERE a.recommendation_id = o.recommendation_id))
             ORDER BY ec.cashback_rate DESC, ec.start_date DESC, ec.campaign_id
@@ -635,7 +639,7 @@ async def explain_recommendations(
     INSERT в ``recommendations``, нет события Kafka, BRE — ``EXPLAIN_RULES``
     (без записей anti-fatigue/частоты в Redis), признаки — без прогрева
     кэша Redis. Кампании — тем же read-only запросом к
-    ``eligible_campaigns``, что и в боевой выдаче."""
+    ``offerable_campaigns``, что и в боевой выдаче."""
     response, _ = await _recommend(
         request,
         user_id,

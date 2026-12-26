@@ -28,6 +28,7 @@ NEW_GROCERIES = "0b6f1a52-6a0e-4c55-9d5c-000000000001"
 NEW_CAFE = "0b6f1a52-6a0e-4c55-9d5c-000000000002"
 OLD_BOOKS = "0b6f1a52-6a0e-4c55-9d5c-000000000003"
 TAKEN_TAXI = "0b6f1a52-6a0e-4c55-9d5c-000000000004"
+TAKEN_CLOTHES = "0b6f1a52-6a0e-4c55-9d5c-000000000005"
 
 CONTROL: dict = {}
 STATE: dict = {}
@@ -44,7 +45,8 @@ def month_start(shift=0):
     return today.replace(year=months // 12, month=months % 12 + 1, day=1)
 
 
-def offer(rid, mcc, name, rate, campaign, *, status, minimum=None, purchase=None, month=None):
+def offer(rid, mcc, name, rate, campaign, *, status, minimum=None, purchase=None, month=None,
+          problem=None):
     return {
         "status": status,
         "recommendation_id": rid,
@@ -60,6 +62,7 @@ def offer(rid, mcc, name, rate, campaign, *, status, minimum=None, purchase=None
         "campaign_name": campaign,
         "expires_at": (datetime.now(UTC) + timedelta(days=5)).isoformat(),
         "accepted_at": ago(days=1).isoformat() if status == "ACCEPTED" else None,
+        "problem": problem,
     }
 
 
@@ -86,6 +89,8 @@ def reset():
                   month="2000.00"),
             offer(TAKEN_TAXI, "4121", "Такси", "5%", "Поездки по городу", status="ACCEPTED",
                   purchase="100.00"),
+            offer(TAKEN_CLOTHES, "5651", "Одежда", "6%", "Осенний гардероб", status="ACCEPTED",
+                  problem="budget_spent"),
         ],
     )
 
@@ -171,6 +176,18 @@ def history():
             "refunded_amount": refunded,
         }
 
+    def refusal(mcc, name, bought, days, reason, minimum=None):
+        return {
+            "transaction_id": f"tx-{mcc}-{days}",
+            "mcc_code": mcc,
+            "category_name": name,
+            "transaction_amount": bought,
+            "purchased_at": ago(days=days).isoformat(),
+            "campaign_name": "Декабрь со скидкой",
+            "reason": reason,
+            "min_purchase_amount": minimum,
+        }
+
     return {
         "user_id": CUSTOMER,
         "period_from": ago(days=90).isoformat(),
@@ -180,6 +197,10 @@ def history():
             item("5411", "Продукты", "1000.00", "21.00", "PENDING", 1, month_start(1), "400.00"),
             item("5732", "Электроника", "12990.00", "0.00", "CANCELLED", 2, None, "12990.00"),
             item("4121", "Такси", "640.00", "32.00", "PAID", 40, month_start()),
+        ],
+        "refusals": [
+            refusal("5812", "Рестораны", "250.00", 3, "amount_too_small", "500.00"),
+            refusal("5411", "Продукты", "1800.00", 4, "budget_spent"),
         ],
     }
 

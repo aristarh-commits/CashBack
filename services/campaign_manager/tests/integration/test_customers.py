@@ -176,8 +176,10 @@ async def test_active_campaigns_say_why_the_customer_does_not_get_them(stack):
         ],
     }
     ready = await _user(e, segment=5)
+    reserved = await _campaign(e, budget="100", spent="90")
     causes = {c["campaign_id"]: c["causes"] for c in (await _card(stack, ready))["campaigns"]}
     assert causes[str(ours)] == []
+    assert causes[str(reserved)] == ["остаток бюджета — для уже принятых предложений"]
 
 
 async def test_purchases_waiting_on_the_operations_page_are_listed(stack):

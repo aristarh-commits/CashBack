@@ -3,6 +3,7 @@ import { ApiError, getOffers, pickNewOffers, respond, type Answer, type Offer } 
 import { day, moment, money, percent } from "./format";
 import type { TabProps } from "./Home";
 import { Payout } from "./Payout";
+import { PROBLEMS } from "./reasons";
 import type { Session } from "./session";
 import { CategoryMark, Empty, Failure, Skeleton } from "./ui";
 
@@ -28,11 +29,13 @@ function useOffers(session: Session) {
     const index = order.indexOf(offer.recommendation_id);
     return index < 0 ? order.length : index;
   };
+  const accepted = offers.data?.accepted ?? [];
   return {
     picked,
     offers,
     open: [...(offers.data?.open ?? [])].sort((a, b) => place(a) - place(b)),
-    accepted: offers.data?.accepted ?? [],
+    working: accepted.filter(o => !o.problem),
+    broken: accepted.filter(o => o.problem),
   };
 }
 
@@ -40,8 +43,11 @@ function refusal(error: Error): string {
   if (error instanceof ApiError) {
     if (error.status === 410) return "Срок этого предложения закончился.";
     if (error.status === 409) {
-      return error.detail.startsWith("another accepted offer")
-        ? "В этой категории у вас уже действует предложение."
+      if (error.detail.startsWith("another accepted offer")) {
+        return "В этой категории у вас уже действует предложение.";
+      }
+      return error.detail.startsWith("the campaign of this offer")
+        ? "Принять уже нельзя: акция сейчас недоступна."
         : "На это предложение вы уже ответили.";
     }
     if (error.status === 404) return "Этого предложения больше нет.";
@@ -88,24 +94,26 @@ function OpenOffer({ offer, busy, onAnswer }: {
 function AcceptedOffer({ offer }: { offer: Offer }) {
   const cap = limits(offer);
   return (
-    <li className="offer accepted">
+    <li className={offer.problem ? "offer broken" : "offer accepted"}>
       <div className="offer-head">
         <CategoryMark mcc={offer.mcc_code} />
         <h3>{offer.category_name}<small>{offer.campaign_name}</small></h3>
         <span className="rate">{percent(offer.cashback_rate)}</span>
       </div>
-      <p>
-        Оплатите картой одну покупку
-        {offer.min_purchase_amount && ` от ${money(offer.min_purchase_amount)}`} до{" "}
-        {moment(offer.expires_at)}.{cap && ` ${cap}.`}
-      </p>
+      {offer.problem ? <p>{PROBLEMS[offer.problem]}</p> : (
+        <p>
+          Оплатите картой одну покупку
+          {offer.min_purchase_amount && ` от ${money(offer.min_purchase_amount)}`} до{" "}
+          {moment(offer.expires_at)}.{cap && ` ${cap}.`}
+        </p>
+      )}
     </li>
   );
 }
 
 export function Offers({ session, notify }: TabProps) {
   const queryClient = useQueryClient();
-  const { picked, offers, open, accepted } = useOffers(session);
+  const { picked, offers, open, working, broken } = useOffers(session);
 
   const answer = useMutation({
     mutationFn: ({ offer, action }: { offer: Offer; action: Answer }) =>
@@ -133,14 +141,15 @@ export function Offers({ session, notify }: TabProps) {
         <Skeleton rows={3} />
       ) : (
         <>
-          {accepted.length > 0 && (
-            <section>
-              <h2>Действуют сейчас</h2>
-              <ul className="offers">
-                {accepted.map(o => <AcceptedOffer key={o.recommendation_id} offer={o} />)}
-              </ul>
-            </section>
-          )}
+          {[["Действуют сейчас", working] as const, ["Сейчас не действуют", broken] as const]
+            .map(([title, accepted]) => accepted.length > 0 && (
+              <section key={title}>
+                <h2>{title}</h2>
+                <ul className="offers">
+                  {accepted.map(o => <AcceptedOffer key={o.recommendation_id} offer={o} />)}
+                </ul>
+              </section>
+            ))}
           <section>
             <h2>Для вас</h2>
             {open.length > 0 && (

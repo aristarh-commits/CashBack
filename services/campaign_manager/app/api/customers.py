@@ -82,6 +82,8 @@ CAUSES = {
     "budget": "бюджет кампании выбран",
     "daily_limit": "дневной лимит кампании выбран",
     "monthly_cap": "клиент выбрал свой предел за месяц",
+    # Не из campaign_refusals: мешает предложить кампанию, но не заплатить по ней.
+    "budget_reserve": "остаток бюджета — для уже принятых предложений",
 }
 
 _CUSTOMER_SQL = text(
@@ -176,7 +178,10 @@ _OFFERS_SQL = text(
 _CAMPAIGNS_SQL = text(
     """
     SELECT campaign_id, name,
-           campaign_refusals(campaign_id, :uid, NULL, NULL, now()) AS causes
+           campaign_refusals(campaign_id, :uid, NULL, NULL, now())
+           || CASE WHEN budget_spent < budget_total
+                    AND campaign_budget_reserved(budget_total, budget_spent)
+                   THEN ARRAY['budget_reserve'] ELSE '{}' END AS causes
       FROM cashback_campaigns
      WHERE status = 'ACTIVE' AND archived_at IS NULL
      ORDER BY name, campaign_id

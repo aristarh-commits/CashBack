@@ -64,7 +64,7 @@ async def _bre_marks(rec_app) -> list[str]:
 
 # ---------------------------------------------------------------------------
 async def test_one_lookup_per_request_for_this_user_and_moment(rec_app, mint):
-    """Оба маршрута спрашивают eligible_campaigns одним запросом: про этого
+    """Оба маршрута спрашивают offerable_campaigns одним запросом: про этого
     клиента, про все MCC-кандидаты и про текущий момент (UTC)."""
     before = datetime.now(UTC)
     await _explain(rec_app, mint)
@@ -77,7 +77,7 @@ async def test_one_lookup_per_request_for_this_user_and_moment(rec_app, mint):
         assert lookup["mccs"] == CANDIDATES
         assert lookup["at"].tzinfo is not None
         assert before - timedelta(seconds=1) <= lookup["at"] <= after
-    lookups = [q for q in rec_app.db.statements if "eligible_campaigns(" in q]
+    lookups = [q for q in rec_app.db.statements if "offerable_campaigns(" in q]
     assert len(lookups) == 2 and lookups[0] == lookups[1]
     assert not any("FOR UPDATE" in q for q in rec_app.db.statements)
 

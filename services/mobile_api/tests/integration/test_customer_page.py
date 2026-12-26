@@ -1,7 +1,8 @@
 """Integration: то, на чём стоит страница клиента (frontend/src/client).
 
 * ``GET /v1/mobile/offers``: принятые действующие предложения и те, что ждут
-  ответа, — со всеми условиями и только то, за что сейчас заплатят;
+  ответа, — со всеми условиями; если принятое сейчас не сработает — почему;
+* ``GET /v1/mobile/cashback/history``: покупки, за которые кэшбэка нет, и причина;
 * демонстрационный вход: пускает лишь к клиентам, которых создал сидер, и
   выдаёт токен, с которым работает настоящий API.
 
@@ -165,17 +166,182 @@ async def test_one_offer_per_category_with_the_best_rate(stack):
     assert _ids((await _offers(stack, uid))["open"]) == [best]
 
 
-async def test_offers_of_a_stopped_campaign_or_past_their_term_are_not_in_force(stack):
+async def _accepted(stack, uid, cid: str, mcc: str, **kwargs) -> str:
+    return await _offer(stack, uid, cid, mcc, status="ACCEPTED", snoozed=None, **kwargs)
+
+
+async def _problem(stack, uid) -> str | None:
+    (offer,) = (await _offers(stack, uid))["accepted"]
+    return offer["problem"]
+
+
+@pytest.mark.parametrize(
+    ("assignment", "problem"),
+    [
+        ("name = name", None),
+        ("budget_spent = budget_total * 0.95", None),  # запас — как раз для принятых
+        ("budget_spent = budget_total", "budget_spent"),
+        ("status = 'PAUSED'", "campaign_stopped"),
+        ("target_segment_ids = ARRAY[9]", "not_suitable"),
+        ("rfm_min = 5", "not_suitable"),
+        # Причина нужна одна: сначала та, что сама не пройдёт.
+        ("budget_spent = budget_total, target_segment_ids = ARRAY[9]", "budget_spent"),
+    ],
+)
+async def test_accepted_offer_says_why_it_would_not_work_now(stack, assignment, problem):
     uid = await _user(stack)
-    paused = await _campaign(stack, "5691")
-    for cid, mcc, expires in (
-        (paused, "5691", timedelta(days=2)),
-        (await _campaign(stack, "5712"), "5712", timedelta(minutes=-1)),
-    ):
-        await _offer(stack, uid, cid, mcc, status="ACCEPTED", snoozed=None, expires=expires)
-    assert len((await _offers(stack, uid))["accepted"]) == 1
-    await _set(stack, paused, "status = 'PAUSED'")
+    cid = await _campaign(stack, "5691")
+    await _accepted(stack, uid, cid, "5691")
+    await _set(stack, cid, assignment)
+    assert await _problem(stack, uid) == problem
+
+
+async def test_accepted_offer_depends_on_the_limits_and_the_consent(stack):
+    uid, now = await _user(stack), datetime.now(UTC)
+    cid = await _campaign(stack, "5691")
+    await _accepted(stack, uid, cid, "5691")
+    await _accrual(stack, uid, cid, "100", bought=now, accrued=now)
+    assert await _problem(stack, uid) is None
+    await _set(stack, cid, "daily_limit = 100")
+    assert await _problem(stack, uid) == "daily_limit"
+    await _set(stack, cid, "max_cashback_per_month = 100")
+    assert await _problem(stack, uid) == "monthly_cap"
+    await _sql(
+        stack,
+        "INSERT INTO user_consents (user_id, consent_type, status, document_version) "
+        "VALUES (:u, 'personalised_cashback', 'REVOKED', 'v1')",
+        {"u": uid},
+    )
+    assert await _problem(stack, uid) == "no_consent"
+
+
+async def test_finished_or_replaced_offers_are_not_listed(stack):
+    uid = await _user(stack)
+    await _accepted(
+        stack, uid, await _campaign(stack, "5712"), "5712", expires=timedelta(minutes=-1)
+    )
+    ended = await _campaign(stack, "5691")
+    await _accepted(stack, uid, ended, "5691")
+    await _set(stack, ended, "end_date = now() - interval '1 minute'")
     assert (await _offers(stack, uid))["accepted"] == []
+
+    # Бюджет кончился — категория свободна: действует предложение, принятое вместо.
+    dead = await _campaign(stack, "5812")
+    await _accepted(stack, uid, dead, "5812")
+    await _set(stack, dead, "budget_spent = budget_total")
+    instead = await _pending(stack, uid, await _campaign(stack, "5812"), "5812")
+    before = await _offers(stack, uid)
+    assert ([o["problem"] for o in before["accepted"]], _ids(before["open"])) == (
+        ["budget_spent"],
+        [instead],
+    )
+    assert (await _respond(stack, uid, instead, "ACCEPTED")).status_code == 200
+    after = await _offers(stack, uid)
+    assert [(o["recommendation_id"], o["problem"]) for o in after["accepted"]] == [(instead, None)]
+
+
+async def test_last_tenth_of_the_budget_is_not_promised_to_anyone_new(stack):
+    uid = await _user(stack)
+    cid = await _campaign(stack, "5814")
+    rid = await _pending(stack, uid, cid, "5814")
+    await _set(stack, cid, "budget_spent = budget_total * 0.8999")
+    assert _ids((await _offers(stack, uid))["open"]) == [rid]
+
+    await _set(stack, cid, "budget_spent = budget_total * 0.9")
+    assert (await _offers(stack, uid))["open"] == []
+    refused = await _respond(stack, uid, rid, "ACCEPTED")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409,
+        "the campaign of this offer is not available now",
+    )
+    # Не принято — ключа начисления нет; отказаться по-прежнему можно.
+    assert await stack["app"].state.redis.get(f"accepted_offers:{uid}:5814") is None
+    assert (await _respond(stack, uid, rid, "DECLINED")).status_code == 200
+
+
+async def _refusal(stack, uid, cid, reason, *, causes=(), amount="250.00", days=1) -> str:
+    tx = f"tx-{uuid.uuid4()}"
+    await _sql(
+        stack,
+        """
+        INSERT INTO accrual_refusals (transaction_id, user_id, campaign_id, mcc_code, amount,
+                                      transaction_at, reason, causes)
+        VALUES (:t, :u, :c, '5812', CAST(:a AS numeric), :at, :r, CAST(:causes AS text[]))
+        """,
+        {
+            "t": tx,
+            "u": uid,
+            "c": uuid.UUID(cid) if cid else None,
+            "a": amount,
+            "at": datetime.now(UTC) - timedelta(days=days),
+            "r": reason,
+            "causes": list(causes),
+        },
+    )
+    return tx
+
+
+async def _history(stack, uid, **params) -> dict:
+    async with _client(stack, uid) as ac:
+        resp = await ac.get(f"/v1/mobile/cashback/history/{uid}", params=params)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def test_history_says_why_a_purchase_brought_no_cashback(stack):
+    uid, other = await _user(stack), await _user(stack)
+    cid = await _campaign(stack, "5812")
+    await _set(stack, cid, "min_transaction_amount = 500")
+    small = await _refusal(stack, uid, cid, "not_eligible", causes=("consent", "amount"))
+    expected = [
+        ("budget_exhausted", (), "budget_spent"),
+        ("daily_limit_reached", (), "daily_limit"),
+        ("offer_expired", (), "offer_expired"),
+        ("accepted_after_purchase", (), "accepted_later"),
+        ("refunded", (), "refunded"),
+        ("zero_cashback", (), "no_cashback"),
+        ("not_eligible", ("budget", "rfm"), "budget_spent"),
+        ("not_eligible", ("control_group",), "not_suitable"),
+        ("not_eligible", (), "other"),
+        ("campaign_not_found", (), "other"),
+    ]
+    for days, (reason, causes, _) in enumerate(expected, start=2):
+        await _refusal(stack, uid, cid, reason, causes=causes, days=days)
+    # Чужая, слишком давняя и оплаченная потом — не показываются.
+    await _refusal(stack, other, cid, "budget_exhausted")
+    await _refusal(stack, uid, cid, "budget_exhausted", days=60)
+    paid = await _refusal(stack, uid, cid, "budget_exhausted")
+    now = datetime.now(UTC)
+    accrual = await _accrual(stack, uid, cid, "17.50", bought=now, accrued=now)
+    await _sql(
+        stack,
+        "UPDATE cashback_accruals SET transaction_id = :new WHERE transaction_id = :old",
+        {"new": paid, "old": accrual},
+    )
+
+    body = await _history(stack, uid)
+
+    assert [i["transaction_id"] for i in body["items"]] == [paid]
+    first, *rest = body["refusals"]
+    assert {k: v for k, v in first.items() if k != "purchased_at"} == {
+        "transaction_id": small,
+        "mcc_code": "5812",
+        "category_name": "Рестораны",
+        "transaction_amount": "250.00",
+        "campaign_name": "Promo 5812",
+        "reason": "amount_too_small",
+        "min_purchase_amount": "500.00",
+    }
+    assert [r["reason"] for r in rest] == [mobile for *_, mobile in expected]
+    assert {r["min_purchase_amount"] for r in rest} == {None}
+    assert len((await _history(stack, uid, limit=3))["refusals"]) == 3
+
+
+async def test_refusal_without_a_known_campaign_is_still_listed(stack):
+    uid = await _user(stack)
+    await _refusal(stack, uid, None, "campaign_not_found")
+    (refusal,) = (await _history(stack, uid))["refusals"]
+    assert (refusal["campaign_name"], refusal["reason"]) == (None, "other")
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,8 @@ export type Offer = Schemas["CustomerOffer"];
 export type Offers = Schemas["CustomerOffersResponse"];
 export type Balance = Schemas["CashbackBalance"];
 export type HistoryItem = Schemas["CashbackHistoryItem"];
+export type Refusal = Schemas["CashbackRefusal"];
+export type CashbackHistory = Schemas["CashbackHistoryResponse"];
 export type Category = Schemas["CashbackCategory"];
 export type Answer = Schemas["RespondAction"];
 export type AnswerResult = Schemas["RespondResponse"];
@@ -70,12 +72,10 @@ export const getBalance = (session: Session) =>
 
 export const HISTORY_DAYS = 90;
 
-export async function getHistory(session: Session): Promise<HistoryItem[]> {
+export function getHistory(session: Session): Promise<CashbackHistory> {
   const from = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
   const [path, token] = own("cashback/history", session);
-  const data = await request<Schemas["CashbackHistoryResponse"]>(
-    `${path}?period_from=${encodeURIComponent(from)}`, token);
-  return data.items;
+  return request(`${path}?period_from=${encodeURIComponent(from)}`, token);
 }
 
 /** Сообщения о выплатах и возвратах (предложения — на своей вкладке). */
