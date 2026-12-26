@@ -249,6 +249,19 @@ http://{{ include "cashback.componentName" (dict "root" . "name" "mlflow") }}:50
 {{- printf "%s-airflow" (include "cashback.fullname" .) -}}
 {{- end -}}
 
+{{/* Settings of an MLflow server the release runs. It refuses requests whose
+     Host it does not know: the pods use the Service name, port-forward —
+     localhost. Its job workers are not used here, anyone could start a job in
+     them, and they take 1.5 GB. */}}
+{{- define "cashback.mlflowServerEnv" -}}
+{{- if not (hasKey (.Values.mlflow.env | default dict) "MLFLOW_SERVER_ALLOWED_HOSTS") }}
+- name: MLFLOW_SERVER_ALLOWED_HOSTS
+  value: {{ printf "%s:5000,localhost:*,127.0.0.1:*" (include "cashback.componentName" (dict "root" . "name" "mlflow")) | quote }}
+{{- end }}
+- { name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false" }
+- { name: MLFLOW_DISABLE_TELEMETRY, value: "true" }
+{{- end -}}
+
 {{/* MLflow's metadata DB and S3 keys: only the MLflow server. */}}
 {{- define "cashback.mlflowSecretName" -}}
 {{- printf "%s-mlflow" (include "cashback.fullname" .) -}}

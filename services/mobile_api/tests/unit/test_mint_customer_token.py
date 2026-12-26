@@ -14,8 +14,8 @@ import uuid
 from pathlib import Path
 
 import httpx
+import jwt
 import pytest
-from jose import jwt
 
 from tests.conftest import customer_secret
 from tests.unit.fakes import build_app

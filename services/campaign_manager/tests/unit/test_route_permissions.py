@@ -31,7 +31,7 @@ from app.security import (
 )
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from fastapi.testclient import TestClient
 from starlette.routing import Route
 
@@ -145,9 +145,9 @@ def _calls(dependant: Dependant) -> Iterator[object]:
         yield from _calls(sub)
 
 
-def _requirement(route: Route) -> frozenset[str]:
+def _requirement(route: RouteContext) -> frozenset[str]:
     """Что проверяют зависимости маршрута (роутера и самого маршрута)."""
-    if not isinstance(route, APIRoute):  # /docs, /openapi.json …
+    if not isinstance(route.route, APIRoute):  # /docs, /openapi.json …
         return PUBLIC
     marks: set[str] = set()
     for call in _calls(route.dependant):
@@ -167,9 +167,9 @@ def _requirement(route: Route) -> frozenset[str]:
     return frozenset(marks)
 
 
-def _endpoints(app: FastAPI) -> Iterator[tuple[str, str, Route]]:
-    for route in app.routes:
-        for method in sorted(getattr(route, "methods", None) or ()):
+def _endpoints(app: FastAPI) -> Iterator[tuple[str, str, RouteContext]]:
+    for route in iter_route_contexts(app.routes):
+        for method in sorted(route.methods or ()):
             if method != "HEAD":
                 yield method, route.path, route
 
@@ -190,7 +190,7 @@ def _violations(app: FastAPI) -> list[str]:
             for m, p in seen
         ):
             out.append(f"{method} {pattern}: in the table but no such route")
-    for route in app.routes:
+    for route in (context.route for context in iter_route_contexts(app.routes)):
         if isinstance(route, APIRoute) or (type(route) is Route and route.path in DOCS_ROUTES):
             continue
         where = getattr(route, "path", None) or getattr(route, "host", "?")
@@ -230,8 +230,6 @@ def test_new_route_without_permission_breaks_the_check():
 
 def test_route_with_weaker_requirement_breaks_the_check():
     app = create_app()
-    (route,) = (r for r in app.routes if isinstance(r, APIRoute) and r.path == "/analytics/kpis")
-    app.router.routes.remove(route)
 
     @app.get("/analytics/kpis", dependencies=[Depends(get_current_user)])
     async def _kpis() -> None: ...

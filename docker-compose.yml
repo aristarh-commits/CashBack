@@ -215,10 +215,10 @@ services:
       - cashback-net
 
   # -------------------------------------------------------------------
-  # MLflow Tracking Server 2.13 — sqlite backend, local artifact volume
+  # MLflow Tracking Server 3.19 — sqlite backend, local artifact volume
   # -------------------------------------------------------------------
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v2.13.0
+    image: ghcr.io/mlflow/mlflow:v3.19.0
     container_name: cashback-mlflow
     restart: unless-stopped
     ports:
@@ -226,19 +226,26 @@ services:
     volumes:
       - mlflow-db:/mlflow/db
       - mlflow-artifacts:/mlflow/artifacts
+    environment:
+      MLFLOW_BACKEND_STORE_URI: sqlite:////mlflow/db/mlflow.db
+      MLFLOW_ARTIFACTS_DESTINATION: /mlflow/artifacts
+      # The services call it `mlflow`, the browser — `localhost`.
+      MLFLOW_SERVER_ALLOWED_HOSTS: "mlflow:5000,localhost:*,127.0.0.1:*"
+      # Not used here: anyone could start a job, and its workers take 1.5 GB.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    # A volume from an older MLflow: the server does not start on its schema.
     command:
-      - mlflow
-      - server
-      - --host=0.0.0.0
-      - --port=5000
-      - --backend-store-uri=sqlite:////mlflow/db/mlflow.db
-      - --artifacts-destination=/mlflow/artifacts
-      - --serve-artifacts
+      - sh
+      - -c
+      - >-
+        mlflow db upgrade "$$MLFLOW_BACKEND_STORE_URI" &&
+        exec mlflow server --host=0.0.0.0 --port=5000 --serve-artifacts
     networks:
       - cashback-net
 
   # -------------------------------------------------------------------
-  # Apache Airflow 2.9 — webserver, scheduler, init
+  # Apache Airflow 2.11 — webserver, scheduler, init
   # -------------------------------------------------------------------
   airflow-init:
     build:
@@ -283,7 +290,9 @@ services:
     user: "${AIRFLOW_UID:-50000}:0"
     entrypoint: /bin/bash
     # `users create` leaves an existing user alone (exit 0): reset-password
-    # brings the password of an older volume in line with .env.
+    # brings the password of an older volume in line with .env. In Airflow
+    # 2.11 it fails with the default session backend, and with this one it
+    # leaves open sessions alone — db clean ends them.
     command:
       - -c
       - |
@@ -293,9 +302,11 @@ services:
           --password "$${ADMIN_PASSWORD}" \
           --email    "$${ADMIN_EMAIL}" \
           --firstname Admin --lastname User &&
-        airflow users reset-password \
+        AIRFLOW__WEBSERVER__SESSION_BACKEND=securecookie airflow users reset-password \
           --username "$${ADMIN_USERNAME}" \
-          --password "$${ADMIN_PASSWORD}"
+          --password "$${ADMIN_PASSWORD}" &&
+        airflow db clean --tables session --clean-before-timestamp 2100-01-01 \
+          --skip-archive --yes
     volumes:
       - ./services/etl/dags:/opt/airflow/dags:ro
       - airflow-logs:/opt/airflow/logs

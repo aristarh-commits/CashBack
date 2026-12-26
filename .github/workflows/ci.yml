@@ -137,10 +137,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      # etl работает в образе Airflow, где Python новее.
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.service == 'etl' && '3.12' || '3.11' }}
           cache: "pip"
           cache-dependency-path: |
             services/${{ matrix.service }}/pyproject.toml
@@ -334,10 +335,6 @@ jobs:
           # psycopg2 для db_migrations/env.py, их нет в [dev].
           - service: mobile_api
             extra_deps: alembic==1.20.0 psycopg2-binary==2.9.13
-          # etl: ночная сверка (tests/integration/test_reconcile.py) — на
-          # схеме head: таблица находок и функции правил начисления.
-          - service: etl
-            extra_deps: alembic==1.20.0 psycopg2-binary==2.9.13
           # transaction_listener: набор сам мигрирует свою БД до head
           # (db_migrations/env.py — alembic + psycopg2, их нет в [dev]).
           - service: transaction_listener
@@ -378,10 +375,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.service == 'etl' && '3.12' || '3.11' }}
           cache: "pip"
           cache-dependency-path: |
             ${{ matrix.path || format('services/{0}', matrix.service) }}/pyproject.toml
@@ -518,16 +515,11 @@ jobs:
       - name: Install deps for offline OpenAPI dump
         run: |
           python -m pip install --upgrade pip
-          # campaign_manager base deps + pandas (rec_api schema import);
+          # campaign_manager's locked deps + pandas (rec_api schema import);
           # faiss/tenacity/mlflow/shap are stubbed by scripts/dump_openapi.py.
-          # The libraries that shape the schema are pinned to the versions
-          # the committed generated/ files were produced with: a new release
-          # changes the dump by itself (pydantic 2.14 dropped `pattern` from
-          # Decimal fields) and would turn this job red with no repo change.
-          # Bump them together with a `make gen-api-types` commit.
-          pip install -e services/campaign_manager \
-            "fastapi==0.115.14" "starlette==0.46.2" "pydantic==2.14.1"
-          pip install "pandas>=2.1.0"
+          # A new FastAPI or pydantic changes the dump by itself: commit the
+          # lock together with `make gen-api-types`.
+          pip install -r services/campaign_manager/requirements.lock "pandas>=2.1.0"
 
       - name: Set up Node 24
         uses: actions/setup-node@v4

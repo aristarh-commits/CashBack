@@ -133,7 +133,9 @@ def _record(i: int, **overrides) -> dict:
 def _stage_like_dag(tmp_path: Path, records: list[dict]) -> Path:
     staged = StagingWriter(tmp_path).write_batch(records)
     clean = Path(str(staged).replace(".parquet", ".clean.parquet"))
-    pd.DataFrame.from_records(pq.read_table(staged).to_pylist()).to_parquet(clean, index=False)
+    pd.DataFrame.from_records(pq.read_table(staged, partitioning=None).to_pylist()).to_parquet(
+        clean, index=False
+    )
     return clean
 
 
@@ -151,7 +153,7 @@ def _count(client, table: str = "transactions_raw") -> tuple[int, int]:
 def test_loader_lands_avro_records_and_reload_does_not_duplicate(ch, tmp_path):
     records = [_record(i) for i in range(50)]
     path = _stage_like_dag(tmp_path / "a", records)
-    assert "metadata" in pq.read_table(path).column_names
+    assert "metadata" in pq.read_table(path, partitioning=None).column_names
 
     assert ClickHouseLoader(ch).load_paths([path]) == 50
     # No waiting for the Buffer engine's 10-60 s timer: the loader flushed.
@@ -234,7 +236,7 @@ def test_loader_quarantines_rows_clickhouse_rejects(ch, tmp_path):
 @needs_clickhouse
 def test_loader_rejects_file_without_required_column(ch, tmp_path):
     path = _stage_like_dag(tmp_path, [_record(0)])
-    table = pq.read_table(path).drop_columns(["amount"])
+    table = pq.read_table(path, partitioning=None).drop_columns(["amount"])
     pq.write_table(table, path)
     with pytest.raises(SchemaMismatchError, match="amount"):
         ClickHouseLoader(ch).load_paths([path])

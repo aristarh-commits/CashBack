@@ -56,7 +56,7 @@ Yandex Cloud, Terraform creates the cluster and the databases first —
 * **Redis, Kafka, Schema Registry, ClickHouse** at the addresses in
   `config.*`, with or without TLS — see “Encrypted connections”.
 * **MLflow**: the chart runs it with `mlflow.enabled` and an S3 bucket, see
-  “MLflow”; or your own 2.13 server at `config.mlflowTrackingUri`.
+  “MLflow”; or your own 3.19 server at `config.mlflowTrackingUri`.
 * **Traefik 3.8** installed with `infrastructure/traefik/values.yaml` (its
   chart needs Kubernetes 1.30+). It reads the `nginx.ingress.kubernetes.io/*`
   annotations of this chart; other controllers that do are untested. What the
@@ -191,8 +191,12 @@ Open its UI through the API server:
 kubectl -n cashback port-forward svc/cashback-cashback-mlflow 5000
 ```
 
+The server answers only to its Service name and to `localhost`. For any other
+address set `MLFLOW_SERVER_ALLOWED_HOSTS` in `mlflow.env` to the whole list.
+
 It runs the `ml-training` image, so the version that writes the models is the
-one that stores them. While it restarts customers keep getting offers: the
+one that stores them. On start it brings its database to its own version; an
+older MLflow no longer opens it afterwards. While it restarts customers keep getting offers: the
 running pods hold the model in memory, only new ones wait for the server.
 
 ## Postgres backups

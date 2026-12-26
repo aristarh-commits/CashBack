@@ -36,9 +36,9 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+import jwt
 import pytest
 import pytest_asyncio
-from jose import JWTError, jwt
 
 from tests.conftest import bearer, make_token, service_secret
 
@@ -132,14 +132,9 @@ async def primed(pg_dsn, redis_url):
                     service_secret(),
                     algorithms=["HS256"],
                     audience="recommendation-api",
-                    options={
-                        "require_exp": True,
-                        "require_iat": True,
-                        "require_iss": True,
-                        "require_aud": True,
-                    },
+                    options={"require": ["exp", "iat", "iss", "aud"]},
                 )
-            except JWTError:
+            except jwt.PyJWTError:
                 return httpx.Response(401, json={"detail": "invalid or expired token"})
             if scheme != "Bearer" or claims.get("type") != "service":
                 return httpx.Response(401, json={"detail": "service token required"})

@@ -14,8 +14,8 @@ from __future__ import annotations
 import time
 from decimal import Decimal
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from jose import jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 

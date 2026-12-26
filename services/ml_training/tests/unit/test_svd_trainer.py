@@ -48,8 +48,9 @@ def test_matrix_needs_users_and_feature_columns():
         SVDPPTrainer.build_matrix(pd.DataFrame({"user_id": ["a"], "freq_5411": [1]}))
 
 
-def test_train_logs_consistent_artifacts(tmp_path):
-    uri = f"file://{tmp_path}/mlruns"
+def test_train_logs_consistent_artifacts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # артефакты без сервера MLflow пишет в ./mlruns
+    uri = f"sqlite:///{tmp_path}/mlflow.db"
     run_id = SVDPPTrainer(factors=4, iterations=2, mlflow_tracking_uri=uri).train(_rfm())
 
     client = MlflowClient(uri)

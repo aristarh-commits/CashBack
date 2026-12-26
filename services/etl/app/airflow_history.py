@@ -54,6 +54,7 @@ def clean(*, keep: timedelta, now: Optional[datetime] = None) -> dict[str, int]:
 
 
 def clean_database(cutoff: datetime) -> dict[str, int]:
+    from airflow.utils import timezone
     from airflow.utils.db_cleanup import run_cleanup
     from airflow.utils.session import create_session
     from sqlalchemy import text
@@ -64,7 +65,10 @@ def clean_database(cutoff: datetime) -> dict[str, int]:
     with create_session() as session:
         before = count(session)
     run_cleanup(
-        clean_before_timestamp=cutoff, table_names=RUN_TABLES, confirm=False, skip_archive=True
+        clean_before_timestamp=timezone.coerce_datetime(cutoff),
+        table_names=RUN_TABLES,
+        confirm=False,
+        skip_archive=True,
     )
     with create_session() as session:
         events = session.execute(text(CLEAN_LOG_SQL), {"cutoff": cutoff}).rowcount

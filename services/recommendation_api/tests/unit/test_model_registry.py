@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,7 +80,9 @@ def test_score_is_the_acceptance_probability_in_one_thread(monkeypatch):
     n_jobs=-1 обучения (поток на ядро машины) не действует."""
     columns = ["recency_days", "mcc_code_int"]
     trained = _lgbm(columns).set_params(n_jobs=-1)
-    monkeypatch.setattr("mlflow.lightgbm.load_model", lambda uri: trained)
+    # Сам модуль: `mlflow.lightgbm` до импорта — ленивая заглушка.
+    flavor = importlib.import_module("mlflow.lightgbm")
+    monkeypatch.setattr(flavor, "load_model", lambda uri: trained)
     loaded = _watcher(None)._load_version(VERSION)
 
     X = np.random.default_rng(1).random((20, 2)).astype(np.float32)

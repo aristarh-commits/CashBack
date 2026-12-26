@@ -123,9 +123,8 @@ updates:
     commit-message:
       prefix: "docker(etl)"
     ignore:
-      # The base image, the `airflow` extra and the vendored
-      # constraints-airflow-<ver>-py3.12.txt move together; a lone FROM
-      # bump fails the image build by design.
+      # The base image, the `airflow` extra and requirements.lock move
+      # together; a lone FROM bump fails the image build by design.
       - dependency-name: "apache/airflow"
 
   - package-ecosystem: "docker"

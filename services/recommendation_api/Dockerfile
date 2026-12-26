@@ -53,7 +53,8 @@ ENV PYTHONUNBUFFERED=1 \
     API_HOST=0.0.0.0 \
     API_PORT=8001 \
     OMP_NUM_THREADS=1 \
-    OPENBLAS_NUM_THREADS=1
+    OPENBLAS_NUM_THREADS=1 \
+    MLFLOW_DISABLE_TELEMETRY=true
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgomp1 curl \

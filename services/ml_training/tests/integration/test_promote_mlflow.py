@@ -28,7 +28,8 @@ def registry(tmp_path, monkeypatch):
     import mlflow
     from app import promote_model as pm
 
-    uri = f"file://{tmp_path / 'mlruns'}"
+    monkeypatch.chdir(tmp_path)  # артефакты без сервера MLflow пишет в ./mlruns
+    uri = f"sqlite:///{tmp_path}/mlflow.db"
     mlflow.set_tracking_uri(uri)
     mlflow.set_experiment("it_promote")
     monkeypatch.setattr(pm, "push_ml_metrics", lambda **kw: True)

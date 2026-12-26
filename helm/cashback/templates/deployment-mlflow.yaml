@@ -34,13 +34,14 @@ spec:
           # writes the models.
           image: {{ include "cashback.image" (dict "root" . "name" "ml-training" "image" $svc.image) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
-          command: ["mlflow", "server"]
+          # A new MLflow does not start on the schema of the old one. Clients
+          # send and get models through the server, without S3 keys
+          # (--serve-artifacts).
+          command: ["sh", "-c"]
           args:
-            - --host=0.0.0.0
-            - --port=5000
-            - --workers=2
-            # Clients send and get models through the server, without S3 keys.
-            - --serve-artifacts
+            - >-
+              mlflow db upgrade "$MLFLOW_BACKEND_STORE_URI" &&
+              exec mlflow server --host=0.0.0.0 --port=5000 --workers=2 --serve-artifacts
           ports:
             - { containerPort: 5000, name: http, protocol: TCP }
           envFrom:
@@ -48,10 +49,7 @@ spec:
           env:
             - name: MLFLOW_ARTIFACTS_DESTINATION
               value: {{ $svc.artifactsDestination | quote }}
-            # A worker is killed after 30 s by default, a large model on its
-            # way to S3 may take longer.
-            - name: MLFLOW_GUNICORN_OPTS
-              value: --timeout 300
+            {{- include "cashback.mlflowServerEnv" . | nindent 12 }}
             # uid 1000 has no home directory in the image.
             - name: HOME
               value: /tmp

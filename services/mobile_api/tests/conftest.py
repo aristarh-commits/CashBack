@@ -9,6 +9,9 @@ Settings требует сильные ``MOBILE_JWT_SECRET`` и ``SERVICE_JWT_SE
 
 from __future__ import annotations
 
+import base64
+import hmac
+import json
 import os
 import time
 import uuid
@@ -38,6 +41,19 @@ def service_secret() -> str:
     return os.environ["SERVICE_JWT_SECRET"]
 
 
+def sign(claims: dict, key: str, algorithm: str = "HS256") -> str:
+    """Подпись по RFC 7515 вручную: PyJWT сам не выпустит то, чем подделывают
+    токены, — с пустым ключом или с ``iss`` не строкой."""
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    head = b64(json.dumps({"alg": algorithm, "typ": "JWT"}).encode())
+    body = f"{head}.{b64(json.dumps(claims).encode())}"
+    digest = {"HS256": "sha256", "HS384": "sha384", "HS512": "sha512"}[algorithm]
+    return f"{body}.{b64(hmac.new(key.encode(), body.encode(), digest).digest())}"
+
+
 def make_token(
     *,
     sub: str | None,
@@ -54,8 +70,6 @@ def make_token(
 
     ``drop`` — клеймы, которые нужно убрать; ``secret`` — ключ подписи
     (по умолчанию MOBILE_JWT_SECRET)."""
-    from jose import jwt
-
     now = int(time.time())
     claims = {
         "iss": iss if iss is not None else os.environ.get("MOBILE_JWT_ISSUER", "cashback-demo-idp"),
@@ -68,9 +82,7 @@ def make_token(
     }
     for name in drop:
         claims.pop(name, None)
-    return jwt.encode(
-        claims, secret if secret is not None else customer_secret(), algorithm=algorithm
-    )
+    return sign(claims, secret if secret is not None else customer_secret(), algorithm)
 
 
 def bearer(token: str) -> dict[str, str]:

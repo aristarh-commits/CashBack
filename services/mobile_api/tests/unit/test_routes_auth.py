@@ -17,9 +17,9 @@ import uuid
 from types import SimpleNamespace
 
 import httpx
+import jwt
 import pytest
-from fastapi.routing import APIRoute
-from jose import jwt
+from fastapi.routing import APIRoute, iter_route_contexts
 
 from tests.conftest import bearer, make_token, service_secret
 from tests.unit.fakes import build_app
@@ -67,8 +67,8 @@ def test_every_route_is_public_or_requires_its_checks():
 
     names = {require_customer: CUSTOMER, require_own_user_id: OWN_USER_ID}
     seen: dict[tuple[str, str], set[str]] = {}
-    for route in create_app().routes:
-        if not isinstance(route, APIRoute):
+    for route in iter_route_contexts(create_app().routes):
+        if not isinstance(route.route, APIRoute):
             assert route.path in DOCS, f"unexpected non-API route {route.path}"
             continue
         checks = {names[c] for c in _calls(route.dependant) if c in names}

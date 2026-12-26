@@ -99,16 +99,16 @@ Engine с шестью бизнес-правилами и оптимизиров
 | Слой               | Технология                          | Версия    | Где в репо |
 |--------------------|-------------------------------------|-----------|------------|
 | Язык backend       | Python                              | 3.11      | `services/*/pyproject.toml` |
-| Web framework      | FastAPI                             | 0.115     | `services/*/app/main.py` |
+| Web framework      | FastAPI                             | 0.168     | `services/*/app/main.py` |
 | Async I/O          | asyncio + uvloop (uvicorn)          | 0.30      | `services/*/Dockerfile` |
 | OLTP               | PostgreSQL                          | 16        | `db_migrations/`, `infrastructure/postgres/` |
 | OLAP               | ClickHouse                          | 24.3      | `infrastructure/clickhouse/migrations/` |
 | Cache & feature store | Redis                            | 7.2       | `services/*/app/feature_store.py` |
 | Streaming          | Apache Kafka (KRaft)                | 3.7       | `infrastructure/kafka/schemas/`, `services/transaction_listener/` |
 | Schema registry    | Confluent Schema Registry           | 7.6       | `docker-compose.yml` |
-| Workflow           | Apache Airflow                      | 2.9       | `services/etl/dags/` |
-| ML lifecycle       | MLflow                              | 2.13      | `services/ml_training/` |
-| Ranking model      | LightGBM                            | 4.3       | `services/ml_training/app/trainer.py` |
+| Workflow           | Apache Airflow                      | 2.11      | `services/etl/dags/` |
+| ML lifecycle       | MLflow                              | 3.19      | `services/ml_training/` |
+| Ranking model      | LightGBM                            | 4.7       | `services/ml_training/app/trainer.py` |
 | Retrieval model    | implicit (ALS)                      | 0.7       | `services/ml_training/app/svd_trainer.py` |
 | Vector search      | FAISS                               | 1.15      | `services/recommendation_api/app/candidate_gen.py` |
 | ORM                | SQLAlchemy 2.0 (async)              | 2.0       | `services/campaign_manager/app/models.py` |
@@ -261,6 +261,7 @@ CashBack/
 ├── .github/                      # GitHub Actions, Dependabot, CODEOWNERS
 │   ├── workflows/
 │   │   ├── ci.yml                # 4 stages: lint -> test -> build -> deploy
+│   │   ├── audit.yml             # known vulnerabilities in pinned packages, daily
 │   │   └── nightly-smoke.yml     # full compose stack + seed + model + e2e
 │   ├── dependabot.yml
 │   └── CODEOWNERS
@@ -379,6 +380,19 @@ customer-токен демо-IdP, чужой токен → 403 / 404, ML-объ
 `tx_simulator 47.5%` (gate 40 %; orchestration исключена).
 
 ---
+
+### Уязвимые пакеты
+
+Каждый день и при каждой правке версий GitHub Actions (`dependency-audit`) сверяет закреплённые пакеты с базами известных
+уязвимостей. То же самое вручную:
+
+```bash
+pip install pip-audit && python scripts/audit_dependencies.py
+```
+
+Если проверка покраснела, обновите пакет: для Python команда — в `pyproject.toml` сервиса, добавьте к ней
+`-P <пакет>`; для фронтенда — `npm audit fix`. Когда исправления ещё нет, разберите, грозит ли уязвимость нам, и запишите её
+с причиной в `ACCEPTED` в самом скрипте.
 
 ## Развёртывание
 

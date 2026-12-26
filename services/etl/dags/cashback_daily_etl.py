@@ -196,7 +196,7 @@ def cashback_daily_etl() -> None:
         async def _validate_all() -> list[str]:
             cleansed_paths: list[str] = []
             for p in parquet_paths:
-                table = pq.read_table(p)
+                table = pq.read_table(p, partitioning=None)
                 records = table.to_pylist()
                 report = await validator.validate_batch(records)
                 log.info(

@@ -7,8 +7,8 @@ recommendation_api принимает ТОЛЬКО машинные токены
   access-токен (aud ``cashback-admin``, type ``access``) не принимается
   ни на одном маршруте;
 * ``aud = recommendation-api``, ``type = service``; ``exp``, ``iat``,
-  ``iss`` и ``aud`` обязательны (python-jose без ``require_aud`` молча
-  пропускает токен вообще без ``aud``);
+  ``iss`` и ``aud`` обязательны (PyJWT без ``require`` молча пропускает
+  токен вообще без ``exp``);
 * издатель (``iss``) сверяется со списком, разрешённым маршруту:
   боевая выдача ``GET /recommendations/{user_id}`` (пишет в Postgres и
   Kafka, тратит anti-fatigue и дневной лимит) — только ``mobile-api``;
@@ -29,9 +29,10 @@ campaign_manager: общего пакета у сервисов нет (ADR-0002
 
 from __future__ import annotations
 
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt.types import Options
 
 from app.config import get_settings
 
@@ -41,11 +42,10 @@ TOKEN_TYPE = "service"
 ISSUER_MOBILE_API = "mobile-api"
 ISSUER_CAMPAIGN_MANAGER = "campaign-manager"
 
-_DECODE_OPTIONS = {
-    "require_exp": True,
-    "require_iat": True,
-    "require_iss": True,
-    "require_aud": True,
+_DECODE_OPTIONS: Options = {
+    "require": ["exp", "iat", "iss", "aud"],
+    # Часы пода-издателя могут чуть спешить: это не подделка.
+    "verify_iat": False,
 }
 
 _bearer = HTTPBearer(auto_error=False)
@@ -66,7 +66,7 @@ def decode_service_token(token: str) -> dict:
         payload = jwt.decode(
             token, secret, algorithms=[ALGORITHM], audience=AUDIENCE, options=_DECODE_OPTIONS
         )
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
     if payload.get("type") != TOKEN_TYPE:
         raise _unauthorized("service token required")

@@ -11,8 +11,8 @@ authors = [{name = "CashBack team"}]
 #   uv pip compile pyproject.toml $T -o requirements.lock
 #   uv pip compile pyproject.toml $T --extra dev -c requirements.lock -o requirements-dev.lock
 dependencies = [
-    "python-jose[cryptography]>=3.3.0",
-    "fastapi==0.115.*",
+    "PyJWT>=2.15.1",
+    "fastapi==0.168.*",
     "uvicorn[standard]>=0.31.0",
     "pydantic==2.*",
     "pydantic-settings>=2.7.0",

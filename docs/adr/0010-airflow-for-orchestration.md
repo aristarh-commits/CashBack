@@ -22,7 +22,7 @@ failure, structured logging, observability via UI.
 
 | Option | Pros | Cons |
 |--------|------|------|
-| **Apache Airflow 2.9** | Proven; rich UI; Python-native DAGs; broad operator catalogue; battle-tested in finance. | Heavyweight (scheduler + webserver + metastore); LocalExecutor caps at one machine. |
+| **Apache Airflow 2.11** | Proven; rich UI; Python-native DAGs; broad operator catalogue; battle-tested in finance. | Heavyweight (scheduler + webserver + metastore); LocalExecutor caps at one machine. |
 | Prefect 3 | Pythonic; cloud option. | Smaller ecosystem; fewer operators. |
 | Dagster | Software-defined assets; strong typing. | Operationally lighter, but less ubiquitous in fintech. |
 | Argo Workflows | Native K8s; container-per-step. | Steeper auth setup; YAML-heavy. |
@@ -30,7 +30,7 @@ failure, structured logging, observability via UI.
 
 ## Decision
 
-**Apache Airflow 2.9.0** with **LocalExecutor** in this thesis stack
+**Apache Airflow 2.11.2** with **LocalExecutor** in this thesis stack
 (scheduler does the actual task execution — no Celery worker). For
 production we ship an `airflow-worker` service profile gated behind
 `docker compose --profile celery` and a Helm-chart toggle, so the
@@ -49,7 +49,9 @@ provisioned by `infrastructure/postgres/init/01-init-databases.sh`).
 The custom Airflow image (`airflow/etl:0.1`,
 `services/etl/Dockerfile`) bundles the ETL package so the DAG bodies
 can `from app.kafka_consumer import TransactionConsumer` without a
-PYTHONPATH dance.
+PYTHONPATH dance. Its packages come from `services/etl/requirements.lock`:
+the versions Airflow was tested with, raised where they had known
+vulnerabilities.
 
 ## Consequences
 
@@ -81,6 +83,13 @@ CronJob `cronjob-ml-retrain.yaml` (Mondays 03:00 UTC, after the 02:00
 daily ETL; `concurrencyPolicy: Forbid`) and `make train-models` locally.
 Validation is fail-closed and rollback happens only after a failed
 promotion (`services/ml_training/app/promote_model.py`).
+
+## Amendment: Airflow 2 gets no more security fixes
+
+The advisories left in 2.11.2 are fixed only in Airflow 3. They are about the
+web UI and API, which only one administrator uses and no Ingress exposes, so
+we stay for now. Airflow 3 replaces the web server, the API and the DAG
+processor: moving there is a separate piece of work.
 
 ## References
 

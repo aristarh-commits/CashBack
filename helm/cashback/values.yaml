@@ -486,7 +486,7 @@ demoDatastores:
       limits:   { memory: "2Gi" }
   mlflow:
     enabled: true
-    image: ghcr.io/mlflow/mlflow:v2.13.0
+    image: ghcr.io/mlflow/mlflow:v3.19.0
     resources:
       requests: { cpu: "50m", memory: "256Mi" }
       limits:   { memory: "1Gi" }

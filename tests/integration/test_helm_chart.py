@@ -357,6 +357,10 @@ def test_mlflow_runs_on_postgres_and_s3(render):
     assert env["MLFLOW_ARTIFACTS_DESTINATION"] == "s3://models/mlflow"
     assert env["MLFLOW_S3_ENDPOINT_URL"] == "https://s3.example"
     assert env["PGSSLMODE"] == "require"
+    # Незнакомый Host сервер отвергает, а поды зовут его по имени Service.
+    assert f"{FULL}-mlflow:5000" in env["MLFLOW_SERVER_ALLOWED_HOSTS"].split(",")
+    assert env["MLFLOW_SERVER_ENABLE_JOB_EXECUTION"] == "false"
+    assert env["MLFLOW_DISABLE_TELEMETRY"] == "true"
 
     service = objects["Service", "mlflow"]["spec"]
     labels = objects["Deployment", "mlflow"]["spec"]["template"]["metadata"]["labels"]
@@ -580,6 +584,10 @@ def test_demo_datastores_replace_the_external_addresses(render):
     assert dsn.hostname == f"{FULL}-postgres"
     for store in stores:
         assert ("Service", store) in demo
+    # MLflow отвергает незнакомый Host — поды зовут его ровно по этому адресу.
+    [server] = containers(demo["StatefulSet", "mlflow"]["spec"]["template"]["spec"])
+    address = urlsplit(config["MLFLOW_TRACKING_URI"]).netloc
+    assert address in env_of(server)["MLFLOW_SERVER_ALLOWED_HOSTS"].split(",")
 
 
 def test_bundled_postgres_only(render):

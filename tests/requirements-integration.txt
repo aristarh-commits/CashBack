@@ -12,9 +12,9 @@
 # e2e работает с живым стеком и сервисы не импортирует: достаточно этого файла.
 
 # --- раннер (tests/pyproject.toml: asyncio_mode=auto, timeout=60) ----------
-pytest==8.3.3
-pytest-asyncio==0.23.8
-pytest-timeout==2.3.1
+pytest==9.1.1
+pytest-asyncio==1.4.0
+pytest-timeout==2.4.0
 
 # --- integration: контейнеры и миграции ------------------------------------
 # Postgres / Redis / ClickHouse / Kafka (apache/kafka) / Schema Registry;
@@ -29,10 +29,10 @@ psycopg2-binary==2.9.13
 clickhouse-connect==1.10.0
 SQLAlchemy[asyncio]==2.1.4
 asyncpg==0.32.0
-pyarrow==15.0.2
+pyarrow==25.0.1
 # test_recommendation_flow.py: проверка service-токенов в app.security
 # recommendation_api (тесты подписывают их сами — tests/auth_tokens.py)
-python-jose[cryptography]==3.5.0
+PyJWT==2.15.1
 aiokafka[zstd]==0.14.0
 
 # --- integration + e2e -------------------------------------------------------

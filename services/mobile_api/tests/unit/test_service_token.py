@@ -7,9 +7,9 @@
 
 from __future__ import annotations
 
+import jwt
 import pytest
 from app.service_token import ALGORITHM, ServiceTokenProvider
-from jose import JWTError, jwt
 
 SECRET = "service-token-tests-secret-0123456789abcdef"
 
@@ -48,14 +48,14 @@ def test_mints_service_token_accepted_by_rec_api():
 )
 def test_token_does_not_verify_with_another_key(other):
     token = ServiceTokenProvider(SECRET).token()
-    with pytest.raises(JWTError):
+    with pytest.raises(jwt.PyJWTError):
         _rec_api_decode(token, other)
 
 
 def test_token_is_not_a_customer_or_admin_token():
     token = ServiceTokenProvider(SECRET).token()
     for audience in ("cashback-mobile", "cashback-admin"):
-        with pytest.raises(JWTError):
+        with pytest.raises(jwt.PyJWTError):
             jwt.decode(token, SECRET, algorithms=["HS256"], audience=audience)
 
 

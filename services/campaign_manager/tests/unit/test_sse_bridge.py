@@ -19,6 +19,7 @@ import types
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import jwt
 import pytest
 from app import events
 from app.api.events import stream
@@ -30,7 +31,6 @@ from app.events import (
 )
 from app.models import AdminUser, RolePermission
 from app.security import SSE_AUDIENCE, AuthUser, issue_sse_token, make_access_token
-from jose import jwt
 from starlette.requests import Request
 from structlog.testing import capture_logs
 

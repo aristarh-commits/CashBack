@@ -53,6 +53,8 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 import pytest_asyncio
 
+from tests.conftest import sign
+
 # Один event loop на модуль: module-scoped фикстура держит движок, Redis и
 # Kafka-продюсер приложения, привязанные к своему loop.
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
@@ -179,7 +181,7 @@ def kafka_bootstrap():
 
 
 # ---------------------------------------------------------------------------
-# Model registry: файловый MLflow с одной Production-версией
+# Model registry: MLflow на SQLite с одной Production-версией
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def mlflow_uri(tmp_path_factory) -> str:
@@ -190,7 +192,8 @@ def mlflow_uri(tmp_path_factory) -> str:
     import pandas as pd
     from mlflow.tracking import MlflowClient
 
-    uri = f"file://{tmp_path_factory.mktemp('mlruns')}"
+    folder = tmp_path_factory.mktemp("mlflow")
+    uri = f"sqlite:///{folder}/mlflow.db"
     mlflow.set_tracking_uri(uri)
     rng = np.random.default_rng(7)
     X = pd.DataFrame(
@@ -198,10 +201,11 @@ def mlflow_uri(tmp_path_factory) -> str:
     ).astype("float32")
     y = (X["mcc_code_int"] < 5600).astype(int)
     model = lgb.LGBMClassifier(n_estimators=10, min_child_samples=2, verbose=-1).fit(X, y)
+    mlflow.create_experiment("it_recommendation_api", artifact_location=f"file://{folder}/runs")
     mlflow.set_experiment("it_recommendation_api")
     with mlflow.start_run():
         mlflow.lightgbm.log_model(
-            model, "model", registered_model_name=MODEL_NAME, pip_requirements=["lightgbm"]
+            model, name="model", registered_model_name=MODEL_NAME, pip_requirements=["lightgbm"]
         )
         mlflow.log_dict({"feature_columns": FEATURE_COLUMNS}, "training_fingerprint.json")
     client = MlflowClient()
@@ -452,14 +456,13 @@ def _token(
     import time
 
     from app.config import get_settings
-    from jose import jwt
 
     now = int(time.time())
     claims = {"iss": iss, "sub": iss, "aud": aud, "type": token_type, "iat": now, "exp": now + 300}
     for name in drop:
         claims.pop(name)
     key = secret if secret is not None else get_settings().service_jwt_secret.get_secret_value()
-    return jwt.encode(claims, key, algorithm="HS256")
+    return sign(claims, key)
 
 
 def _auth(token: str) -> dict[str, str]:

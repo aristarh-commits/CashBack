@@ -124,7 +124,7 @@ async def test_wrong_audience_rejected(mint, aud):
 
 @pytest.mark.parametrize("claim", ["aud", "exp", "iat", "iss"])
 async def test_missing_required_claim_rejected(mint, claim):
-    """python-jose без require_* пропускает токен без aud/exp/iat/iss
+    """PyJWT без require пропускает токен без exp и iat
     (без exp — вечный токен)."""
     for token in (mint(drop=(claim,)), mint(drop=(claim, *LEGACY))):
         assert await _status(require_mobile_api, token) == 401
@@ -153,7 +153,7 @@ async def test_token_signed_with_other_secret_rejected(mint):
 
 
 async def test_empty_key_forged_token_rejected(mint):
-    """B19: python-jose подписывает пустым ключом — такая подделка не проходит."""
+    """B19: пустым ключом подпишет кто угодно — такая подделка не проходит."""
     assert await _status(require_mobile_api, mint(secret="")) == 401
 
 
