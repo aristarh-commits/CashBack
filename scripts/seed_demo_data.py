@@ -248,6 +248,20 @@ ACCEPT_RATE_BY_SEGMENT = {
     10: 0.15,
 }
 
+# Насколько охотнее берут кэшбэк в категории: повседневные покупки против
+# редких. Ровная доля принятых (в среднем по кампаниям она прежняя) не оставляла
+# модели, чему учиться: CV AUC гулял вокруг порога 0,5, и на части запусков
+# обучение на демо-данных отвергало свою же модель.
+ACCEPT_FACTOR_BY_MCC = {
+    "5411": 2.7,
+    "5812": 2.0,
+    "5541": 1.3,
+    "5912": 0.6,
+    "4111": 0.2,
+    "5732": 0.1,
+    "7011": 0.1,
+}
+
 CHANNELS = ["ONLINE", "POS", "ATM", "MOBILE"]
 
 
@@ -848,7 +862,7 @@ def seed_recommendations(
                 seconds=rng.uniform(0, (now - earliest).total_seconds())
             )
             expires_at = generated_at + timedelta(days=7)
-            accept_rate = ACCEPT_RATE_BY_SEGMENT.get(seg, 0.08)
+            accept_rate = ACCEPT_RATE_BY_SEGMENT.get(seg, 0.08) * ACCEPT_FACTOR_BY_MCC[mcc]
             r = rng.random()
             if r < accept_rate:
                 status = "ACCEPTED"
