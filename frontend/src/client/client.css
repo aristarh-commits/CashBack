@@ -1,0 +1,221 @@
+/*
+ * Страница клиента. Свои стили, без Tailwind и токенов админки: они приехали бы
+ * сюда целиком. Сначала телефон, на широком экране — две колонки и вкладки
+ * сверху.
+ */
+:root {
+  color-scheme: light;
+  --paper: #f1f4f1;
+  --card: #ffffff;
+  --ink: #12221b;
+  --muted: #5b6b63;
+  --line: #dde4de;
+  --deep: #0e3b2e;
+  --green: #12704f;
+  --tint: #e3efe8;
+  --lime: #d6f26b;
+  --bad: #a3302a;
+  --bad-tint: #fbeae8;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-text-size-adjust: 100%;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body, h1, h2, h3, p, ul, dl, dd { margin: 0; }
+ul { padding: 0; list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+:focus-visible { outline: 3px solid #4aa37f; outline-offset: 2px; }
+
+/* ── Каркас ─────────────────────────────────────────────────────────────── */
+.shell {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 0 16px calc(96px + env(safe-area-inset-bottom));
+}
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 60px;
+}
+.top h1 { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+h2 { font-size: 21px; font-weight: 700; letter-spacing: -.015em; margin-bottom: 12px; }
+h2 small { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.lead { color: var(--muted); max-width: 60ch; }
+section > .lead { margin-bottom: 14px; }
+
+.tabs {
+  position: fixed; z-index: 2; inset: auto 0 0;
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--line);
+}
+.tabs a {
+  display: grid; justify-items: center; gap: 2px; padding: 6px 4px;
+  border-radius: 12px; font-size: 12px; font-weight: 600;
+  color: var(--muted); text-decoration: none;
+}
+.tabs a[aria-current] { color: var(--green); }
+
+/* ── Кнопки ─────────────────────────────────────────────────────────────── */
+.primary {
+  min-height: 44px; padding: 0 20px; border: 0; border-radius: 12px;
+  background: var(--green); color: #fff; font-weight: 600;
+}
+.primary:hover:not(:disabled) { background: var(--deep); }
+.plain {
+  min-height: 44px; padding: 0 10px; border: 0; border-radius: 12px;
+  background: none; color: var(--green); font-weight: 600;
+}
+.plain:hover:not(:disabled) { background: var(--tint); }
+
+/* ── Выплата: листок календаря, потому что главное здесь — число ────────── */
+.payout {
+  display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: center;
+  padding: 20px; border-radius: 20px;
+  background: var(--deep); color: #fff;
+}
+.leaf {
+  display: grid; width: 76px; overflow: hidden;
+  border-radius: 14px; background: #fff; color: var(--ink); text-align: center;
+}
+.leaf span {
+  padding: 4px 0; background: var(--lime);
+  font-size: 13px; font-weight: 700; line-height: 1.3;
+}
+.leaf b { padding: 4px 0 8px; font-size: 38px; line-height: 1.1; letter-spacing: -.03em; }
+.payout-text p { color: #c3d8cd; }
+.payout-text strong {
+  display: block; font-size: clamp(28px, 9vw, 40px); line-height: 1.15;
+  letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.payout-text strong.quiet { font-size: 20px; letter-spacing: -.01em; white-space: normal; }
+.payout dl {
+  grid-column: 1 / -1; display: grid; gap: 6px;
+  padding-top: 14px; border-top: 1px solid #2b5a4a; font-size: 15px;
+}
+.payout dl div { display: flex; justify-content: space-between; gap: 16px; }
+.payout dt { color: #c3d8cd; }
+.payout dd { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ── Предложения ────────────────────────────────────────────────────────── */
+.offers { display: grid; gap: 12px; }
+.offer {
+  display: grid; align-content: start; gap: 8px; padding: 16px;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--card);
+}
+.offer.accepted { background: var(--tint); border-color: #bcd8c9; }
+.offer.accepted .mark { background: #fff; }
+.offer-head { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
+.offer h3, .purchase h3 { font-size: 16px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.offer h3 small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+.rate {
+  font-size: 30px; font-weight: 700; line-height: 1; letter-spacing: -.03em;
+  color: var(--green); font-variant-numeric: tabular-nums;
+}
+.term { color: var(--muted); font-size: 14px; }
+.answers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; padding-top: 4px; }
+.mark {
+  display: grid; place-items: center; width: 42px; height: 42px; flex: none;
+  border-radius: 12px; background: var(--tint); color: var(--green);
+}
+
+/* ── Списки: сообщения, начисления, категории ───────────────────────────── */
+.rows { border: 1px solid var(--line); border-radius: 18px; background: var(--card); overflow: hidden; }
+.rows > li + li { border-top: 1px solid var(--line); }
+.message, .purchase { display: grid; gap: 12px; padding: 14px 16px; align-items: center; }
+.message { grid-template-columns: auto 1fr; align-items: start; }
+.message small, .purchase p, .earned small { color: var(--muted); font-size: 14px; }
+.purchase { grid-template-columns: auto 1fr auto; }
+.earned { display: grid; justify-items: end; text-align: right; }
+.earned b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.purchase.pending .earned b, .purchase.paid .earned b { color: var(--green); }
+.purchase.cancelled h3, .purchase.cancelled .earned b { color: var(--muted); font-weight: 500; }
+
+.switches label {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center;
+  padding: 9px 16px; cursor: pointer;
+}
+.switches input {
+  appearance: none; position: relative; width: 48px; height: 28px; margin: 0;
+  border-radius: 14px; background: #8b9a92; cursor: pointer; transition: background .15s;
+}
+.switches input::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px;
+  border-radius: 50%; background: #fff; transition: translate .15s;
+}
+.switches input:checked { background: var(--green); }
+.switches input:checked::after { translate: 20px; }
+
+/* ── Состояния ──────────────────────────────────────────────────────────── */
+.empty { padding: 20px 16px; border: 1px dashed #b9c5bc; border-radius: 18px; color: var(--muted); }
+.failure {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 4px 12px; margin-bottom: 12px; padding: 8px 8px 8px 16px;
+  border-radius: 14px; background: var(--bad-tint); color: var(--bad);
+}
+.failure .plain { color: var(--bad); }
+.failure .plain:hover { background: #f5d6d3; }
+.skeleton { height: 84px; margin-bottom: 12px; border-radius: 18px; background: #e3e9e4; animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+.toast-area {
+  position: fixed; z-index: 3; inset: auto 16px calc(84px + env(safe-area-inset-bottom));
+  display: grid; justify-items: center; pointer-events: none;
+}
+.toast {
+  max-width: 480px; padding: 12px 18px; border-radius: 14px;
+  background: var(--ink); color: #fff; box-shadow: 0 6px 24px rgb(18 34 27 / .22);
+}
+.toast.bad { background: var(--bad); }
+
+/* ── Вход ───────────────────────────────────────────────────────────────── */
+.signin { max-width: 440px; margin: 0 auto; padding: 56px 20px 40px; gap: 14px; }
+.signin-mark { color: var(--green); }
+.signin h1 { font-size: 30px; letter-spacing: -.025em; line-height: 1.15; }
+.notice { padding: 10px 14px; border-radius: 12px; background: var(--tint); }
+.notice.bad { background: var(--bad-tint); color: var(--bad); }
+.customers { display: grid; gap: 8px; margin-top: 6px; }
+.customers button {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; padding: 12px 16px; text-align: left;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+}
+.customers button:hover:not(:disabled) { border-color: var(--green); }
+.customers small { display: block; color: var(--muted); font-size: 14px; }
+.number { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
+.number > div { display: flex; gap: 8px; }
+.number input {
+  flex: 1; width: 100%; min-width: 0; min-height: 44px; padding: 0 14px;
+  border: 1px solid #a9b6ad; border-radius: 12px; background: var(--card);
+}
+
+/* ── Широкий экран ──────────────────────────────────────────────────────── */
+@media (min-width: 760px) {
+  .shell { padding: 0 24px 64px; }
+  .top { min-height: 76px; }
+  .top h1 { font-size: 24px; }
+  .tabs {
+    position: static; display: flex; gap: 4px; margin-bottom: 24px; padding: 0;
+    background: none; border: 0; border-bottom: 1px solid var(--line);
+  }
+  .tabs a {
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px 12px; margin-bottom: -1px;
+    border-radius: 0; border-bottom: 3px solid transparent; font-size: 15px;
+  }
+  .tabs a[aria-current] { border-bottom-color: var(--green); }
+  .offers { grid-template-columns: 1fr 1fr; }
+  .payout { grid-template-columns: auto 1fr auto; padding: 24px 28px; }
+  .payout dl { grid-column: auto; padding: 0 0 0 28px; border-top: 0; border-left: 1px solid #2b5a4a; }
+  .switches { display: grid; grid-template-columns: 1fr 1fr; }
+  .rows.switches > li { border-top: 0; border-bottom: 1px solid var(--line); }
+  .switches > li:nth-child(odd) { border-right: 1px solid var(--line); }
+  .toast-area { inset: auto 24px 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

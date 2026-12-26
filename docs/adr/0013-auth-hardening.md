@@ -63,7 +63,8 @@ TLS termination, and the Airflow / Grafana / MLflow UIs.
 Customer authentication: building a login for bank customers is not the job
 of this system — the bank's IdP issues customer tokens. The demo replaces the
 IdP with a script that signs tokens with `MOBILE_JWT_SECRET`; no runtime
-endpoint mints customer tokens.
+endpoint mints customer tokens in production (demo stands: `DEMO_LOGIN`
+below).
 
 ## Decision
 
@@ -188,6 +189,16 @@ endpoint mints customer tokens.
   environment or `.env`; root tests, e2e and locust mint tokens the same way
   (`tests/auth_tokens.py`). Production replaces it with the bank IdP: same
   claims, its own issuer in `MOBILE_JWT_ISSUER`.
+* The customer page (`/client/`) has no login of its own. The bank's app opens
+  `/client/#token=<customer token>`: a URL fragment is not sent to the server,
+  so the token stays out of access logs; the page removes it from the address
+  bar and keeps it in `sessionStorage` until the tab is closed.
+* Demo stands may let a visitor pick a customer: with `DEMO_LOGIN=true`
+  mobile_api lists a few made-up customers and mints a 1 h token
+  (`POST /v1/demo/login`). It is false by default (both routes answer 404), and
+  even when it is on only customers whose `external_id` starts with `demo_` —
+  the ones `scripts/seed_demo_data.py` creates — can be entered, so switching it
+  on by mistake exposes no real customer.
 
 ### ML explanations without side effects (B27)
 

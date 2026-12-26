@@ -355,6 +355,12 @@ kubectl -n cashback exec deploy/cashback-campaign-manager -- python -m app.login
 
 `values-demo.yaml` turns the codes off.
 
+`/client/` is the customer's page. In production the bank's app opens it as
+`/client/#token=<customer token>` (the token mobile-api accepts, `iss` =
+`config.mobileJwtIssuer`). `config.demoLogin` (`DEMO_LOGIN`, off by default, on
+in `values-demo.yaml`) lets anyone pick a made-up customer instead; it knows
+only customers whose `external_id` starts with `demo_`.
+
 `config.corsOrigins` (`CORS_ORIGINS`, comma-separated) is empty by default:
 the UI is same-origin through the ingress; `*` is refused by the services.
 

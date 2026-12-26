@@ -87,6 +87,10 @@ export function unexpectedErrors(sink: string[]): string[] {
 const STUB_PATH = path.join(HERE, 'stub_backend.py');
 export const CAMPAIGN_STUB = `http://localhost:${process.env.STUB_CAMPAIGN_PORT ?? '8002'}`;
 
+/** Стаб mobile_api (порт 8003) для страницы клиента; vite-прокси — MOBILE_API_TARGET. */
+export const MOBILE_STUB_PATH = path.join(HERE, 'stub_mobile.py');
+export const MOBILE_STUB = `http://localhost:${process.env.STUB_MOBILE_PORT ?? '8003'}`;
+
 /** Учётки стаба (только E2E; встроенного admin/admin больше нет). */
 export const STUB_USERS = {
   admin:     { email: 'admin@bank.ru',      password: 'Admin-e2e-Passw0rd' },
@@ -121,9 +125,9 @@ export function stubApi(pathname: string, init?: RequestInit): Promise<Response>
   return fetch(`${CAMPAIGN_STUB}${pathname}`, init);
 }
 
-async function stubIsUp(): Promise<boolean> {
+async function stubIsUp(url = CAMPAIGN_STUB): Promise<boolean> {
   try {
-    const r = await fetch(`${CAMPAIGN_STUB}/health/live`, {
+    const r = await fetch(`${url}/health/live`, {
       signal: AbortSignal.timeout(1500),
     });
     return r.ok;
@@ -132,20 +136,22 @@ async function stubIsUp(): Promise<boolean> {
   }
 }
 
-export async function startStub(): Promise<ChildProcess> {
-  const proc = spawn('python3', [STUB_PATH], { stdio: 'ignore' });
+export async function startStub(url = CAMPAIGN_STUB, script = STUB_PATH): Promise<ChildProcess> {
+  const proc = spawn('python3', [script], { stdio: 'ignore' });
   for (let i = 0; i < 40; i++) {
-    if (await stubIsUp()) return proc;
+    if (await stubIsUp(url)) return proc;
     await new Promise(r => setTimeout(r, 250));
   }
   proc.kill();
-  throw new Error(`stub backend did not start on ${CAMPAIGN_STUB} within 10s`);
+  throw new Error(`stub backend did not start on ${url} within 10s`);
 }
 
-export async function stopStub(proc: ChildProcess | undefined): Promise<void> {
+export async function stopStub(
+  proc: ChildProcess | undefined, url = CAMPAIGN_STUB,
+): Promise<void> {
   proc?.kill('SIGTERM');
   for (let i = 0; i < 20; i++) {
-    if (!(await stubIsUp())) return;
+    if (!(await stubIsUp(url))) return;
     await new Promise(r => setTimeout(r, 250));
   }
 }

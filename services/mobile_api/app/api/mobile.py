@@ -4,6 +4,7 @@ The router exposes these endpoints under ``/v1/mobile``:
 
     * GET    /v1/mobile/recommendations/{user_id}
     * POST   /v1/mobile/recommendations/{rec_id}/respond
+    * GET    /v1/mobile/offers/{user_id}
     * GET    /v1/mobile/cashback/history/{user_id}
     * GET    /v1/mobile/cashback/balance/{user_id}
     * GET    /v1/mobile/notifications/{user_id}
@@ -49,6 +50,8 @@ from app.schemas import (
     CashbackCategory,
     CashbackHistoryItem,
     CashbackHistoryResponse,
+    CustomerOffer,
+    CustomerOffersResponse,
     MobileNotificationsResponse,
     MobileRecommendation,
     MobileRecommendationsResponse,
@@ -455,19 +458,22 @@ _RESPONDABLE_STATUSES = ("PENDING", "SNOOZE")
 # молча заменял бы первый, и покупка по первому не оплачивалась. Поэтому второй
 # не принимается (409), пока первый действует: не истёк, не оплачен, его кампания
 # активна. Тот же фильтр в выдаче — recommendation_api, _ELIGIBLE_CAMPAIGNS_SQL.
-_OTHER_ACCEPTED_SQL = """
+_IN_FORCE_SQL = """
+    o.response_status = 'ACCEPTED'
+               AND o.expires_at > now()
+               AND c.status = 'ACTIVE'
+               AND c.end_date > now()
+               AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                                WHERE a.recommendation_id = o.recommendation_id)
+"""
+_OTHER_ACCEPTED_SQL = f"""
     EXISTS (SELECT 1
               FROM recommendations o
               JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
              WHERE o.user_id = r.user_id
                AND o.mcc_code = r.mcc_code
                AND o.recommendation_id <> r.recommendation_id
-               AND o.response_status = 'ACCEPTED'
-               AND o.expires_at > now()
-               AND c.status = 'ACTIVE'
-               AND c.end_date > now()
-               AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
-                                WHERE a.recommendation_id = o.recommendation_id))
+               AND {_IN_FORCE_SQL})
 """
 
 # Приёмы в одной категории клиента — по очереди: иначе два параллельных не
@@ -791,6 +797,112 @@ async def respond_to_recommendation(
         action=payload.action,
         accepted_offer_key=activation.key if activation is not None else None,
         snooze_until=snooze_until,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2b) GET /v1/mobile/offers/{user_id} — что клиенту уже предложили
+# ---------------------------------------------------------------------------
+# /recommendations подбирает новое: оффер попадает туда один раз, затем кампания
+# две недели не предлагается (R3), а сам показ расходует дневной предел. Экрану
+# же нужно всё, что действует сейчас, сколько раз его ни откроют. Этот запрос
+# ничего не меняет и recommendation_api не зовёт.
+#
+# Ждут ответа (open): показанные и не отложенные, по одному на категорию — с
+# лучшей ставкой. Оффер, который сейчас не оплатили бы (кампания остановлена,
+# бюджет исчерпан, предел клиента выбран, в категории уже есть принятый),
+# скрыт: принимать его незачем.
+_ACCEPTED_OFFERS_SQL = text(
+    f"""
+    SELECT o.recommendation_id,
+           btrim(o.mcc_code)              AS mcc_code,
+           o.responded_at                 AS accepted_at,
+           LEAST(o.expires_at, c.end_date) AS expires_at,
+           c.campaign_id,
+           c.name                         AS campaign_name,
+           c.cashback_rate,
+           COALESCE(cc.min_transaction_amount, c.min_transaction_amount)
+                                          AS min_purchase_amount,
+           c.max_cashback_per_purchase,
+           c.max_cashback_per_month
+      FROM recommendations o
+      JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
+      LEFT JOIN campaign_categories cc
+             ON cc.campaign_id = o.campaign_id AND cc.mcc_code = o.mcc_code
+     WHERE o.user_id = :uid
+       AND {_IN_FORCE_SQL}
+     ORDER BY o.responded_at DESC, o.recommendation_id
+    """
+)
+_UNANSWERED_OFFERS_SQL = text(
+    f"""
+    SELECT DISTINCT ON (r.mcc_code)
+           r.recommendation_id,
+           btrim(r.mcc_code)              AS mcc_code,
+           NULL::timestamptz              AS accepted_at,
+           LEAST(r.expires_at, e.end_date) AS expires_at,
+           r.generated_at,
+           c.campaign_id,
+           c.name                         AS campaign_name,
+           c.cashback_rate,
+           e.min_transaction_amount       AS min_purchase_amount,
+           c.max_cashback_per_purchase,
+           c.max_cashback_per_month
+      FROM recommendations r
+      JOIN cashback_campaigns c ON c.campaign_id = r.campaign_id
+      JOIN LATERAL eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) e
+             ON e.campaign_id = r.campaign_id
+     WHERE r.user_id = :uid
+       AND r.response_status IN ('PENDING', 'SNOOZE')
+       AND r.snoozed_until IS NULL
+       AND r.expires_at > now()
+       AND NOT {_CATEGORY_HIDDEN_SQL}
+       AND NOT {_OTHER_ACCEPTED_SQL}
+     ORDER BY r.mcc_code, c.cashback_rate DESC, r.generated_at DESC, r.recommendation_id
+    """
+)
+
+
+def _customer_offer(row: Any, cdn_base_url: str) -> CustomerOffer:
+    info = lookup(row.mcc_code)
+    return CustomerOffer(
+        recommendation_id=row.recommendation_id,
+        mcc_code=row.mcc_code,
+        category_name=info.name,
+        category_icon_url=icon_url(cdn_base_url, row.mcc_code),
+        cashback_rate=_format_rate(row.cashback_rate),
+        min_purchase_amount=row.min_purchase_amount,
+        terms_summary=_trim(info.terms_summary, 140),
+        campaign_id=row.campaign_id,
+        campaign_name=row.campaign_name,
+        expires_at=row.expires_at,
+        accepted_at=row.accepted_at,
+        **_caps(row._mapping),
+    )
+
+
+@router.get(
+    "/offers/{user_id}",
+    response_model=CustomerOffersResponse,
+)
+async def customer_offers(
+    request: Request,
+    user_id: uuid.UUID = Depends(require_own_user_id),
+) -> CustomerOffersResponse:
+    """Принятые клиентом предложения и те, на которые он ещё не ответил."""
+    state = request.app.state
+    async with state.db_engine.connect() as conn:
+        accepted = (await conn.execute(_ACCEPTED_OFFERS_SQL, {"uid": user_id})).fetchall()
+        unanswered = (await conn.execute(_UNANSWERED_OFFERS_SQL, {"uid": user_id})).fetchall()
+    # Недавние первыми, в одной выдаче — по ставке.
+    unanswered = sorted(
+        unanswered, key=lambda row: (row.generated_at, row.cashback_rate), reverse=True
+    )
+    cdn = state.settings.cdn_base_url
+    return CustomerOffersResponse(
+        user_id=user_id,
+        accepted=[_customer_offer(row, cdn) for row in accepted],
+        open=[_customer_offer(row, cdn) for row in unanswered],
     )
 
 

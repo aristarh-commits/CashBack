@@ -29,6 +29,9 @@ PUBLIC = {
     ("GET", "/health/live"),
     ("GET", "/health/ready"),
     ("GET", "/metrics"),
+    # Вход для показа системы: 404, пока не включён DEMO_LOGIN (test_demo_login.py).
+    ("GET", "/v1/demo/customers"),
+    ("POST", "/v1/demo/login"),
 }
 # Маршруты документации FastAPI (не APIRoute): /openapi.json, /docs, /redoc.
 DOCS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
@@ -39,6 +42,7 @@ PROTECTED = {
     ("GET", "/v1/mobile/recommendations/{user_id}"): {CUSTOMER, OWN_USER_ID},
     # Владелец рекомендации проверяется в SQL отклика (чужая — 404).
     ("POST", "/v1/mobile/recommendations/{recommendation_id}/respond"): {CUSTOMER},
+    ("GET", "/v1/mobile/offers/{user_id}"): {CUSTOMER, OWN_USER_ID},
     ("GET", "/v1/mobile/cashback/history/{user_id}"): {CUSTOMER, OWN_USER_ID},
     ("GET", "/v1/mobile/cashback/balance/{user_id}"): {CUSTOMER, OWN_USER_ID},
     # B52: входящие in-app — только свои.
@@ -86,6 +90,7 @@ async def mobile():
 
 
 USER_ROUTES = [
+    ("GET", "/v1/mobile/offers/{uid}"),
     ("GET", "/v1/mobile/recommendations/{uid}"),
     ("GET", "/v1/mobile/cashback/history/{uid}"),
     ("GET", "/v1/mobile/cashback/balance/{uid}"),
