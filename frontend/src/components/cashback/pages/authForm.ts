@@ -13,6 +13,9 @@ export const authLabelStyle: CSSProperties = {
   fontSize: 12, fontWeight: 600, color: "#374151", display: "block", margin: "16px 0 6px",
 };
 
+/** Одноразовый код: столько цифр показывает приложение-аутентификатор. */
+export const CODE_LENGTH = 6;
+
 /** «Повторите через N мин» из Retry-After (секунды) ответа 429. */
 export function retryAfterText(err: unknown): string {
   const header = (err as AxiosError | undefined)?.response?.headers?.["retry-after"];

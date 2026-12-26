@@ -11,6 +11,9 @@
 demoDatastores:
   enabled: true
 
+config:
+  loginCodeRequired: false   # demo accounts: the password is enough
+
 ingress:
   # Browsers resolve *.localhost to 127.0.0.1 themselves.
   host: cashback.localhost

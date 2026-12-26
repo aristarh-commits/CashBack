@@ -52,18 +52,33 @@ test('мастер кампании открывается на шаге 1', asy
   await page.getByText('Отмена').first().click();
 });
 
-test('«Запустить кампанию» добавляет в список АКТИВНУЮ кампанию (B46)', async () => {
+/** Демо-пользователь — из меню в шапке. */
+async function switchUser(p: Page, name: string): Promise<void> {
+  await p.locator('header').getByTestId('user-menu').click();
+  await p.locator('header').getByRole('button', { name: new RegExp(name) }).last().click();
+}
+
+test('«Отправить на запуск»: свою кампанию запускает другой пользователь (B46)', async () => {
   await page.locator('aside >> text=Кампании').first().click();
   await expect(page.getByText(/^Активные \(2\)/)).toBeVisible();
   await openNewCampaignWizard(page);
   await fillWizardToReview(page, 'Демо-запуск B46');
-  await page.getByRole('button', { name: /Запустить кампанию/ }).click();
+  await page.getByRole('button', { name: 'Отправить на запуск' }).click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
-  // Раньше уходил черновик: «Активные» не менялись, кампания была в «Черновиках».
-  await expect(page.getByText(/^Активные \(3\)/)).toBeVisible();
-  await expect(page.getByText('Кампания создана и запущена')).toBeVisible();
+  await expect(page.getByText('Кампания создана и отправлена на запуск')).toBeVisible();
+  await expect(page.getByText(/^Активные \(2\)/)).toBeVisible();
+  await page.getByText(/^Ждут запуска \(2\)/).click();      // вторая — черновик Ольги Новиковой
+  await page.getByText('Демо-запуск B46').first().click();
+  await expect(page.getByTestId('campaign-launch')).toContainText('должен другой сотрудник');
+  await expect(page.getByRole('button', { name: 'Запустить', exact: true })).toHaveCount(0);
+
+  await switchUser(page, 'Мария Соколова');
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await expect(page.getByText('Кампания запущена')).toBeVisible();
   await page.getByText(/^Активные \(3\)/).click();
-  await expect(page.getByText('Демо-запуск B46')).toBeVisible();
+  await expect(page.getByText('Демо-запуск B46').first()).toBeVisible();
+  await page.getByText(/^Все \(/).click();
+  await switchUser(page, 'Аристарх Панин');
 });
 
 test('визард не пускает дальше при несогласованных полях (B46)', async () => {
@@ -174,23 +189,20 @@ test('«В архив»: кампания уходит из списка, «По
 
 test('запуск кампании с будущим стартом → «запустится ДД.ММ.ГГГГ» (B25)', async () => {
   await waitCampaignToastGone(page);
+  await switchUser(page, 'Мария Соколова');
   await openNewCampaignWizard(page);
   await fillWizardToReview(page, 'Демо-будущий-старт', { startInDays: 10 });
-  await page.getByRole('button', { name: /Запустить кампанию/ }).click();
-  await expect(page.getByText(`Кампания создана и активирована — запустится ${ruDay(isoDay(10))}`))
-    .toBeVisible();
-  await expect(page.getByText('Кампания создана и запущена')).toHaveCount(0);
-
-  // Тот же признак при запуске черновика из карточки; черновик со стартом в
-  // прошлом — обычное «запущена».
-  await waitCampaignToastGone(page);
-  await openNewCampaignWizard(page);
-  await fillWizardToReview(page, 'Демо-черновик-будущий', { startInDays: 7 });
   await page.getByRole('button', { name: /Сохранить черновик/ }).click();
   await waitCampaignToastGone(page);
-  await page.getByText('Демо-черновик-будущий').first().click();
+  await page.getByText('Демо-будущий-старт').first().click();
+  await page.getByRole('button', { name: 'На запуск', exact: true }).click();
+  await expect(page.getByText('Кампания отправлена на запуск')).toBeVisible();
+  await switchUser(page, 'Аристарх Панин');
+  await waitCampaignToastGone(page);
   await page.getByRole('button', { name: 'Запустить', exact: true }).click();
-  await expect(page.getByText(`Кампания активирована — запустится ${ruDay(isoDay(7))}`)).toBeVisible();
+  await expect(page.getByText(`Кампания активирована — запустится ${ruDay(isoDay(10))}`)).toBeVisible();
+
+  // Старт в прошлом — обычное «запущена».
   await waitCampaignToastGone(page);
   await page.getByText('Электроника — Бизнес').first().click();         // старт 2026-05-15
   await page.getByRole('button', { name: 'Запустить', exact: true }).click();

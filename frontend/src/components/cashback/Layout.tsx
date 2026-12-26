@@ -249,7 +249,7 @@ export function TopBar({ title, subtitle, action, currentUser, onUserSwitch, onL
       {action}
       {/* Role switcher (demo) */}
       <div style={{ position: "relative" }}>
-        <button onClick={() => setShowMenu(v => !v)} style={{
+        <button data-testid="user-menu" onClick={() => setShowMenu(v => !v)} style={{
           display: "flex", alignItems: "center", gap: 8,
           padding: "6px 12px", borderRadius: 8,
           border: "1px solid #e2e8f0", background: "white",

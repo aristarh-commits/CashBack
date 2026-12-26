@@ -1,7 +1,10 @@
 """Аутентификация и управление пользователями админ-панели (фаза 15, этап B).
 
 * ``POST /auth/login``   — пара JWT-токенов по email+паролю; троттлинг в
-  Redis (B20), ровно один bcrypt на запрос в пуле потоков (B35)
+  Redis (B20), ровно один bcrypt на запрос в пуле потоков (B35). Настроен
+  одноразовый код — нужен и он (``app/login_code.py``)
+* ``POST /auth/code/setup`` и ``…/confirm`` — настроить код: ключ для
+  приложения, затем первый код из него → новая пара, старые токены гаснут
 * ``POST /auth/refresh`` — ротация: refresh-токен одноразовый; повторное
   предъявление отзывает всё семейство (B35)
 * ``POST /auth/logout``  — отзыв семейства refresh-токенов
@@ -12,13 +15,17 @@
   ``users``; роль ADMIN выдаёт и учётки ADMIN меняет только ADMIN —
   ``rbac.forbid_admin_escalation``; DELETE отсутствует сознательно —
   деактивация через ``is_active=false`` сохраняет аудит-след)
+* ``DELETE /auth/users/{id}/code`` — сбросить код другому сотруднику
+  (потерял телефон): при входе он настроит новый
 
 Ключи Redis:
 * ``auth:refresh:{jti}`` → ``{"uid", "fam"}``, TTL = срок refresh-токена —
   пишется при выдаче, забирается атомарным GETDEL при обмене;
 * ``auth:refresh_fam_revoked:{fam}`` — отозванное семейство (TTL 7 дней);
 * ``auth:login_fail:{sha256(email)}:{ip}`` / ``auth:login_ip:{ip}`` —
-  счётчики попыток входа в окне ``LOGIN_THROTTLE_WINDOW_SECONDS``.
+  счётчики попыток входа в окне ``LOGIN_THROTTLE_WINDOW_SECONDS``;
+* ``auth:login_code:{user_id}`` — попытки ввести код за то же окно, с любых
+  адресов: верный пароль этот счётчик не сбрасывает.
 
 Отказ Redis: логин работает без троттлинга (fail-open, error-лог —
 доступность админки важнее, перебор и так ограничен стоимостью bcrypt),
@@ -45,6 +52,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import login_code
 from app.config import get_settings
 from app.db import get_session_dep
 from app.models import AdminUser
@@ -54,6 +62,8 @@ from app.schemas import (
     AdminUserResponse,
     AdminUserUpdate,
     ChangePasswordRequest,
+    LoginCodeConfirm,
+    LoginCodeSetup,
     LoginRequest,
     RefreshRequest,
     TokenPairResponse,
@@ -63,6 +73,7 @@ from app.security import (
     AuthUser,
     decode_token,
     get_current_user,
+    get_current_user_allow_code_setup,
     get_current_user_allow_pwd_change,
     hash_password_async,
     load_token_user,
@@ -79,6 +90,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 _CREDENTIALS_ERROR = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
     detail="invalid email or password",
+)
+# Пароль верен: форма входа по этому ответу спрашивает код.
+_CODE_REQUIRED = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED, detail="one-time code required"
+)
+_CODE_INVALID = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid one-time code"
 )
 _REDIS_ERRORS = (RedisError, OSError)
 
@@ -194,15 +212,68 @@ async def _throttle_reset(redis: Any, email: str, ip: str) -> None:
         log.error("login_throttle_unavailable", error=str(exc))
 
 
+def _too_many_attempts(retry_after: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="too many login attempts",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 async def _check_throttle(redis: Any, email: str, ip: str) -> None:
     retry_after = await _throttle_attempt(redis, email, ip)
     if retry_after is not None:
         log.warning("login_throttled", email=email, ip=ip)
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="too many login attempts",
-            headers={"Retry-After": str(retry_after)},
-        )
+        raise _too_many_attempts(retry_after)
+
+
+def _code_key(user_id: uuid.UUID) -> str:
+    return f"auth:login_code:{user_id}"
+
+
+async def _check_code_throttle(redis: Any, user: AdminUser) -> None:
+    """Кодов всего миллион, поэтому попытки считаются на учётку, а не на адрес."""
+    cfg = get_settings()
+    window = cfg.login_throttle_window_seconds
+    key = _code_key(user.user_id)
+    try:
+        redis = _require_redis(redis)
+        if await _hit(redis, key, window) <= cfg.login_max_codes_per_user:
+            return
+        ttl = int(await redis.ttl(key))
+    except _REDIS_ERRORS as exc:
+        log.error("login_throttle_unavailable", error=str(exc))
+        return
+    log.warning("login_code_throttled", email=user.email)
+    raise _too_many_attempts(ttl if ttl > 0 else window)
+
+
+async def _code_throttle_reset(redis: Any, user_id: uuid.UUID) -> None:
+    try:
+        await _require_redis(redis).delete(_code_key(user_id))
+    except _REDIS_ERRORS as exc:
+        log.error("login_throttle_unavailable", error=str(exc))
+
+
+async def _check_login_code(
+    session: AsyncSession, redis: Any, user: AdminUser, code: str | None
+) -> None:
+    """Код при входе — если он обязателен и сотрудник его настроил."""
+    if not get_settings().login_code_required or not user.login_code_set:
+        return
+    secret = login_code.decrypt(user.totp_secret or "")
+    if secret is None:
+        # Ключ зашифрован прежним JWT_SECRET — настроит код заново.
+        log.error("login_code_undecryptable", email=user.email)
+        login_code.forget(user)
+        return
+    if code is None:
+        raise _CODE_REQUIRED
+    await _check_code_throttle(redis, user)
+    if not await login_code.spend(session, user, secret, code):
+        log.warning("login_code_failed", email=user.email)
+        raise _CODE_INVALID
+    await _code_throttle_reset(redis, user.user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +306,7 @@ async def _issue_pair(
         refresh_token=refresh_token,
         token_type="bearer",
         must_change_password=bool(user.must_change_password),
+        must_set_login_code=login_code.required(user),
     )
 
 
@@ -261,6 +333,7 @@ async def login(
         raise _CREDENTIALS_ERROR
 
     await _throttle_reset(redis, email, ip)
+    await _check_login_code(session, redis, user, payload.code)
     user.last_login_at = datetime.now(UTC)
     await session.commit()
     log.info(
@@ -375,7 +448,62 @@ async def me(
     resp = AdminUserResponse.model_validate(user)
     # Фаза 26: живые права роли — фронт гейтит меню/страницы по ним.
     resp.permissions = await permissions_for(str(user.role), session)
+    resp.must_set_login_code = login_code.required(user)
     return resp
+
+
+# ---------------------------------------------------------------------------
+# Одноразовый код (app/login_code.py)
+# ---------------------------------------------------------------------------
+async def _user_without_code(session: AsyncSession, current: AuthUser) -> AdminUser:
+    user = await _lock_user(session, uuid.UUID(current.user_id))
+    if user is None or not user.is_active or user.token_version != current.token_version:
+        raise HTTPException(status_code=401, detail="token revoked")
+    if user.login_code_set:
+        # С чужим access-токеном код не перенастроить: только через сброс.
+        raise HTTPException(status_code=409, detail="one-time code is already set up")
+    return user
+
+
+@router.post("/code/setup", response_model=LoginCodeSetup)
+async def setup_login_code(
+    current: AuthUser = Depends(get_current_user_allow_code_setup),
+    session: AsyncSession = Depends(get_session_dep),
+) -> LoginCodeSetup:
+    """Новый ключ для приложения-аутентификатора; прежний неподтверждённый
+    больше не годится. Действует после ``POST /auth/code/confirm``."""
+    user = await _user_without_code(session, current)
+    secret = login_code.new_secret()
+    user.totp_secret = login_code.encrypt(secret)
+    await session.commit()
+    return LoginCodeSetup(secret=secret, uri=login_code.otpauth_uri(user.email, secret))
+
+
+@router.post("/code/confirm", response_model=TokenPairResponse)
+async def confirm_login_code(
+    payload: LoginCodeConfirm,
+    request: Request,
+    current: AuthUser = Depends(get_current_user_allow_code_setup),
+    session: AsyncSession = Depends(get_session_dep),
+) -> TokenPairResponse:
+    """Первый код из приложения: теперь он нужен при каждом входе. Все
+    прежние сеансы завершаются, этот продолжается с новой парой токенов."""
+    redis = _redis(request)
+    user = await _user_without_code(session, current)
+    secret = login_code.decrypt(user.totp_secret) if user.totp_secret else None
+    if secret is None:
+        raise HTTPException(status_code=409, detail="start the one-time code setup again")
+    await _check_code_throttle(redis, user)
+    step = login_code.matching_step(secret, payload.code)
+    if step is None:
+        raise HTTPException(status_code=422, detail="invalid one-time code")
+    user.totp_confirmed_at = datetime.now(UTC)
+    user.totp_last_step = step
+    user.token_version += 1
+    await session.commit()
+    await _code_throttle_reset(redis, user.user_id)
+    log.info("login_code_set", email=user.email)
+    return await _issue_pair(redis, user)
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +564,7 @@ async def create_user(
     )
     session.add(user)
     await session.commit()
-    log.info("user_created", email=user.email, role=payload.role)
+    log.info("user_created", email=user.email, role=payload.role, by=current.email)
     return AdminUserResponse.model_validate(user)
 
 
@@ -490,5 +618,34 @@ async def update_user(
         fields=sorted(data),
         password_reset=bool(password),
         tokens_revoked=revoke,
+        by=current.email,
     )
+    return AdminUserResponse.model_validate(user)
+
+
+@router.delete(
+    "/users/{user_id}/code",
+    response_model=AdminUserResponse,
+    dependencies=[Depends(_can_manage_users)],
+)
+async def reset_login_code(
+    user_id: uuid.UUID,
+    request: Request,
+    current: AuthUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session_dep),
+) -> AdminUserResponse:
+    """Сбросить код сотруднику, потерявшему телефон: его сеансы завершатся, а
+    новый код он настроит при входе. Учётке ADMIN — только ADMIN, себе —
+    нельзя: иначе с чужим открытым сеансом код можно было бы снять."""
+    user = await _lock_user(session, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    forbid_admin_escalation(current, str(user.role))
+    if str(user_id) == current.user_id:
+        raise HTTPException(status_code=409, detail="another employee has to reset your code")
+    login_code.forget(user)
+    user.token_version += 1
+    await session.commit()
+    await _code_throttle_reset(_redis(request), user.user_id)
+    log.warning("login_code_reset", email=user.email, by=current.email)
     return AdminUserResponse.model_validate(user)

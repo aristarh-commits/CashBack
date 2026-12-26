@@ -463,9 +463,19 @@
             ],
             "title": "Last Login At"
           },
+          "login_code_set": {
+            "default": false,
+            "title": "Login Code Set",
+            "type": "boolean"
+          },
           "must_change_password": {
             "default": false,
             "title": "Must Change Password",
+            "type": "boolean"
+          },
+          "must_set_login_code": {
+            "default": false,
+            "title": "Must Set Login Code",
             "type": "boolean"
           },
           "permissions": {
@@ -1084,6 +1094,108 @@
         "title": "CampaignEffect",
         "type": "object"
       },
+      "CampaignLaunch": {
+        "description": "Кто готовил запуск и кто его подтвердил (миграция 032).\n\nУ запущенных до неё всё, кроме автора, пусто. ``return_reason`` — почему\nчерновик вернули; отправка его убирает.",
+        "properties": {
+          "approved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "approved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By Name"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "return_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Reason"
+          },
+          "submitted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submitted At"
+          },
+          "submitted_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submitted By"
+          },
+          "submitted_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submitted By Name"
+          }
+        },
+        "title": "CampaignLaunch",
+        "type": "object"
+      },
+      "CampaignLaunchVersion": {
+        "description": "``submitted_at`` кампании, которую видел сотрудник: подтвердить или\nвернуть можно только эту отправку, а не ту, что её тем временем сменила.",
+        "properties": {
+          "submitted_at": {
+            "format": "date-time",
+            "title": "Submitted At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submitted_at"
+        ],
+        "title": "CampaignLaunchVersion",
+        "type": "object"
+      },
       "CampaignResponse": {
         "description": "Без правил ``CampaignCreate``: строка, которая им не отвечает (старые\nданные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).",
         "properties": {
@@ -1160,6 +1272,9 @@
             "format": "date-time",
             "title": "End Date",
             "type": "string"
+          },
+          "launch": {
+            "$ref": "#/components/schemas/CampaignLaunch"
           },
           "max_cashback_per_month": {
             "anyOf": [
@@ -1283,6 +1398,26 @@
           "end_date"
         ],
         "title": "CampaignResponse",
+        "type": "object"
+      },
+      "CampaignReturn": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "title": "Submitted At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submitted_at",
+          "reason"
+        ],
+        "title": "CampaignReturn",
         "type": "object"
       },
       "CampaignStats": {
@@ -2624,8 +2759,51 @@
         "title": "KpiTrends",
         "type": "object"
       },
+      "LoginCodeConfirm": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "LoginCodeConfirm",
+        "type": "object"
+      },
+      "LoginCodeSetup": {
+        "description": "Ключ для приложения-аутентификатора: QR-кодом (``uri``) или вручную.",
+        "properties": {
+          "secret": {
+            "title": "Secret",
+            "type": "string"
+          },
+          "uri": {
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "uri"
+        ],
+        "title": "LoginCodeSetup",
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
           "email": {
             "maxLength": 255,
             "minLength": 3,
@@ -3537,6 +3715,11 @@
             "title": "Must Change Password",
             "type": "boolean"
           },
+          "must_set_login_code": {
+            "default": false,
+            "title": "Must Set Login Code",
+            "type": "boolean"
+          },
           "refresh_token": {
             "title": "Refresh Token",
             "type": "string"
@@ -4351,6 +4534,80 @@
         ]
       }
     },
+    "/auth/code/confirm": {
+      "post": {
+        "description": "Первый код из приложения: теперь он нужен при каждом входе. Все\nпрежние сеансы завершаются, этот продолжается с новой парой токенов.",
+        "operationId": "confirm_login_code_auth_code_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginCodeConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPairResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm Login Code",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/code/setup": {
+      "post": {
+        "description": "Новый ключ для приложения-аутентификатора; прежний неподтверждённый\nбольше не годится. Действует после ``POST /auth/code/confirm``.",
+        "operationId": "setup_login_code_auth_code_setup_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginCodeSetup"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Setup Login Code",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/auth/login": {
       "post": {
         "operationId": "login_auth_login_post",
@@ -4621,6 +4878,55 @@
           }
         ],
         "summary": "Update User",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/users/{user_id}/code": {
+      "delete": {
+        "description": "Сбросить код сотруднику, потерявшему телефон: его сеансы завершатся, а\nновый код он настроит при входе. Учётке ADMIN — только ADMIN, себе —\nнельзя: иначе с чужим открытым сеансом код можно было бы снять.",
+        "operationId": "reset_login_code_auth_users__user_id__code_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Login Code",
         "tags": [
           "auth"
         ]
@@ -5079,7 +5385,7 @@
         ]
       },
       "patch": {
-        "description": "Edit campaign fields. Only DRAFT campaigns are mutable — everything\nпосле активации меняется исключительно через FSM-переходы статуса,\nчтобы не ломать аудит и уже начисленный кэшбэк.\n\nСтрока кампании читается под блокировкой (FOR UPDATE) до проверки\nстатуса: параллельный activate либо ждёт конца правки, либо уже\nзакоммичен — тогда здесь видно ACTIVE и ответ 409 (B38), а не правка\nставки и категорий работающей кампании.",
+        "description": "Edit campaign fields. Only DRAFT campaigns are mutable — everything\nпосле активации меняется исключительно через FSM-переходы статуса,\nчтобы не ломать аудит и уже начисленный кэшбэк. Отправку на запуск\nправка отменяет: подтверждать будут новый вариант.",
         "operationId": "update_campaign_campaigns__campaign_id__patch",
         "parameters": [
           {
@@ -5131,6 +5437,65 @@
           }
         ],
         "summary": "Update Campaign",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/approve": {
+      "post": {
+        "description": "Запустить отправленный черновик (право ``campaigns_approve``).\n\nАвтору кампании и тому, кто её отправил, — 403, даже администратору;\nв БД это же держит ``ck_campaign_two_people``. До ``start_date`` можно:\nплатить кампания начнёт со ``start_date`` (``starts_in_future``).",
+        "operationId": "approve_campaign_campaigns__campaign_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignLaunchVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Campaign",
         "tags": [
           "campaigns"
         ]
@@ -5234,6 +5599,65 @@
         ]
       }
     },
+    "/campaigns/{campaign_id}/return": {
+      "post": {
+        "description": "Вернуть отправленный черновик на доработку с причиной.",
+        "operationId": "return_campaign_campaigns__campaign_id__return_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignReturn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Return Campaign",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
     "/campaigns/{campaign_id}/stats": {
       "get": {
         "operationId": "campaign_stats_campaigns__campaign_id__stats_get",
@@ -5284,7 +5708,7 @@
     },
     "/campaigns/{campaign_id}/status": {
       "patch": {
-        "description": "Сменить статус по FSM — compare-and-set (B38).\n\nUPDATE пишет, только если статус всё ещё тот, что прочитан (и кампания\nне в архиве): иначе 0 строк → 409, а не «оживление» кампании, которую\nтем временем завершил планировщик. Триггер ``trg_campaign_status_guard``\n— последняя линия обороны, его отказ — тоже 409.\n\n``activate`` после ``end_date`` → 409 (B25); до ``start_date`` можно:\nплатить кампания начнёт со ``start_date`` (``starts_in_future``).",
+        "description": "Сменить статус по FSM — compare-and-set (B38).\n\nUPDATE пишет, только если статус всё ещё тот, что прочитан (и кампания\nне в архиве): иначе 0 строк → 409, а не «оживление» кампании, которую\nтем временем завершил планировщик. Триггер ``trg_campaign_status_guard``\n— последняя линия обороны, его отказ — тоже 409.\n\n``activate`` снимает с паузы: черновик запускают вдвоём — ``…/submit`` и\n``…/approve``, здесь ему 409. После ``end_date`` → 409 (B25).",
         "operationId": "patch_status_campaigns__campaign_id__status_patch",
         "parameters": [
           {
@@ -5336,6 +5760,55 @@
           }
         ],
         "summary": "Patch Status",
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/campaigns/{campaign_id}/submit": {
+      "post": {
+        "description": "Отправить черновик на запуск. Запустит его другой сотрудник —\n``POST …/approve``.",
+        "operationId": "submit_campaign_campaigns__campaign_id__submit_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit Campaign",
         "tags": [
           "campaigns"
         ]

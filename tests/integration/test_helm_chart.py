@@ -629,6 +629,14 @@ def test_production_example_replaces_every_demo_address(render):
     assert "bank.example" in example["ingress"]["host"]
 
 
+def test_login_code_is_off_only_in_the_demo(render):
+    """Из рабочих файлов значений код не выключает ни один: по умолчанию он обязателен."""
+    assert render()["ConfigMap", "config"]["data"]["LOGIN_CODE_REQUIRED"] == "true"
+    assert _values("values-demo.yaml")["config"]["loginCodeRequired"] is False
+    for example in (PROD_EXAMPLE, "values-yandex.yaml"):
+        assert "loginCodeRequired" not in _values(example)["config"]
+
+
 def test_production_example_has_no_typos_and_no_secrets():
     """Helm молча принимает неизвестный ключ: опечатка вернула бы значение по умолчанию."""
     example = _values(PROD_EXAMPLE)

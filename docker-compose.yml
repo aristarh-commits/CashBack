@@ -562,6 +562,8 @@ services:
       SCHEDULING_INTERVAL_MINUTES: "15"
       # Cashback is paid on the 1st of the month after the purchase, in this zone.
       CASHBACK_PAYOUT_TIMEZONE: ${CASHBACK_PAYOUT_TIMEZONE:-Europe/Moscow}
+      # The service's own default is true; this stand has demo accounts only.
+      LOGIN_CODE_REQUIRED: ${LOGIN_CODE_REQUIRED:-false}
       AB_SIGNIFICANCE_ALPHA: "0.05"
       AB_TRENDING_ALPHA: "0.20"
       AB_MIN_OBSERVATIONS: "200"

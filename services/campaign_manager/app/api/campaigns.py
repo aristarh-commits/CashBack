@@ -10,6 +10,10 @@ Highlights
 * ``GET /campaigns/{id}/budget`` is read-only: only the accrual transaction
   spends budget. The former ``POST …/budget/check`` "reservation" debited
   ``budget_spent`` for good — nothing ever released it (B23).
+* A DRAFT is launched by two people: one submits it (``POST …/submit``),
+  another one — neither its author nor the submitter — approves
+  (``POST …/approve``) or returns it (``POST …/return``). An edit withdraws the
+  submission, so what goes live is what was submitted (migration 032).
 * Every status change is compare-and-set; the DB trigger
   ``trg_campaign_status_guard`` is the last line of defence (B38).
 * ``DELETE`` removes only a DRAFT without history; anything else is archived
@@ -34,6 +38,7 @@ from app.db import get_session_dep
 from app.effects import load_effects
 from app.fsm import InvalidTransition, transition
 from app.models import (
+    AdminUser,
     CampaignCategory,
     CashbackAccrual,
     CashbackCampaign,
@@ -46,14 +51,17 @@ from app.schemas import (
     AudienceEstimateResponse,
     CampaignBudget,
     CampaignCreate,
+    CampaignLaunch,
+    CampaignLaunchVersion,
     CampaignResponse,
+    CampaignReturn,
     CampaignStats,
     CampaignSummary,
     CampaignUpdate,
     RateTier,
     StatusActionResponse,
 )
-from app.security import get_current_user
+from app.security import AuthUser, get_current_user
 
 log = structlog.get_logger("api.campaigns")
 
@@ -67,10 +75,12 @@ router = APIRouter(
 
 # Фаза 26: кампании гейтятся правами (динамическая матрица), а не фикс-ролью;
 # admin всегда имеет полный доступ. Чтение — campaigns_view (B35: раньше
-# хватало логина), удаление и архив — campaigns_delete.
+# хватало логина), удаление и архив — campaigns_delete, запуск чужого
+# черновика — campaigns_approve.
 _can_view = require_permission("campaigns_view")
 _can_create = require_permission("campaigns_create")
 _can_edit = require_permission("campaigns_edit")
+_can_approve = require_permission("campaigns_approve")
 _can_delete = require_permission("campaigns_delete")
 
 
@@ -79,6 +89,8 @@ STATUS_GUARD = "trg_campaign_status_guard"
 
 _HAS_HISTORY = "campaign has history — archive it instead"
 _ENDED = "campaign has already ended (end_date has passed)"
+_NEEDS_APPROVAL = "a DRAFT is launched by two people: submit it, and another employee approves"
+_OWN_LAUNCH = "you created or submitted this campaign — another employee has to approve it"
 
 
 # ---------------------------------------------------------------------------
@@ -159,8 +171,37 @@ def status_guard_rejection(exc: DBAPIError) -> str | None:
     return None
 
 
+async def _names(session: AsyncSession, *rows: CashbackCampaign) -> dict[uuid.UUID, str]:
+    """Имена тех, кто создавал, отправлял и запускал эти кампании."""
+    ids = {i for c in rows for i in (c.created_by, c.submitted_by, c.approved_by) if i}
+    if not ids:
+        return {}
+    found = await session.execute(
+        select(AdminUser.user_id, AdminUser.full_name).where(AdminUser.user_id.in_(ids))
+    )
+    return {user_id: name for user_id, name in found.all()}
+
+
+def _launch(c: CashbackCampaign, names: dict[uuid.UUID, str]) -> CampaignLaunch:
+    def name(user_id: uuid.UUID | None) -> str | None:
+        return names.get(user_id) if user_id else None
+
+    return CampaignLaunch(
+        author=name(c.created_by),
+        submitted_by=c.submitted_by,
+        submitted_by_name=name(c.submitted_by),
+        submitted_at=c.submitted_at,
+        approved_by_name=name(c.approved_by),
+        approved_at=c.approved_at,
+        return_reason=c.return_reason,
+    )
+
+
 def _to_response(
-    c: CashbackCampaign, mccs: list[str], min_tx_amounts: dict[str, Any] | None = None
+    c: CashbackCampaign,
+    mccs: list[str],
+    min_tx_amounts: dict[str, Any] | None,
+    names: dict[uuid.UUID, str],
 ) -> CampaignResponse:
     return CampaignResponse(
         campaign_id=c.campaign_id,
@@ -187,6 +228,7 @@ def _to_response(
         created_by=c.created_by,
         min_tx_amounts=min_tx_amounts or {},
         archived_at=c.archived_at,
+        launch=_launch(c, names),
     )
 
 
@@ -203,7 +245,39 @@ async def _load_with_mccs(session: AsyncSession, campaign_id: uuid.UUID) -> Camp
     ).all()
     mccs = [m.strip() for m, _ in cat_rows]
     min_tx = {m.strip(): amt for m, amt in cat_rows if amt is not None}
-    return _to_response(row, mccs, min_tx)
+    return _to_response(row, mccs, min_tx, await _names(session, row))
+
+
+async def _locked_draft(
+    session: AsyncSession, campaign_id: uuid.UUID, what: str
+) -> CashbackCampaign:
+    """Черновик под блокировкой (FOR UPDATE) до проверки статуса: параллельный
+    запуск либо ждёт, либо уже закоммичен — тогда здесь видно ACTIVE и ответ
+    409 (B38), а не правка ставки и категорий работающей кампании."""
+    row = await session.get(
+        CashbackCampaign, campaign_id, with_for_update=True, populate_existing=True
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="campaign not found")
+    if str(row.status) != "DRAFT":
+        raise HTTPException(
+            status_code=409, detail=f"only DRAFT campaigns are {what} (status={row.status})"
+        )
+    return row
+
+
+async def _locked_submission(
+    session: AsyncSession, campaign_id: uuid.UUID, seen: datetime
+) -> CashbackCampaign:
+    """Отправленный на запуск черновик — тот самый, который видел сотрудник."""
+    row = await _locked_draft(session, campaign_id, "launched")
+    if row.submitted_at is None:
+        raise HTTPException(status_code=409, detail="campaign is not submitted for launch")
+    if _aware(row.submitted_at) != seen:
+        raise HTTPException(
+            status_code=409, detail="campaign changed after you opened it — reload and check it"
+        )
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +322,8 @@ async def create_campaign(
     session.add(campaign)
     _add_categories(session, campaign.campaign_id, payload)
     await session.commit()
-    return _to_response(campaign, payload.mcc_codes, _effective_min(payload))
+    names = await _names(session, campaign)
+    return _to_response(campaign, payload.mcc_codes, _effective_min(payload), names)
 
 
 @router.get("", response_model=list[CampaignResponse], dependencies=[Depends(_can_view)])
@@ -290,8 +365,10 @@ async def list_campaigns(
                 # Мастер правит черновик из этого списка: без минимумов
                 # категорий он сохранял вместо них общий (B37).
                 min_map.setdefault(cid, {})[code.strip()] = amount
+    names = await _names(session, *rows)
     return [
-        _to_response(c, mcc_map.get(c.campaign_id, []), min_map.get(c.campaign_id)) for c in rows
+        _to_response(c, mcc_map.get(c.campaign_id, []), min_map.get(c.campaign_id), names)
+        for c in rows
     ]
 
 
@@ -419,23 +496,9 @@ async def update_campaign(
 ) -> CampaignResponse:
     """Edit campaign fields. Only DRAFT campaigns are mutable — everything
     после активации меняется исключительно через FSM-переходы статуса,
-    чтобы не ломать аудит и уже начисленный кэшбэк.
-
-    Строка кампании читается под блокировкой (FOR UPDATE) до проверки
-    статуса: параллельный activate либо ждёт конца правки, либо уже
-    закоммичен — тогда здесь видно ACTIVE и ответ 409 (B38), а не правка
-    ставки и категорий работающей кампании."""
-    row = await session.get(
-        CashbackCampaign, campaign_id, with_for_update=True, populate_existing=True
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="campaign not found")
-    if str(row.status) != "DRAFT":
-        raise HTTPException(
-            status_code=409,
-            detail=f"only DRAFT campaigns are editable (status={row.status})",
-        )
-
+    чтобы не ломать аудит и уже начисленный кэшбэк. Отправку на запуск
+    правка отменяет: подтверждать будут новый вариант."""
+    row = await _locked_draft(session, campaign_id, "editable")
     stored = {
         code.strip(): amount
         for code, amount in (
@@ -457,6 +520,7 @@ async def update_campaign(
             delete(CampaignCategory).where(CampaignCategory.campaign_id == campaign_id)
         )
         _add_categories(session, campaign_id, draft)
+    row.submitted_by = row.submitted_at = None
     await session.commit()
     return await _load_with_mccs(session, campaign_id)
 
@@ -554,6 +618,76 @@ async def archive_campaign(
     return await _load_with_mccs(session, campaign_id)
 
 
+@router.post("/{campaign_id}/submit", response_model=CampaignResponse)
+async def submit_campaign(
+    campaign_id: uuid.UUID,
+    current: AuthUser = Depends(_can_edit),
+    session: AsyncSession = Depends(get_session_dep),
+) -> CampaignResponse:
+    """Отправить черновик на запуск. Запустит его другой сотрудник —
+    ``POST …/approve``."""
+    row = await _locked_draft(session, campaign_id, "launched")
+    if row.submitted_at is not None:
+        raise HTTPException(status_code=409, detail="campaign is already submitted for launch")
+    if _aware(row.end_date) <= datetime.now(UTC):
+        raise HTTPException(status_code=409, detail=_ENDED)
+    row.submitted_by = uuid.UUID(current.user_id)
+    row.submitted_at = datetime.now(UTC)
+    row.return_reason = None
+    await session.commit()
+    log.info("campaign_submitted", campaign_id=str(campaign_id), by=current.email)
+    return await _load_with_mccs(session, campaign_id)
+
+
+@router.post("/{campaign_id}/approve", response_model=StatusActionResponse)
+async def approve_campaign(
+    campaign_id: uuid.UUID,
+    payload: CampaignLaunchVersion,
+    current: AuthUser = Depends(_can_approve),
+    session: AsyncSession = Depends(get_session_dep),
+) -> StatusActionResponse:
+    """Запустить отправленный черновик (право ``campaigns_approve``).
+
+    Автору кампании и тому, кто её отправил, — 403, даже администратору;
+    в БД это же держит ``ck_campaign_two_people``. До ``start_date`` можно:
+    платить кампания начнёт со ``start_date`` (``starts_in_future``)."""
+    row = await _locked_submission(session, campaign_id, payload.submitted_at)
+    me = uuid.UUID(current.user_id)
+    if me in (row.created_by, row.submitted_by):
+        raise HTTPException(status_code=403, detail=_OWN_LAUNCH)
+    now = datetime.now(UTC)
+    if _aware(row.end_date) <= now:
+        raise HTTPException(status_code=409, detail=_ENDED)
+    row.status = transition("DRAFT", "activate")
+    row.approved_by, row.approved_at = me, now
+    starts_in_future = _aware(row.start_date) > now
+    await session.commit()
+    log.info("campaign_approved", campaign_id=str(campaign_id), by=current.email)
+    return StatusActionResponse(
+        campaign_id=campaign_id,
+        previous="DRAFT",
+        current="ACTIVE",
+        action="activate",
+        starts_in_future=starts_in_future,
+    )
+
+
+@router.post("/{campaign_id}/return", response_model=CampaignResponse)
+async def return_campaign(
+    campaign_id: uuid.UUID,
+    payload: CampaignReturn,
+    current: AuthUser = Depends(_can_approve),
+    session: AsyncSession = Depends(get_session_dep),
+) -> CampaignResponse:
+    """Вернуть отправленный черновик на доработку с причиной."""
+    row = await _locked_submission(session, campaign_id, payload.submitted_at)
+    row.submitted_by = row.submitted_at = None
+    row.return_reason = payload.reason
+    await session.commit()
+    log.info("campaign_returned", campaign_id=str(campaign_id), by=current.email)
+    return await _load_with_mccs(session, campaign_id)
+
+
 @router.patch(
     "/{campaign_id}/status", response_model=StatusActionResponse, dependencies=[Depends(_can_edit)]
 )
@@ -569,8 +703,8 @@ async def patch_status(
     тем временем завершил планировщик. Триггер ``trg_campaign_status_guard``
     — последняя линия обороны, его отказ — тоже 409.
 
-    ``activate`` после ``end_date`` → 409 (B25); до ``start_date`` можно:
-    платить кампания начнёт со ``start_date`` (``starts_in_future``)."""
+    ``activate`` снимает с паузы: черновик запускают вдвоём — ``…/submit`` и
+    ``…/approve``, здесь ему 409. После ``end_date`` → 409 (B25)."""
     row = await session.get(CashbackCampaign, campaign_id)
     if row is None:
         raise HTTPException(status_code=404, detail="campaign not found")
@@ -579,6 +713,8 @@ async def patch_status(
         new_status = transition(previous, action)
     except InvalidTransition as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    if (previous, action) == ("DRAFT", "activate"):
+        raise HTTPException(status_code=409, detail=_NEEDS_APPROVAL)
     if row.archived_at is not None:
         raise HTTPException(status_code=409, detail="campaign is archived")
     if new_status == "ACTIVE" and _aware(row.end_date) <= datetime.now(UTC):

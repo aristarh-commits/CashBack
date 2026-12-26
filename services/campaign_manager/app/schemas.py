@@ -10,7 +10,9 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -187,6 +189,21 @@ class CampaignUpdate(BaseModel):
     min_tx_amounts: dict[str, Decimal] | None = None
 
 
+class CampaignLaunch(BaseModel):
+    """Кто готовил запуск и кто его подтвердил (миграция 032).
+
+    У запущенных до неё всё, кроме автора, пусто. ``return_reason`` — почему
+    черновик вернули; отправка его убирает."""
+
+    author: str | None = None
+    submitted_by: uuid.UUID | None = None
+    submitted_by_name: str | None = None
+    submitted_at: datetime | None = None
+    approved_by_name: str | None = None
+    approved_at: datetime | None = None
+    return_reason: str | None = None
+
+
 class CampaignResponse(BaseModel):
     """Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37)."""
@@ -219,6 +236,25 @@ class CampaignResponse(BaseModel):
     min_tx_amounts: dict[str, Decimal] = Field(default_factory=dict)
     # Этап C (B24): когда кампанию отправили в архив; null — не в архиве.
     archived_at: datetime | None = None
+    launch: CampaignLaunch = Field(default_factory=CampaignLaunch)
+
+
+class CampaignLaunchVersion(BaseModel):
+    """``submitted_at`` кампании, которую видел сотрудник: подтвердить или
+    вернуть можно только эту отправку, а не ту, что её тем временем сменила."""
+
+    submitted_at: AwareDatetime
+
+
+class CampaignReturn(CampaignLaunchVersion):
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _said_something(cls, v: str) -> str:
+        if not (v := v.strip()):
+            raise ValueError("must not be blank")
+        return v
 
 
 class CampaignSummary(BaseModel):
@@ -528,9 +564,19 @@ def _fits_bcrypt(v: str) -> str:
 _BcryptPassword = Annotated[str, AfterValidator(_fits_bcrypt)]
 
 
+def _six_digits(v: Any) -> Any:
+    # Приложения показывают код как «123 456».
+    return "".join(v.split()) if isinstance(v, str) else v
+
+
+LoginCode = Annotated[str, BeforeValidator(_six_digits), StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=1, max_length=128)
+    # Без кода — 401 «one-time code required», если он у сотрудника настроен.
+    code: LoginCode | None = None
 
 
 class TokenPairResponse(BaseModel):
@@ -539,6 +585,19 @@ class TokenPairResponse(BaseModel):
     token_type: str = "bearer"
     # true → access-токен годится только для /auth/me и /auth/change-password.
     must_change_password: bool = False
+    # true → только они же и /auth/code/*: сначала настроить одноразовый код.
+    must_set_login_code: bool = False
+
+
+class LoginCodeSetup(BaseModel):
+    """Ключ для приложения-аутентификатора: QR-кодом (``uri``) или вручную."""
+
+    secret: str
+    uri: str
+
+
+class LoginCodeConfirm(BaseModel):
+    code: LoginCode
 
 
 class RefreshRequest(BaseModel):
@@ -561,6 +620,9 @@ class AdminUserResponse(BaseModel):
     created_at: datetime
     last_login_at: datetime | None = None
     must_change_password: bool = False
+    login_code_set: bool = False
+    # Только в /auth/me: код обязателен, но ещё не настроен.
+    must_set_login_code: bool = False
     # Фаза 26: права роли из role_permissions (для /auth/me — фронт-гейты).
     permissions: dict[str, bool] = Field(default_factory=dict)
 

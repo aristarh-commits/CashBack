@@ -340,6 +340,19 @@ required while `ingress.enabled=true` (rendering fails without it and on
 `X-Forwarded-For`. Nothing wider: any pod in a trusted range can forge the
 client IP.
 
+With `config.loginCodeRequired` (`LOGIN_CODE_REQUIRED`, on by default) the
+password is not enough: at the first sign-in every employee, `admin@bank.ru`
+included, links an authenticator app and from then on enters its code. The
+keys are stored encrypted with a key derived from `JWT_SECRET`, so a new
+`JWT_SECRET` makes everybody link the app again. A lost phone: another
+employee resets the code on the «Пользователи» page; if there is nobody,
+
+```bash
+kubectl -n cashback exec deploy/cashback-campaign-manager -- python -m app.login_code reset admin@bank.ru
+```
+
+`values-demo.yaml` turns the codes off.
+
 `config.corsOrigins` (`CORS_ORIGINS`, comma-separated) is empty by default:
 the UI is same-origin through the ingress; `*` is refused by the services.
 

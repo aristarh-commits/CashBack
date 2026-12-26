@@ -56,7 +56,7 @@ async def _sql(engine, sql: str, **params):
 
 
 # ── кампании ──────────────────────────────────────────────────────────────────
-async def test_create_get_and_status_transitions(stack):
+async def test_create_get_and_status_transitions(stack, launch):
     created = await _create(stack.client)
     cid = created["campaign_id"]
     assert created["status"] == "DRAFT"
@@ -65,10 +65,8 @@ async def test_create_get_and_status_transitions(stack):
     got = await stack.client.get(f"/campaigns/{cid}")
     assert got.status_code == 200 and got.json()["campaign_id"] == cid
 
-    url = f"/campaigns/{cid}/status"
-    r = await stack.client.patch(url, params={"action": "activate"})
-    assert (r.status_code, r.json()["current"]) == (200, "ACTIVE")
-    r = await stack.client.patch(url, params={"action": "activate"})
+    assert (await launch(cid))["current"] == "ACTIVE"
+    r = await stack.client.patch(f"/campaigns/{cid}/status", params={"action": "activate"})
     assert r.status_code == 409
     # после активации кампания не правится
     r = await stack.client.patch(f"/campaigns/{cid}", json={"name": "nope"})
@@ -297,11 +295,7 @@ async def test_role_matrix(stack):
     marketer = await _bearer(stack, email, temporary)
     r = await client.post("/campaigns", json=_payload(), headers=marketer)
     assert r.status_code == 201, r.text
-    r = await client.patch(
-        f"/campaigns/{r.json()['campaign_id']}/status",
-        params={"action": "activate"},
-        headers=marketer,
-    )
+    r = await client.post(f"/campaigns/{r.json()['campaign_id']}/submit", headers=marketer)
     assert r.status_code == 200, r.text
 
 

@@ -14,6 +14,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   campaigns_view:     "Кампании — просмотр",
   campaigns_create:   "Кампании — создание",
   campaigns_edit:     "Кампании — редактирование",
+  campaigns_approve:  "Кампании — запуск чужих черновиков",
   campaigns_delete:   "Кампании — удаление",
   analytics:          "Аналитика — просмотр",
   customers:          "Клиенты — личные данные",
@@ -22,7 +23,7 @@ const PERMISSION_LABELS: Record<string, string> = {
 
 const PERMISSION_GROUPS = [
   { label: "Дашборд", keys: ["dashboard"] },
-  { label: "Кампании", keys: ["campaigns_view", "campaigns_create", "campaigns_edit", "campaigns_delete"] },
+  { label: "Кампании", keys: ["campaigns_view", "campaigns_create", "campaigns_edit", "campaigns_approve", "campaigns_delete"] },
   { label: "Аналитика", keys: ["analytics"] },
   { label: "Клиенты", keys: ["customers"] },
   { label: "Система", keys: ["users"] },
@@ -38,6 +39,7 @@ function Users({ currentUser, liveUsers }: {
   const [editUser, setEditUser] = useState<UiUser | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<UiUser["id"] | null>(null);
+  const [confirmReset, setConfirmReset] = useState<UiUser | null>(null);
 
   // live-режим (фаза 15): ростер из /auth/users, мутации через API
   const isLive = !!liveUsers?.enabled;
@@ -112,6 +114,12 @@ function Users({ currentUser, liveUsers }: {
     setConfirmDelete(null);
   }
 
+  async function handleCodeReset(user: UiUser) {
+    if (!(await liveUsers?.resetCode(user.id))) return;
+    setToast({ msg: "Код входа сброшен", type: "success" });
+    setConfirmReset(null);
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 1100 }}>
       <Tabs<"users" | "permissions">
@@ -131,6 +139,7 @@ function Users({ currentUser, liveUsers }: {
           onRoleChange={handleRoleChange}
           onEdit={u => { setEditUser(u); setShowAddModal(true); }}
           onDelete={id => setConfirmDelete(id)}
+          onResetCode={setConfirmReset}
           onAdd={() => { setEditUser(null); setShowAddModal(true); }}
         />
       )}
@@ -174,19 +183,34 @@ function Users({ currentUser, liveUsers }: {
         </Modal>
       )}
 
+      {confirmReset && (
+        <Modal open title="Сбросить код входа" onClose={() => setConfirmReset(null)} width={420}>
+          <div style={{ fontSize: 14, color: "#374151", marginBottom: 20, lineHeight: 1.5 }}>
+            Открытые сеансы <strong>{confirmReset.name}</strong> завершатся, а при следующем входе
+            нужно будет настроить новый код. Убедитесь, что просит именно этот сотрудник: пока код
+            не настроен, для входа хватит пароля.
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <Button variant="danger" style={{ flex: 1 }} onClick={() => handleCodeReset(confirmReset)}>Сбросить код</Button>
+            <Button variant="secondary" style={{ flex: 1 }} onClick={() => setConfirmReset(null)}>Отмена</Button>
+          </div>
+        </Modal>
+      )}
+
       {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
     </div>
   );
 }
 
 // ── Users Tab ─────────────────────────────────────────────────────────────────
-function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDelete, onAdd }: {
+function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDelete, onResetCode, onAdd }: {
   users: UiUser[];
   currentUser: CurrentUser;
   actorIsAdmin: boolean;
   onRoleChange: (id: UiUser["id"], role: Role) => void;
   onEdit: (user: UiUser) => void;
   onDelete: (id: UiUser["id"]) => void;
+  onResetCode: (user: UiUser) => void;
   onAdd: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -314,6 +338,11 @@ function UsersTab({ users, currentUser, actorIsAdmin, onRoleChange, onEdit, onDe
                       <Button variant="ghost" size="sm" onClick={() => onEdit(u)} title="Редактировать">
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M9.5 2.5l2 2L4 12H2v-2L9.5 2.5z" stroke="#64748b" strokeWidth="1.4" strokeLinejoin="round"/></svg>
                       </Button>
+                      )}
+                      {!isSelf && !locked && u.loginCodeSet && (
+                        <Button variant="ghost" size="sm" onClick={() => onResetCode(u)} title="Сбросить код входа">
+                          <Icon name="smartphone" size={14} color="#64748b" />
+                        </Button>
                       )}
                       {!isSelf && !locked && (
                         <Button variant="ghost" size="sm" onClick={() => onDelete(u.id)} title="Удалить">

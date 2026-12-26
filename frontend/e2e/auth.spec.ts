@@ -216,6 +216,77 @@ test('403 «password change required» с любого эндпоинта → э
   await expect(page.getByText('LightGBM vs SVD-baseline (ranking)').first()).toBeVisible();
 });
 
+// ── Одноразовый код входа ───────────────────────────────────────────────────
+// Код, который принимает стаб (stub_backend.LOGIN_CODE).
+const CODE = '246810';
+const codeInput = (page: Page) => page.getByLabel('Код из приложения', { exact: true });
+
+test('код обязателен → настройка по QR → дальше вход только с кодом; сброс администратором', async ({ browser }) => {
+  const { email } = STUB_USERS.support;
+  await stubControl(`users/${email}`, { must_set_login_code: true });
+  const page = await openApp(browser);
+  const calls = recordApi(page);
+  await loginAs(page, STUB_USERS.support);
+
+  await expect(page.getByText('Настройте код входа')).toBeVisible();
+  await expect(page.locator('aside')).toHaveCount(0);
+  await expect(page.getByRole('img', { name: 'QR-код для приложения-аутентификатора' })).toBeVisible();
+  await expect(page.getByTestId('login-code-secret')).toHaveText(/^([A-Z2-7]{4} ?){8}$/);
+  await page.waitForTimeout(1000);
+  // Ключ запрошен один раз: второй сделал бы отсканированный негодным.
+  expect(calls).toEqual(['POST /auth/login', 'GET /auth/me', 'POST /auth/code/setup']);
+
+  const confirm = page.getByRole('button', { name: 'Подтвердить' });
+  await codeInput(page).fill('12345');
+  await expect(confirm).toBeDisabled();
+  await codeInput(page).fill('111111');
+  await confirm.click();
+  await expect(page.getByText(/Код не подошёл/)).toBeVisible();
+  await expect(codeInput(page)).toHaveValue('');
+  await codeInput(page).fill(CODE);
+  await confirm.click();
+  await expect(page.getByPlaceholder(/Номер в банке/)).toBeVisible();
+
+  // Второй вход: сперва пароль, затем код. Без тостов и без продления сессии.
+  const again = await openApp(browser);
+  await loginAs(again, STUB_USERS.support);
+  await expect(codeInput(again)).toBeVisible();
+  await expect(again.getByRole('alert')).toHaveCount(0);
+  await codeInput(again).fill('111 111');
+  await again.getByText('Войти', { exact: true }).click();
+  await expect(again.getByRole('alert')).toHaveText(/Код не подошёл/);
+  await codeInput(again).fill(CODE);
+  await again.getByText('Войти', { exact: true }).click();
+  await expect(again.getByPlaceholder(/Номер в банке/)).toBeVisible();
+
+  // Телефон потерян: администратор сбрасывает код, сеанс сотрудника завершён.
+  const admin = await openApp(browser);
+  await loginAs(admin, STUB_USERS.admin);
+  await admin.locator('aside >> text=Пользователи').first().click();
+  const row = admin.locator('tr', { hasText: email });
+  await row.getByTitle('Сбросить код входа').click();
+  await admin.getByRole('button', { name: 'Сбросить код', exact: true }).click();
+  await expect(admin.getByText('Код входа сброшен')).toBeVisible();
+  await expect(row.getByTitle('Сбросить код входа')).toHaveCount(0);
+  await again.getByPlaceholder(/Номер в банке/).fill('client-777');
+  await again.getByRole('button', { name: 'Найти' }).click();
+  await expect(loginForm(again)).toBeVisible();
+  await stubControl(`users/${email}`, { must_set_login_code: false });
+});
+
+test('403 «one-time code setup required» посреди работы → экран настройки кода', async ({ browser }) => {
+  const page = await openApp(browser);
+  await loginQuiet(page, STUB_USERS.admin);
+  await stubControl(`users/${STUB_USERS.admin.email}`, { must_set_login_code: true });
+  try {
+    await page.locator('aside >> text=Эксперименты').first().click();   // GET /experiments → 403
+    await expect(page.getByText('Настройте код входа')).toBeVisible();
+    await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
+  } finally {
+    await stubControl(`users/${STUB_USERS.admin.email}`, { must_set_login_code: false });
+  }
+});
+
 test('прочий 403 → тост «Недостаточно прав», сессия жива', async ({ browser }) => {
   // На входе у маркетолога есть analytics (пункт меню виден), затем право
   // снимают — сервер отвечает 403, UI не должен разлогинивать.

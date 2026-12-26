@@ -6,7 +6,7 @@ import type { FormEvent } from "react";
 import type { AxiosError } from "axios";
 import { authApi } from "@/features/auth/api/authApi";
 import { httpStatus } from "@/shared/api/client";
-import { AuthCard, AuthError, AuthSubmit } from "./Login";
+import { AuthCard, AuthError, AuthSecondary, AuthSubmit } from "./Login";
 import { authInputStyle, authLabelStyle, retryAfterText } from "./authForm";
 
 // Политика сервера (security.password_policy_violation): ≥ 12 символов,
@@ -106,11 +106,7 @@ function ChangePassword({ email, onChanged, onLogout }: {
       <AuthSubmit busy={busy} disabled={!ready}>
         {busy ? "Сохранение…" : "Сменить пароль"}
       </AuthSubmit>
-      <button type="button" onClick={onLogout} style={{
-        width: "100%", marginTop: 10, padding: "10px 0", borderRadius: 10,
-        border: "1px solid #e2e8f0", background: "white", color: "#64748b",
-        fontSize: 13, fontWeight: 600, fontFamily: "inherit", cursor: "pointer",
-      }}>Выйти</button>
+      <AuthSecondary onClick={onLogout}>Выйти</AuthSecondary>
     </AuthCard>
   );
 }

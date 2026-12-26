@@ -979,6 +979,77 @@ YAML
     printf '   модель в S3, выдача: %s\n' "$version"
 }
 
+# Код обязателен, как в рабочей установке: пароля мало, код настраивают при входе.
+check_login_code() {
+    log "вход с одноразовым кодом"
+    k set env "deploy/$FULL-campaign-manager" LOGIN_CODE_REQUIRED=true >/dev/null
+    k rollout status "deploy/$FULL-campaign-manager" --timeout=180s >/dev/null
+    BASE="$BASE" HOST="$HOST" PASSWORD="$(secret auth ADMIN_BOOTSTRAP_PASSWORD)" python3 - <<'PY' ||
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+EMAIL, PASSWORD = "admin@bank.ru", os.environ["PASSWORD"]
+API = os.environ["BASE"].replace(os.environ["HOST"], "127.0.0.1") + "/api/campaigns"
+
+
+def call(method, path, body=None, token=None):
+    headers = {"Host": os.environ["HOST"], "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(API + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            return answer.status, json.load(answer)
+    except urllib.error.HTTPError as error:
+        return error.code, json.load(error)
+
+
+def code(secret, step):  # RFC 6238, как в приложении на телефоне
+    digest = hmac.new(base64.b32decode(secret), step.to_bytes(8, "big"), hashlib.sha1).digest()
+    at = digest[-1] & 15
+    return f"{(int.from_bytes(digest[at:at + 4], 'big') & 0x7FFFFFFF) % 10**6:06d}"
+
+
+def login(**extra):
+    return call("POST", "/auth/login", {"email": EMAIL, "password": PASSWORD, **extra})
+
+
+status, pair = login()
+assert status == 200 and pair["must_set_login_code"], (status, sorted(pair))
+status, answer = call("GET", "/campaigns", token=pair["access_token"])
+assert (status, answer["detail"]) == (403, "one-time code setup required"), (status, answer)
+status, key = call("POST", "/auth/code/setup", token=pair["access_token"])
+assert status == 200, status
+step = int(time.time()) // 30
+status, ready = call(
+    "POST", "/auth/code/confirm", {"code": code(key["secret"], step)}, pair["access_token"]
+)
+assert status == 200, (status, ready.get("detail"))
+assert call("GET", "/campaigns", token=ready["access_token"])[0] == 200
+print("   код настроен, до этого — 403")
+
+status, answer = login()
+assert (status, answer["detail"]) == (401, "one-time code required"), (status, answer)
+status, answer = login(code=code(key["secret"], step))
+assert (status, answer["detail"]) == (401, "invalid one-time code"), (status, answer)
+# Следующий код, как и на телефоне, появится с новым интервалом.
+time.sleep(max(0, (step + 1) * 30 - time.time()) + 1)
+status, pair = login(code=code(key["secret"], step + 1))
+assert status == 200 and not pair["must_set_login_code"], (status, pair.get("detail"))
+print("   вход — только с новым кодом, использованный не подошёл")
+PY
+        die "вход с одноразовым кодом не работает"
+    # Телефон потерян, сбросить код некому.
+    k exec "deploy/$FULL-campaign-manager" -- python -m app.login_code reset admin@bank.ru
+}
+
 check_certificate() {
     local ns=cashback-smoke-acme traefik acme code
     log "сертификат HTTPS: cert-manager и проверка домена"
@@ -1139,6 +1210,7 @@ PY
     check_backup
     check_monitoring
     check_mlflow
+    check_login_code
     check_certificate
     log "готово: чарт работает"
 }

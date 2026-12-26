@@ -21,7 +21,9 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
     1. Create test user (Postgres) with a GRANTED ``personalised_cashback``
        consent (eligible_campaigns requires the latest one) + ACTIVE campaign
        via campaign_manager (8002): minimum 100 ₽ per purchase, 1000 ₽ per
-       category (the category's minimum wins, B21)
+       category (the category's minimum wins, B21). The admin creates and
+       submits it, another employee launches it; the admin's own approval is
+       refused (403)
     2. Insert 150 synthetic transactions across 4 MCCs / 90 days into ClickHouse
     3. Seed the user's RFM features in Redis (shortcut for the Airflow DAG)
     4. GET /v1/mobile/recommendations/{user} with the customer's token —
@@ -61,6 +63,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import secrets
 import socket
 import time
 import urllib.error
@@ -212,6 +215,28 @@ async def _wait_for(probe, timeout: float, interval: float = 0.2) -> Any:
         await asyncio.sleep(interval)
 
 
+async def _hire(http, admin: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Another employee: a campaign is not launched by its author."""
+    email = f"e2e-{uuid.uuid4().hex[:12]}@bank.ru"
+    given, own = (f"E2e-{secrets.token_hex(12)}" for _ in range(2))
+    created = await http.post(
+        f"{CAMPAIGN_API}/auth/users",
+        headers=admin,
+        json={"email": email, "password": given, "full_name": "E2E Marketer", "role": "MARKETER"},
+    )
+    assert created.status_code == 201, created.text
+    login = await http.post(f"{CAMPAIGN_API}/auth/login", json={"email": email, "password": given})
+    assert login.status_code == 200, login.text
+    # The administrator knows the first password, so it opens nothing else.
+    changed = await http.post(
+        f"{CAMPAIGN_API}/auth/change-password",
+        headers=bearer(login.json()["access_token"]),
+        json={"current_password": given, "new_password": own},
+    )
+    assert changed.status_code == 200, changed.text
+    return created.json()["user_id"], bearer(changed.json()["access_token"])
+
+
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_full_cashback_cycle():
@@ -261,6 +286,7 @@ async def test_full_cashback_cycle():
         r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
         auth: dict[str, str] = {}
         campaign_id: str | None = None
+        colleague_id: str | None = None
         try:
             # ----------------------------------------------------------
             # Step 1 — create user (raw SQL for determinism) + campaign
@@ -294,7 +320,11 @@ async def test_full_cashback_cycle():
                 "the admin must change the bootstrap password first: the database "
                 "was migrated without ADMIN_BOOTSTRAP_PASSWORD (README → «Быстрый старт»)"
             )
+            assert not login.json()[
+                "must_set_login_code"
+            ], "the stack asks for one-time codes: run it with LOGIN_CODE_REQUIRED=false"
             auth = bearer(login.json()["access_token"])
+            colleague_id, colleague = await _hire(http, auth)
 
             now = datetime.now(UTC)
             resp = await http.post(
@@ -319,11 +349,15 @@ async def test_full_cashback_cycle():
             assert resp.status_code == 201, resp.text
             campaign_id = resp.json()["campaign_id"]
 
-            act = await http.patch(
-                f"{CAMPAIGN_API}/campaigns/{campaign_id}/status",
-                params={"action": "activate"},
-                headers=auth,
-            )
+            # A draft is launched by two people: its author submits it and
+            # cannot approve it, not even as an administrator.
+            sent = await http.post(f"{CAMPAIGN_API}/campaigns/{campaign_id}/submit", headers=auth)
+            assert sent.status_code == 200, sent.text
+            approve_url = f"{CAMPAIGN_API}/campaigns/{campaign_id}/approve"
+            version = {"submitted_at": sent.json()["launch"]["submitted_at"]}
+            own = await http.post(approve_url, json=version, headers=auth)
+            assert own.status_code == 403, own.text
+            act = await http.post(approve_url, json=version, headers=colleague)
             assert act.status_code == 200, act.text
             assert act.json()["current"] == "ACTIVE"
 
@@ -687,6 +721,12 @@ async def test_full_cashback_cycle():
                 await http.patch(
                     f"{CAMPAIGN_API}/campaigns/{campaign_id}/status",
                     params={"action": "complete"},
+                    headers=auth,
+                )
+            if colleague_id is not None:
+                await http.patch(
+                    f"{CAMPAIGN_API}/auth/users/{colleague_id}",
+                    json={"is_active": False},
                     headers=auth,
                 )
             r.close()

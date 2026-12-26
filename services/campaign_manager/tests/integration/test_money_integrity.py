@@ -290,32 +290,29 @@ async def test_active_list_hides_archived_unless_asked(stack):
 
 
 # ── B25: окно дат при активации ───────────────────────────────────────────────
-@pytest.mark.parametrize("status", ["DRAFT", "PAUSED"])
-async def test_activate_after_end_date_is_409(stack, status):
+async def test_activate_after_end_date_is_409(stack):
     cid = await _campaign(
         stack.engine,
-        status=status,
+        status="PAUSED",
         start=_now() - timedelta(days=30),
         end=_now() - timedelta(minutes=1),
     )
     r = await stack.client.patch(f"/campaigns/{cid}/status", params={"action": "activate"})
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == "campaign has already ended (end_date has passed)"
-    assert await _status(stack.engine, cid) == status
+    assert await _status(stack.engine, cid) == "PAUSED"
 
 
-async def test_activate_before_start_date_is_allowed_but_pays_from_start(stack):
+async def test_launch_before_start_date_is_allowed_but_pays_from_start(stack, launch):
     future = await _campaign(
         stack.engine, status="DRAFT", start=_now() + timedelta(days=2), segs=()
     )
     running = await _campaign(stack.engine, status="DRAFT", segs=())
     uid = await _user(stack.engine)
 
-    r = await stack.client.patch(f"/campaigns/{future}/status", params={"action": "activate"})
-    assert r.status_code == 200, r.text
-    assert r.json()["current"] == "ACTIVE" and r.json()["starts_in_future"] is True
-    r = await stack.client.patch(f"/campaigns/{running}/status", params={"action": "activate"})
-    assert r.json()["starts_in_future"] is False
+    launched = await launch(future)
+    assert launched["current"] == "ACTIVE" and launched["starts_in_future"] is True
+    assert (await launch(running))["starts_in_future"] is False
     assert await _status(stack.engine, future) == "ACTIVE"
     # до start_date кампания никому не положена
     applicable = (await stack.client.get(f"/campaigns/applicable/{uid}")).json()
@@ -460,10 +457,10 @@ async def test_status_guard_trigger_is_the_last_line_and_maps_to_409(stack, monk
     assert await _status(stack.engine, cid) == "COMPLETED"
 
 
-async def test_regular_transitions_still_work(stack):
+async def test_regular_transitions_still_work(stack, launch):
     cid = await _campaign(stack.engine, status="DRAFT")
+    assert (await launch(cid))["current"] == "ACTIVE"
     for action, status in [
-        ("activate", "ACTIVE"),
         ("pause", "PAUSED"),
         ("activate", "ACTIVE"),
         ("complete", "COMPLETED"),
@@ -1219,7 +1216,7 @@ async def test_top_campaigns_ranks_only_proven_effects(stack):
     assert ranked == [(str(best), 8.0), (str(good), 4.0)]
 
 
-async def test_control_share_is_set_before_the_launch(stack):
+async def test_control_share_is_set_before_the_launch(stack, launch):
     now = _now()
     body = {
         "name": "control",
@@ -1241,8 +1238,7 @@ async def test_control_share_is_set_before_the_launch(stack):
     for bad in ("0.51", "-0.1", "0.125"):
         r = await stack.client.patch(url, json={"control_share": bad})
         assert r.status_code == 422, r.text
-    r = await stack.client.patch(f"{url}/status", params={"action": "activate"})
-    assert r.status_code == 200, r.text
+    await launch(created.json()["campaign_id"])
     r = await stack.client.patch(url, json={"control_share": "0"})
     assert r.status_code == 409, r.text  # группы работающей кампании не меняются
 

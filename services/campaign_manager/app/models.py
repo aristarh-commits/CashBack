@@ -10,6 +10,7 @@ from typing import Optional
 from sqlalchemy import (
     CHAR,
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -124,6 +125,15 @@ class AdminUser(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     password_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # Миграция 032: одноразовый код при входе (app/login_code.py). Ключ
+    # зашифрован; пока не подтверждён кодом, входа он не меняет.
+    totp_secret: Mapped[Optional[str]] = mapped_column(Text)
+    totp_confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    totp_last_step: Mapped[Optional[int]] = mapped_column(BigInteger)
+
+    @property
+    def login_code_set(self) -> bool:
+        return self.totp_confirmed_at is not None
 
 
 class MlLimit(Base):
@@ -217,6 +227,17 @@ class CashbackCampaign(Base):
     # Миграция 009 (B24): кампанию с историей не удаляют, а архивируют —
     # архивные скрыты из списков и не участвуют в eligibility.
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Миграция 032: черновик отправляет на запуск один сотрудник, запускает
+    # другой. Правка черновика отправку сбрасывает.
+    submitted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("admin_users.user_id", ondelete="SET NULL")
+    )
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("admin_users.user_id", ondelete="SET NULL")
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    return_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     categories: Mapped[list[CampaignCategory]] = relationship(
         back_populates="campaign",
@@ -226,6 +247,10 @@ class CashbackCampaign(Base):
     __table_args__ = (
         CheckConstraint("budget_spent <= budget_total", name="ck_campaign_budget"),
         CheckConstraint("end_date >= start_date", name="ck_campaign_dates"),
+        CheckConstraint(
+            "approved_by <> created_by AND approved_by <> submitted_by",
+            name="ck_campaign_two_people",
+        ),
     )
 
 

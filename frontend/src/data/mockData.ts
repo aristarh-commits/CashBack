@@ -3,7 +3,7 @@
 // Используется страницами как fallback, когда API не отдаёт данных
 // (новый стенд / Adminer ещё не наполнен через `make seed-demo`).
 
-import type { UiEffect } from "@/shared/api/adapters";
+import type { UiEffect, UiLaunch } from "@/shared/api/adapters";
 
 export interface UserRecord {
   id: number;
@@ -29,10 +29,10 @@ export const ROLE_LABELS: Record<UserRecord["role"], string> = {
 };
 
 export const PERMISSIONS: Record<UserRecord["role"], Record<string, boolean>> = {
-  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: true,  analytics: true,  customers: true,  users: true  },
-  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: false, analytics: false, customers: false, users: false },
-  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_delete: false, analytics: true,  customers: false, users: false },
-  support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_delete: false, analytics: false, customers: true,  users: false },
+  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: true,  analytics: true,  customers: true,  users: true  },
+  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: false, analytics: false, customers: false, users: false },
+  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: true,  customers: false, users: false },
+  support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: false, customers: true,  users: false },
 };
 
 // Иконки — имена Lucide (фаза 27), совпадают с reference_data.py.
@@ -79,6 +79,7 @@ export interface MockCampaign {
   effect?: UiEffect;
   controlShare: number;
   createdBy: number;
+  launch?: UiLaunch;
 }
 
 export const CAMPAIGNS: MockCampaign[] = [
@@ -90,7 +91,8 @@ export const CAMPAIGNS: MockCampaign[] = [
     effect: { state: "no_control", offeredClients: 0, controlClients: 0, offeredAvg: null, controlAvg: null, extra: null, extraLow: null, extraHigh: null, extraPerRuble: null, breakEvenPct: null } },
   { id: 4, name: "Рестораны выходного дня",      status: "completed",startDate: "2026-02-01", endDate: "2026-03-31", cashbackRate: 10, budget: 1500000, spent: 1500000, dailyLimit: 30000,  segments: ["premium", "young"],     categories: ["5812"], minTxAmount: 1500, reach: 464500,  ctr: 31.2, createdBy: 2, controlShare: 10,
     effect: { state: "positive", offeredClients: 464500, controlClients: 51600, offeredAvg: 5208, controlAvg: 5199, extra: 4180500, extraLow: 2190000, extraHigh: 6171000, extraPerRuble: 2.79, breakEvenPct: 35.9 } },
-  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5732"], minTxAmount: 5000, reach: 87000,   ctr: 0,    createdBy: 4, controlShare: 10 },
+  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5732"], minTxAmount: 5000, reach: 87000,   ctr: 0,    createdBy: 4, controlShare: 10,
+    launch: { author: "Ольга Новикова", submittedBy: 4, submittedByName: "Ольга Новикова", submittedAt: "2026-05-01T09:40:00+03:00" } },
 ];
 
 export const MATRIX_DATA = {

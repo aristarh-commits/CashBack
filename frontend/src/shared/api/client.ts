@@ -23,11 +23,14 @@ declare module 'axios' {
 
 // ── JWT (фаза 15, ротация — этап B) ─────────────────────────────────────────
 import {
-  clearTokens, getAccessToken, getRefreshToken, requirePasswordChange, setTokens,
+  clearTokens, getAccessToken, getRefreshToken, requireLoginCodeSetup, requirePasswordChange,
+  setTokens,
 } from './tokenStore';
 
 /** detail 403-ответа, когда токен выдан до обязательной смены пароля. */
 export const PASSWORD_CHANGE_REQUIRED = 'password change required';
+/** То же, когда сотрудник ещё не настроил одноразовый код входа. */
+export const LOGIN_CODE_SETUP_REQUIRED = 'one-time code setup required';
 
 /** Обмен учётных данных/refresh-токена: их 401 — ответ по существу, не «протух access». */
 const CREDENTIAL_CALLS = ['/auth/login', '/auth/refresh', '/auth/logout'];
@@ -144,6 +147,10 @@ function makeClient(baseURL: string, label: string): AxiosInstance {
         requirePasswordChange();
         return Promise.reject(error);
       }
+      if (status === 403 && detail === LOGIN_CODE_SETUP_REQUIRED) {
+        requireLoginCodeSetup();
+        return Promise.reject(error);
+      }
 
       const silent = original?.silent;
       if (silent === true || (typeof silent === 'function' && silent(error))) {
@@ -189,6 +196,12 @@ export const campaignClient = makeClient(CAMPAIGN_BASE, 'Campaign Manager');
 /** HTTP-статус ошибки axios (undefined — сеть/таймаут). */
 export function httpStatus(error: unknown): number | undefined {
   return (error as AxiosError | undefined)?.response?.status;
+}
+
+/** `detail` ответа, если это строка. */
+export function httpDetail(error: unknown): string | undefined {
+  const detail = (error as AxiosError<{ detail?: unknown }> | undefined)?.response?.data?.detail;
+  return typeof detail === 'string' ? detail : undefined;
 }
 
 /** Convenience type — `T` if `data` is present, otherwise `null`. */

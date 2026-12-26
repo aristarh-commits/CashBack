@@ -157,6 +157,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/code/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Login Code
+         * @description Первый код из приложения: теперь он нужен при каждом входе. Все
+         *     прежние сеансы завершаются, этот продолжается с новой парой токенов.
+         */
+        post: operations["confirm_login_code_auth_code_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/code/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Setup Login Code
+         * @description Новый ключ для приложения-аутентификатора; прежний неподтверждённый
+         *     больше не годится. Действует после ``POST /auth/code/confirm``.
+         */
+        post: operations["setup_login_code_auth_code_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -264,6 +306,28 @@ export interface paths {
         patch: operations["update_user_auth_users__user_id__patch"];
         trace?: never;
     };
+    "/auth/users/{user_id}/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reset Login Code
+         * @description Сбросить код сотруднику, потерявшему телефон: его сеансы завершатся, а
+         *     новый код он настроит при входе. Учётке ADMIN — только ADMIN, себе —
+         *     нельзя: иначе с чужим открытым сеансом код можно было бы снять.
+         */
+        delete: operations["reset_login_code_auth_users__user_id__code_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns": {
         parameters: {
             query?: never;
@@ -367,14 +431,34 @@ export interface paths {
          * Update Campaign
          * @description Edit campaign fields. Only DRAFT campaigns are mutable — everything
          *     после активации меняется исключительно через FSM-переходы статуса,
-         *     чтобы не ломать аудит и уже начисленный кэшбэк.
-         *
-         *     Строка кампании читается под блокировкой (FOR UPDATE) до проверки
-         *     статуса: параллельный activate либо ждёт конца правки, либо уже
-         *     закоммичен — тогда здесь видно ACTIVE и ответ 409 (B38), а не правка
-         *     ставки и категорий работающей кампании.
+         *     чтобы не ломать аудит и уже начисленный кэшбэк. Отправку на запуск
+         *     правка отменяет: подтверждать будут новый вариант.
          */
         patch: operations["update_campaign_campaigns__campaign_id__patch"];
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Campaign
+         * @description Запустить отправленный черновик (право ``campaigns_approve``).
+         *
+         *     Автору кампании и тому, кто её отправил, — 403, даже администратору;
+         *     в БД это же держит ``ck_campaign_two_people``. До ``start_date`` можно:
+         *     платить кампания начнёт со ``start_date`` (``starts_in_future``).
+         */
+        post: operations["approve_campaign_campaigns__campaign_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/campaigns/{campaign_id}/archive": {
@@ -427,6 +511,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/campaigns/{campaign_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return Campaign
+         * @description Вернуть отправленный черновик на доработку с причиной.
+         */
+        post: operations["return_campaign_campaigns__campaign_id__return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/campaigns/{campaign_id}/stats": {
         parameters: {
             query?: never;
@@ -466,10 +570,31 @@ export interface paths {
          *     тем временем завершил планировщик. Триггер ``trg_campaign_status_guard``
          *     — последняя линия обороны, его отказ — тоже 409.
          *
-         *     ``activate`` после ``end_date`` → 409 (B25); до ``start_date`` можно:
-         *     платить кампания начнёт со ``start_date`` (``starts_in_future``).
+         *     ``activate`` снимает с паузы: черновик запускают вдвоём — ``…/submit`` и
+         *     ``…/approve``, здесь ему 409. После ``end_date`` → 409 (B25).
          */
         patch: operations["patch_status_campaigns__campaign_id__status_patch"];
+        trace?: never;
+    };
+    "/campaigns/{campaign_id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Campaign
+         * @description Отправить черновик на запуск. Запустит его другой сотрудник —
+         *     ``POST …/approve``.
+         */
+        post: operations["submit_campaign_campaigns__campaign_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/customers/card": {
@@ -1074,10 +1199,20 @@ export interface components {
             /** Last Login At */
             last_login_at?: string | null;
             /**
+             * Login Code Set
+             * @default false
+             */
+            login_code_set: boolean;
+            /**
              * Must Change Password
              * @default false
              */
             must_change_password: boolean;
+            /**
+             * Must Set Login Code
+             * @default false
+             */
+            must_set_login_code: boolean;
             /** Permissions */
             permissions?: {
                 [key: string]: boolean;
@@ -1298,6 +1433,41 @@ export interface components {
             until?: string | null;
         };
         /**
+         * CampaignLaunch
+         * @description Кто готовил запуск и кто его подтвердил (миграция 032).
+         *
+         *     У запущенных до неё всё, кроме автора, пусто. ``return_reason`` — почему
+         *     черновик вернули; отправка его убирает.
+         */
+        CampaignLaunch: {
+            /** Approved At */
+            approved_at?: string | null;
+            /** Approved By Name */
+            approved_by_name?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Return Reason */
+            return_reason?: string | null;
+            /** Submitted At */
+            submitted_at?: string | null;
+            /** Submitted By */
+            submitted_by?: string | null;
+            /** Submitted By Name */
+            submitted_by_name?: string | null;
+        };
+        /**
+         * CampaignLaunchVersion
+         * @description ``submitted_at`` кампании, которую видел сотрудник: подтвердить или
+         *     вернуть можно только эту отправку, а не ту, что её тем временем сменила.
+         */
+        CampaignLaunchVersion: {
+            /**
+             * Submitted At
+             * Format: date-time
+             */
+            submitted_at: string;
+        };
+        /**
          * CampaignResponse
          * @description Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
          *     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).
@@ -1337,6 +1507,7 @@ export interface components {
              * Format: date-time
              */
             end_date: string;
+            launch?: components["schemas"]["CampaignLaunch"];
             /** Max Cashback Per Month */
             max_cashback_per_month?: string | null;
             /** Max Cashback Per Purchase */
@@ -1373,6 +1544,16 @@ export interface components {
             status: string;
             /** Target Segment Ids */
             target_segment_ids: number[];
+        };
+        /** CampaignReturn */
+        CampaignReturn: {
+            /** Reason */
+            reason: string;
+            /**
+             * Submitted At
+             * Format: date-time
+             */
+            submitted_at: string;
         };
         /** CampaignStats */
         CampaignStats: {
@@ -1862,8 +2043,25 @@ export interface components {
             /** Spent */
             spent?: number | null;
         };
+        /** LoginCodeConfirm */
+        LoginCodeConfirm: {
+            /** Code */
+            code: string;
+        };
+        /**
+         * LoginCodeSetup
+         * @description Ключ для приложения-аутентификатора: QR-кодом (``uri``) или вручную.
+         */
+        LoginCodeSetup: {
+            /** Secret */
+            secret: string;
+            /** Uri */
+            uri: string;
+        };
         /** LoginRequest */
         LoginRequest: {
+            /** Code */
+            code?: string | null;
             /** Email */
             email: string;
             /** Password */
@@ -2225,6 +2423,11 @@ export interface components {
              * @default false
              */
             must_change_password: boolean;
+            /**
+             * Must Set Login Code
+             * @default false
+             */
+            must_set_login_code: boolean;
             /** Refresh Token */
             refresh_token: string;
             /**
@@ -2598,6 +2801,59 @@ export interface operations {
             };
         };
     };
+    confirm_login_code_auth_code_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginCodeConfirm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPairResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    setup_login_code_auth_code_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginCodeSetup"];
+                };
+            };
+        };
+    };
     login_auth_login_post: {
         parameters: {
             query?: never;
@@ -2782,6 +3038,37 @@ export interface operations {
                 "application/json": components["schemas"]["AdminUserUpdate"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_login_code_auth_users__user_id__code_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -3065,6 +3352,41 @@ export interface operations {
             };
         };
     };
+    approve_campaign_campaigns__campaign_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignLaunchVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     archive_campaign_campaigns__campaign_id__archive_post: {
         parameters: {
             query?: never;
@@ -3114,6 +3436,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CampaignBudget"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    return_campaign_campaigns__campaign_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignReturn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3178,6 +3535,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_campaign_campaigns__campaign_id__submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignResponse"];
                 };
             };
             /** @description Validation Error */

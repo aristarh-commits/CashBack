@@ -16,6 +16,8 @@
 * ``must_change_password`` → access-токен с ``pwd_change: true``; с ним
   доступны только ``GET /auth/me`` и ``POST /auth/change-password``
   (зависимость ``get_current_user_allow_pwd_change``), остальное — 403.
+* Одноразовый код обязателен, но не настроен → то же и ``/auth/code/*``
+  (``get_current_user_allow_code_setup``); проверяется по БД.
 * Ротация refresh-токенов (одноразовые ``jti`` в Redis) и троттлинг логина —
   в ``api/auth.py``.
 """
@@ -36,6 +38,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from app import login_code
 from app.config import KNOWN_DEFAULT_SECRETS, get_settings
 from app.db import get_session_dep
 from app.models import AdminUser
@@ -54,6 +57,7 @@ SERVICE_AUDIENCE = "recommendation-api"
 SERVICE_TOKEN_TTL_SECONDS = 300
 
 PASSWORD_CHANGE_REQUIRED = "password change required"
+LOGIN_CODE_SETUP_REQUIRED = "one-time code setup required"
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -286,19 +290,28 @@ async def load_token_user(session: AsyncSession, claims: dict[str, Any]) -> Admi
     return user
 
 
-def _password_change_required() -> HTTPException:
-    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED)
+def _unfinished_login(user: AdminUser, claims: dict[str, Any]) -> str | None:
+    """Чего не хватает, чтобы работать: сменить пароль, затем настроить код."""
+    if user.must_change_password or claims.get("pwd_change"):
+        return PASSWORD_CHANGE_REQUIRED
+    if login_code.required(user):
+        return LOGIN_CODE_SETUP_REQUIRED
+    return None
 
 
 async def _authenticate(
-    creds: HTTPAuthorizationCredentials | None, session: AsyncSession, *, allow_pwd_change: bool
+    creds: HTTPAuthorizationCredentials | None,
+    session: AsyncSession,
+    *,
+    allow: tuple[str, ...] = (),
 ) -> AuthUser:
     if creds is None:
         raise _unauthorized("authentication required")
     claims = decode_token(creds.credentials, expected_type="access")
     user = await load_token_user(session, claims)
-    if not allow_pwd_change and (user.must_change_password or claims.get("pwd_change")):
-        raise _password_change_required()
+    missing = _unfinished_login(user, claims)
+    if missing is not None and missing not in allow:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing)
     return _auth_user(user)
 
 
@@ -309,17 +322,28 @@ async def get_current_user(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     session: AsyncSession = Depends(get_session_dep),
 ) -> AuthUser:
-    """Access-токен + проверка по БД; ``pwd_change``-токен → 403."""
-    return await _authenticate(creds, session, allow_pwd_change=False)
+    """Access-токен + проверка по БД; пароль не сменён или код не настроен → 403."""
+    return await _authenticate(creds, session)
 
 
 async def get_current_user_allow_pwd_change(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     session: AsyncSession = Depends(get_session_dep),
 ) -> AuthUser:
-    """Как ``get_current_user``, но пускает с ``pwd_change`` — только для
-    ``GET /auth/me`` и ``POST /auth/change-password``."""
-    return await _authenticate(creds, session, allow_pwd_change=True)
+    """Как ``get_current_user``, но пускает и до смены пароля, и до настройки
+    кода — только для ``GET /auth/me`` и ``POST /auth/change-password``."""
+    return await _authenticate(
+        creds, session, allow=(PASSWORD_CHANGE_REQUIRED, LOGIN_CODE_SETUP_REQUIRED)
+    )
+
+
+async def get_current_user_allow_code_setup(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    session: AsyncSession = Depends(get_session_dep),
+) -> AuthUser:
+    """Пускает до настройки кода, но не до смены пароля — для ``/auth/code/*``:
+    иначе код настроил бы тот, кто знает только временный пароль."""
+    return await _authenticate(creds, session, allow=(LOGIN_CODE_SETUP_REQUIRED,))
 
 
 def decode_sse_token(token: str | None) -> dict[str, Any]:
@@ -333,8 +357,8 @@ async def authenticate_sse_claims(claims: dict[str, Any], session: AsyncSession)
     """Те же проверки по БД, что у ``get_current_user`` (``sub``/``ver``) —
     при подключении к потоку и при перепроверке уже открытого."""
     user = await load_token_user(session, claims)
-    if user.must_change_password:
-        raise _password_change_required()
+    if (missing := _unfinished_login(user, claims)) is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing)
     return _auth_user(user)
 
 

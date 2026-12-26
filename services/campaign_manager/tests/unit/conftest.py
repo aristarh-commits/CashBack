@@ -21,6 +21,8 @@ import os
 # импорте — тестовые ключи нужны ДО импорта модулей app.
 os.environ.setdefault("JWT_SECRET", "unit-test-jwt-secret-0123456789abcdef")
 os.environ.setdefault("SERVICE_JWT_SECRET", "unit-test-service-secret-0123456789abcdef")
+# Одноразовый код при входе проверяют его собственные тесты.
+os.environ.setdefault("LOGIN_CODE_REQUIRED", "false")
 
 import uuid
 from collections.abc import Callable

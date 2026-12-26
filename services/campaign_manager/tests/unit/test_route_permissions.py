@@ -24,7 +24,11 @@ from app.api.events import require_sse_token
 from app.main import create_app
 from app.models import AdminUser, RolePermission
 from app.rbac import PERMISSION_KEYS
-from app.security import get_current_user, get_current_user_allow_pwd_change
+from app.security import (
+    get_current_user,
+    get_current_user_allow_code_setup,
+    get_current_user_allow_pwd_change,
+)
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
@@ -35,6 +39,7 @@ PUBLIC: frozenset[str] = frozenset()
 SSE_TOKEN = frozenset({"sse_token"})
 AUTH = frozenset({"auth"})
 AUTH_PWD_CHANGE = frozenset({"auth:pwd_change"})
+AUTH_CODE_SETUP = frozenset({"auth:code_setup"})
 ROLE_ADMIN = frozenset({"auth", "role:ADMIN"})
 
 
@@ -54,6 +59,8 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/events/stream"): SSE_TOKEN,
     ("GET", "/auth/me"): AUTH_PWD_CHANGE,
     ("POST", "/auth/change-password"): AUTH_PWD_CHANGE,
+    ("POST", "/auth/code/setup"): AUTH_CODE_SETUP,
+    ("POST", "/auth/code/confirm"): AUTH_CODE_SETUP,
     ("GET", "/reference/*"): AUTH,
     ("POST", "/events/token"): PERM("dashboard"),
     ("GET", "/campaigns"): PERM("campaigns_view"),
@@ -66,6 +73,9 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("POST", "/campaigns"): PERM("campaigns_create"),
     ("PATCH", "/campaigns/{campaign_id}"): PERM("campaigns_edit"),
     ("PATCH", "/campaigns/{campaign_id}/status"): PERM("campaigns_edit"),
+    ("POST", "/campaigns/{campaign_id}/submit"): PERM("campaigns_edit"),
+    ("POST", "/campaigns/{campaign_id}/approve"): PERM("campaigns_approve"),
+    ("POST", "/campaigns/{campaign_id}/return"): PERM("campaigns_approve"),
     ("DELETE", "/campaigns/{campaign_id}"): PERM("campaigns_delete"),
     ("POST", "/campaigns/{campaign_id}/archive"): PERM("campaigns_delete"),
     ("GET", "/analytics/*"): PERM("analytics"),
@@ -88,6 +98,7 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/auth/users"): PERM("users"),
     ("POST", "/auth/users"): PERM("users"),
     ("PATCH", "/auth/users/{user_id}"): PERM("users"),
+    ("DELETE", "/auth/users/{user_id}/code"): PERM("users"),
     ("GET", "/roles/permissions"): PERM("users"),
     ("PATCH", "/roles/{role}/permissions"): ROLE_ADMIN,
 }
@@ -135,6 +146,8 @@ def _requirement(route: Route) -> frozenset[str]:
             marks.add("auth")
         elif call is get_current_user_allow_pwd_change:
             marks.add("auth:pwd_change")
+        elif call is get_current_user_allow_code_setup:
+            marks.add("auth:code_setup")
         elif call is require_sse_token:
             marks.add("sse_token")
         elif getattr(call, "__qualname__", "") == "require_permission.<locals>._dep":

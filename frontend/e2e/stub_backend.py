@@ -13,6 +13,10 @@ logout, обязательная смена пароля (403 «password change 
 Токены непрозрачные (stub-access-…): фронт JWT не разбирает. Ручки
 /__stub/* — управление стабом из E2E (протухание токенов, обрыв SSE, …).
 
+Запуск кампании — вдвоём: POST …/submit, затем …/approve или …/return от
+другого сотрудника. Одноразовый код входа здесь всегда LOGIN_CODE; настоящие
+коды проверяют тесты сервиса.
+
 Этап C (STAGE_C_CONTRACT §3): удалить можно только черновик без истории,
 остальное — в архив (POST …/archive, include_archived в списках); activate
 после end_date — 409, до start_date — starts_in_future; смена статуса
@@ -133,7 +137,30 @@ CAMPAIGNS = [
         "mcc_codes": ["7832"],
         "archived_at": iso(NOW - timedelta(days=10)),
     },
+    {
+        "campaign_id": str(uuid.uuid4()),
+        "name": "Электроника 4% (ждёт запуска)",
+        "target_segment_ids": [9, 10],
+        "cashback_rate": "4.00",
+        "min_transaction_amount": "3000.00",
+        "budget_total": "700000.00",
+        "budget_spent": "0.00",
+        "status": "DRAFT",
+        "start_date": iso(NOW - timedelta(days=1)),
+        "end_date": iso(NOW + timedelta(days=50)),
+        "allowed_channels": ["ONLINE", "POS"],
+        "require_existing_behavior": False,
+        "rate_tiers": None,
+        "mcc_codes": ["5732"],
+    },
 ]
+
+
+def launch(**known):
+    """CampaignLaunch: кто готовил запуск и кто его подтвердил."""
+    return {"author": None, "submitted_by": None, "submitted_by_name": None,
+            "submitted_at": None, "approved_by_name": None, "approved_at": None,
+            "return_reason": None, **known}
 
 # Поля визарда (фаза 22): дневной лимит, авто-пауза, RFM, автор,
 # per-категорийные мин. суммы. Нормализуем сид-кампании к новой схеме.
@@ -148,6 +175,7 @@ for _c in CAMPAIGNS:
     _c.setdefault("control_share", "0.10")
     _c.setdefault("created_by", None)
     _c.setdefault("archived_at", None)
+    _c.setdefault("launch", launch())
     _c.setdefault("min_tx_amounts", {
         code: _c["min_transaction_amount"]
         for code in _c["mcc_codes"]
@@ -206,7 +234,7 @@ STATS = {
         "conversion_rate": 0.12,
         "effect": EFFECTS[i] if i < len(EFFECTS) else effect(),
     }
-    for i, (c, imp) in enumerate(zip(CAMPAIGNS, [12000, 4200, 0, 150, 900], strict=True))
+    for i, (c, imp) in enumerate(zip(CAMPAIGNS, [12000, 4200, 0, 150, 900, 0], strict=True))
 }
 
 
@@ -421,14 +449,15 @@ RECOMMENDATION = {
 
 # Матрица прав ролей (фаза 26), uppercase-ключи.
 _PERM_ALL = {"dashboard": True, "campaigns_view": True, "campaigns_create": True,
-             "campaigns_edit": True, "campaigns_delete": True, "analytics": True,
-             "customers": True, "users": True}
+             "campaigns_edit": True, "campaigns_approve": True, "campaigns_delete": True,
+             "analytics": True, "customers": True, "users": True}
 ROLE_PERMISSIONS = {
     "ADMIN": dict(_PERM_ALL),
     "MARKETER": {**_PERM_ALL, "campaigns_delete": False, "analytics": False,
                  "customers": False, "users": False},
     "ANALYST": {"dashboard": True, "campaigns_view": True, "campaigns_create": False,
-                "campaigns_edit": False, "campaigns_delete": False, "analytics": True,
+                "campaigns_edit": False, "campaigns_approve": False,
+                "campaigns_delete": False, "analytics": True,
                 "customers": False, "users": False},
     "SUPPORT": {**dict.fromkeys(_PERM_ALL, False), "customers": True},
 }
@@ -528,23 +557,23 @@ MCC_REF = [
 ADMIN_USERS = [
     {"user_id": str(uuid.uuid4()), "email": "admin@bank.ru", "full_name": "Аристарх Панин",
      "role": "ADMIN", "is_active": True, "created_at": iso(NOW), "last_login_at": iso(NOW),
-     "must_change_password": False,
+     "must_change_password": False, "login_code_set": False, "must_set_login_code": False,
      "_password": "Admin-e2e-Passw0rd", "_ver": 0},
     {"user_id": str(uuid.uuid4()), "email": "m.sokolova@bank.ru", "full_name": "Мария Соколова",
      "role": "MARKETER", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-     "must_change_password": False,
+     "must_change_password": False, "login_code_set": False, "must_set_login_code": False,
      "_password": "Marketer-e2e-Passw0rd", "_ver": 0},
     {"user_id": str(uuid.uuid4()), "email": "d.ivanov@bank.ru", "full_name": "Дмитрий Иванов",
      "role": "ANALYST", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-     "must_change_password": False,
+     "must_change_password": False, "login_code_set": False, "must_set_login_code": False,
      "_password": "Analyst-e2e-Passw0rd", "_ver": 0},
     {"user_id": str(uuid.uuid4()), "email": "e.morozova@bank.ru", "full_name": "Елена Морозова",
      "role": "SUPPORT", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-     "must_change_password": False,
+     "must_change_password": False, "login_code_set": False, "must_set_login_code": False,
      "_password": "Support-e2e-Passw0rd", "_ver": 0},
     {"user_id": str(uuid.uuid4()), "email": "bootstrap@bank.ru", "full_name": "Временный Администратор",
      "role": "ADMIN", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
-     "must_change_password": True,
+     "must_change_password": True, "login_code_set": False, "must_set_login_code": False,
      "_password": "Bootstrap-tmp-0001", "_ver": 0},
 ]
 
@@ -561,6 +590,23 @@ def user_by_email(email):
     return next((x for x in ADMIN_USERS if x["email"] == email), None)
 
 
+# Черновик, который уже отправил на запуск другой сотрудник.
+CAMPAIGNS[-1]["created_by"] = ADMIN_USERS[1]["user_id"]
+CAMPAIGNS[-1]["launch"] = launch(
+    author=ADMIN_USERS[1]["full_name"], submitted_by=ADMIN_USERS[1]["user_id"],
+    submitted_by_name=ADMIN_USERS[1]["full_name"], submitted_at=iso(NOW - timedelta(hours=2)))
+
+LOGIN_CODE = "246810"
+LOGIN_CODE_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+
+def login_code_setup(email):
+    """Тело ответа POST /auth/code/setup."""
+    return {"secret": LOGIN_CODE_SECRET,
+            "uri": f"otpauth://totp/CashBack%20Admin:{email}?secret={LOGIN_CODE_SECRET}"
+                   "&issuer=CashBack%20Admin"}
+
+
 ACCESS_TTL_S = 15 * 60
 REFRESH_TTL_S = 7 * 24 * 3600
 SSE_TTL_S = 60
@@ -572,6 +618,8 @@ MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_BYTES = 72
 MAX_PASSWORD_CHARS = 128
 PASSWORD_CHANGE_REQUIRED = "password change required"
+LOGIN_CODE_SETUP_REQUIRED = "one-time code setup required"
+CAMPAIGN_ENDED = "campaign has already ended (end_date has passed)"
 WEAK_PASSWORDS = {
     "dev-secret-change-me", "please-change-me", "change-me", "changeme", "secret",
     "test-secret", "admin", "password", "qwerty", "123456", "pass123", "admin123",
@@ -751,10 +799,11 @@ def republish_ml_limits_forever():
                 publish_ml_limits()
 
 
-def token_pair(access, refresh, must_change_password):
+def token_pair(access, refresh, must_change_password, must_set_login_code=False):
     """Тело ответа /auth/login, /auth/refresh, /auth/change-password."""
     return {"access_token": access, "refresh_token": refresh,
-            "token_type": "bearer", "must_change_password": bool(must_change_password)}
+            "token_type": "bearer", "must_change_password": bool(must_change_password),
+            "must_set_login_code": bool(must_set_login_code)}
 
 
 def sse_token_response(token):
@@ -782,7 +831,8 @@ def issue_pair(user, fam=None):
         REFRESH[refresh] = {"uid": user["user_id"], "fam": fam, "ver": user["_ver"],
                             "exp": now + REFRESH_TTL_S}
         REFRESH_UNUSED.add(refresh)
-    return token_pair(access, refresh, user["must_change_password"])
+    return token_pair(access, refresh, user["must_change_password"],
+                      user["must_set_login_code"])
 
 
 def bump_token_version(user):
@@ -855,7 +905,9 @@ def change_password_schema_error(current, new):
 
 
 # ── Контракт §4: маршрут → требование (PUBLIC — без аутентификации) ─────────
-PUBLIC, AUTHENTICATED, PWD_CHANGE_OK, ADMIN_ROLE = "public", "auth", "pwd_change_ok", "role:ADMIN"
+PUBLIC, AUTHENTICATED, ADMIN_ROLE = "public", "auth", "role:ADMIN"
+# Доступны до смены временного пароля; …_SETUP — и до настройки кода входа.
+PWD_CHANGE_OK, CODE_SETUP_OK = "pwd_change_ok", "code_setup_ok"
 _UUID = r"[0-9a-f-]{36}"
 ROUTE_REQUIREMENTS = [
     ("GET", r"/health/(live|ready)", PUBLIC),
@@ -863,12 +915,15 @@ ROUTE_REQUIREMENTS = [
     ("GET", r"/events/stream", PUBLIC),  # но обязателен sse-токен в ?token=
     ("GET", r"/auth/me", PWD_CHANGE_OK),
     ("POST", r"/auth/change-password", PWD_CHANGE_OK),
+    ("POST", r"/auth/code/(setup|confirm)", CODE_SETUP_OK),
     ("GET", r"/reference/[^/]+", AUTHENTICATED),
     ("POST", r"/events/token", "dashboard"),
     ("GET", rf"/campaigns(/active|/audience/estimate|/applicable/[^/]+|/{_UUID}(/stats|/budget)?)?",
      "campaigns_view"),
     ("POST", r"/campaigns", "campaigns_create"),
     ("PATCH", rf"/campaigns/{_UUID}(/status)?", "campaigns_edit"),
+    ("POST", rf"/campaigns/{_UUID}/submit", "campaigns_edit"),
+    ("POST", rf"/campaigns/{_UUID}/(approve|return)", "campaigns_approve"),
     ("DELETE", rf"/campaigns/{_UUID}", "campaigns_delete"),
     ("POST", rf"/campaigns/{_UUID}/archive", "campaigns_delete"),
     ("GET", r"/analytics/[^/]+", "analytics"),
@@ -889,6 +944,7 @@ ROUTE_REQUIREMENTS = [
     ("GET", r"/auth/users", "users"),
     ("POST", r"/auth/users", "users"),
     ("PATCH", rf"/auth/users/{_UUID}", "users"),
+    ("DELETE", rf"/auth/users/{_UUID}/code", "users"),
     ("GET", r"/roles/permissions", "users"),
     ("PATCH", r"/roles/(ADMIN|MARKETER|ANALYST|SUPPORT)/permissions", ADMIN_ROLE),
 ]
@@ -938,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
         print(f"[{self.service}] {fmt % args}", flush=True)
 
     # ── аутентификация / авторизация (security._authenticate, rbac) ─────────
-    def _authenticate(self, *, allow_pwd_change):
+    def _authenticate(self, req):
         h = self.headers.get("Authorization") or ""
         if not h.startswith("Bearer "):
             return self._unauthorized("authentication required")
@@ -948,14 +1004,16 @@ class Handler(BaseHTTPRequestHandler):
         user = user_by_id(rec["uid"])
         if user is None or not user["is_active"] or user["_ver"] != rec["ver"]:
             return self._unauthorized("token revoked")
-        if not allow_pwd_change and (user["must_change_password"] or rec["pwd_change"]):
+        if req != PWD_CHANGE_OK and (user["must_change_password"] or rec["pwd_change"]):
             return self._forbidden(PASSWORD_CHANGE_REQUIRED)
+        if req not in (PWD_CHANGE_OK, CODE_SETUP_OK) and user["must_set_login_code"]:
+            return self._forbidden(LOGIN_CODE_SETUP_REQUIRED)
         return user
 
     def _authorize(self, req):
         """Пользователь или None (ответ 401/403 уже отправлен)."""
-        user = self._authenticate(allow_pwd_change=req == PWD_CHANGE_OK)
-        if user is None or req in (AUTHENTICATED, PWD_CHANGE_OK):
+        user = self._authenticate(req)
+        if user is None or req in (AUTHENTICATED, PWD_CHANGE_OK, CODE_SETUP_OK):
             return user
         if req == ADMIN_ROLE:
             if user["role"] != "ADMIN":
@@ -1169,6 +1227,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._logout()
         if p == "/auth/change-password":
             return self._change_password(user)
+        if p == "/auth/code/setup":
+            if user["login_code_set"]:
+                return self._send(409, {"detail": "one-time code is already set up"})
+            return self._send(200, login_code_setup(user["email"]))
+        if p == "/auth/code/confirm":
+            return self._confirm_login_code(user)
         if p == "/events/token":
             token = _new_token("sse")
             with STATE_LOCK:
@@ -1179,7 +1243,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/auth/users":
             return self._create_user(user)
         if p == "/campaigns":
-            return self._create_campaign()
+            return self._create_campaign(user)
         if p == "/experiments":
             return self._create_experiment()
         if p == "/operations/requests":
@@ -1190,6 +1254,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/archive", p)
         if m:
             return self._archive_campaign(m.group(1))
+        m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/(submit|approve|return)", p)
+        if m:
+            return self._launch_campaign(m.group(1), m.group(2), user)
         return self._send(404, {"detail": "not found"})
 
     def _operations(self):
@@ -1287,6 +1354,43 @@ class Handler(BaseHTTPRequestHandler):
         c["archived_at"] = c["archived_at"] or iso(datetime.now(UTC))
         return self._send(200, c)
 
+    def _launch_campaign(self, campaign_id, step, user):
+        c = next((x for x in CAMPAIGNS if x["campaign_id"] == campaign_id), None)
+        if c is None:
+            return self._send(404, {"detail": "campaign not found"})
+        if c["status"] != "DRAFT":
+            return self._send(
+                409, {"detail": f"only DRAFT campaigns are launched (status={c['status']})"})
+        ended = parse_dt(c["end_date"]) <= datetime.now(UTC)
+        now, sent = c["launch"], c["launch"]["submitted_at"]
+        if step == "submit":
+            if sent:
+                return self._send(409, {"detail": "campaign is already submitted for launch"})
+            if ended:
+                return self._send(409, {"detail": CAMPAIGN_ENDED})
+            c["launch"] = launch(
+                author=now["author"], submitted_by=user["user_id"],
+                submitted_by_name=user["full_name"], submitted_at=iso(datetime.now(UTC)))
+            return self._send(200, c)
+        body = self._read_body()
+        if not sent:
+            return self._send(409, {"detail": "campaign is not submitted for launch"})
+        if parse_dt(body["submitted_at"]) != parse_dt(sent):
+            return self._send(
+                409, {"detail": "campaign changed after you opened it — reload and check it"})
+        if step == "return":
+            c["launch"] = launch(author=now["author"], return_reason=body["reason"].strip())
+            return self._send(200, c)
+        if user["user_id"] in (c["created_by"], now["submitted_by"]):
+            return self._forbidden(
+                "you created or submitted this campaign — another employee has to approve it")
+        if ended:
+            return self._send(409, {"detail": CAMPAIGN_ENDED})
+        c["status"] = "ACTIVE"
+        c["launch"] = {**now, "approved_by_name": user["full_name"],
+                       "approved_at": iso(datetime.now(UTC))}
+        return self._send(200, status_action_response(c, "DRAFT", "activate"))
+
     def _client_ip(self):
         return self.client_address[0]
 
@@ -1303,8 +1407,18 @@ class Handler(BaseHTTPRequestHandler):
         # отключённого пользователя.
         if user is None or user["_password"] != body.get("password") or not user["is_active"]:
             return self._send(401, {"detail": "invalid email or password"})
+        if user["login_code_set"] and body.get("code") != LOGIN_CODE:
+            return self._send(401, {"detail": "invalid one-time code" if body.get("code")
+                                    else "one-time code required"})
         throttle_reset(email, ip)
         user["last_login_at"] = iso(datetime.now(UTC))
+        return self._send(200, issue_pair(user))
+
+    def _confirm_login_code(self, user):
+        if self._read_body().get("code") != LOGIN_CODE:
+            return self._send(422, {"detail": "invalid one-time code"})
+        user.update(login_code_set=True, must_set_login_code=False)
+        bump_token_version(user)
         return self._send(200, issue_pair(user))
 
     def _session_store_down(self):
@@ -1395,11 +1509,12 @@ class Handler(BaseHTTPRequestHandler):
                 "full_name": body["full_name"], "role": role,
                 "is_active": True, "created_at": iso(NOW), "last_login_at": None,
                 "must_change_password": True,      # пароль задал админ — временный
+                "login_code_set": False, "must_set_login_code": False,
                 "_password": body["password"], "_ver": 0}
         ADMIN_USERS.append(user)
         return self._send(201, public_user(user))
 
-    def _create_campaign(self):
+    def _create_campaign(self, user):
         body = self._read_body()
         c = {
             "campaign_id": str(uuid.uuid4()),
@@ -1429,8 +1544,9 @@ class Handler(BaseHTTPRequestHandler):
             "rfm_min": body.get("rfm_min"),
             "rfm_max": body.get("rfm_max"),
             "control_share": str(body.get("control_share", "0.10")),
-            "created_by": None,
+            "created_by": user["user_id"],
             "archived_at": None,
+            "launch": launch(author=user["full_name"]),
             "min_tx_amounts": {
                 code: str((body.get("min_tx_amounts") or {}).get(
                     code, body.get("min_transaction_amount")))
@@ -1504,8 +1620,10 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 return self._send(404, {"detail": "campaign not found"})
             action = (q.get("action") or [""])[0]
+            if (c["status"], action) == ("DRAFT", "activate"):
+                return self._send(409, {"detail": "a DRAFT is launched by two people: submit it, "
+                                                  "and another employee approves"})
             fsm = {
-                ("DRAFT", "activate"): "ACTIVE",
                 ("ACTIVE", "pause"): "PAUSED",
                 ("ACTIVE", "complete"): "COMPLETED",
                 ("PAUSED", "activate"): "ACTIVE",
@@ -1518,7 +1636,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"detail": "campaign is archived"})
             # B25: после end_date не активируем; до start_date — можно.
             if new == "ACTIVE" and parse_dt(c["end_date"]) <= datetime.now(UTC):
-                return self._send(409, {"detail": "campaign has already ended (end_date has passed)"})
+                return self._send(409, {"detail": CAMPAIGN_ENDED})
             prev, c["status"] = c["status"], new
             return self._send(200, status_action_response(c, prev, action))
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})", p)
@@ -1529,6 +1647,7 @@ class Handler(BaseHTTPRequestHandler):
             if c["status"] != "DRAFT":
                 return self._send(409, {"detail": f"only DRAFT campaigns are editable (status={c['status']})"})
             body = self._read_body()
+            c["launch"].update(submitted_by=None, submitted_by_name=None, submitted_at=None)
             for k in ("name", "target_segment_ids", "allowed_channels",
                       "require_existing_behavior", "rate_tiers", "mcc_codes",
                       "start_date", "end_date",
@@ -1569,12 +1688,28 @@ class Handler(BaseHTTPRequestHandler):
             bump_token_version(user)
         return self._send(200, public_user(user))
 
+    def _reset_login_code(self, actor, user_id):
+        user = user_by_id(user_id)
+        if user is None:
+            return self._send(404, {"detail": "user not found"})
+        problem = self._admin_rule_violation(actor, target_role=user["role"])
+        if problem:
+            return self._forbidden(problem)
+        if user_id == actor["user_id"]:
+            return self._send(409, {"detail": "another employee has to reset your code"})
+        user.update(login_code_set=False, must_set_login_code=True)
+        bump_token_version(user)
+        return self._send(200, public_user(user))
+
     # ── DELETE ───────────────────────────────────────────────────────────────
     def do_DELETE(self):
         gated = self._gate("DELETE")
         if gated is None:
             return
-        p, _q, _user = gated
+        p, _q, actor = gated
+        m = re.fullmatch(r"/auth/users/([0-9a-f-]{36})/code", p)
+        if m:
+            return self._reset_login_code(actor, m.group(1))
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})", p)
         if m:
             c = next((x for x in CAMPAIGNS if x["campaign_id"] == m.group(1)), None)
@@ -1635,7 +1770,8 @@ class Handler(BaseHTTPRequestHandler):
             user = user_by_email(m.group(1))
             if user is None:
                 return self._send(404, {"detail": "user not found"})
-            for k in ("must_change_password", "role", "is_active"):
+            for k in ("must_change_password", "must_set_login_code", "login_code_set",
+                      "role", "is_active"):
                 if k in body:
                     user[k] = body[k]
             if body.get("bump_token_version") or "role" in body or "is_active" in body:

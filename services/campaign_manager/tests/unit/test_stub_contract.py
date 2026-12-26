@@ -26,6 +26,7 @@ from app.schemas import (
     DailyTrendResponse,
     FunnelResponse,
     KpiResponse,
+    LoginCodeSetup,
     MccCategoryRef,
     MlCustomer,
     MlLimitsResponse,
@@ -144,6 +145,11 @@ def test_ml_customers_match_ml_customer(stub):
 def test_token_pair_matches_token_pair_response(stub, must_change):
     payload = stub.token_pair("access", "refresh", must_change)
     assert TokenPairResponse.model_validate(payload).model_dump() == payload
+
+
+def test_login_code_setup_matches_its_schema(stub):
+    payload = stub.login_code_setup("admin@bank.ru")
+    assert LoginCodeSetup.model_validate(payload).model_dump() == payload
 
 
 def test_sse_token_matches_sse_token_response(stub):

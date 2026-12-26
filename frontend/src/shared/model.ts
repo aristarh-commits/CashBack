@@ -24,6 +24,8 @@ export interface UiUser {
   avatar: string;
   lastLogin: string;
   isActive?: boolean;
+  /** Настроен одноразовый код входа (только live). */
+  loginCodeSet?: boolean;
 }
 
 /** Текущий пользователь; права — из /auth/me (live) или из матрицы демо. */
@@ -42,9 +44,14 @@ export interface ToastMessage {
 /** Операции страницы «Кампании»: live — API, демо — локальный стейт. */
 export interface CampaignOps {
   isLive: boolean;
-  save: (data: CampaignForm, isEdit: boolean) => Promise<{
-    saved: boolean; activationFailed?: boolean; startsInFuture?: boolean;
+  /** Сохраняет черновик; `submit` — и отправляет его на запуск. */
+  save: (data: CampaignForm, isEdit: boolean, submit: boolean) => Promise<{
+    saved: boolean; submitFailed?: boolean;
   }>;
+  submit: (id: UiCampaign['id']) => Promise<boolean>;
+  /** Запуск чужого черновика — того, что на экране. */
+  approve: (campaign: UiCampaign) => Promise<{ changed: boolean; startsInFuture?: boolean }>;
+  sendBack: (campaign: UiCampaign, reason: string) => Promise<boolean>;
   changeStatus: (id: UiCampaign['id'], newStatus: UiCampaign['status']) => Promise<{
     changed: boolean; startsInFuture?: boolean;
   }>;
@@ -72,6 +79,7 @@ export interface LiveUsersOps {
   save: (data: UserForm, isEdit: boolean) => Promise<boolean>;
   changeRole: (id: UiUser['id'], role: Role) => Promise<boolean>;
   deactivate: (id: UiUser['id']) => Promise<boolean>;
+  resetCode: (id: UiUser['id']) => Promise<boolean>;
   perms: {
     matrix: PermissionsMatrix | null;
     toggle: (role: Role, key: string, next: boolean) => Promise<boolean>;

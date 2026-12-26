@@ -19,6 +19,9 @@ UI: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host
 {{- else if .Values.webFrontend.enabled }}
 UI: kubectl -n {{ $ns }} port-forward svc/{{ $full }}-frontend 3000:{{ .Values.webFrontend.service.port }} — admin@bank.ru with secrets.adminBootstrapPassword
 {{- end }}
+{{- if .Values.config.loginCodeRequired }}
+The first sign-in links an authenticator app: have a phone at hand.
+{{- end }}
 {{- if and .Values.etlWorker.enabled .Values.etlWorker.webserver.enabled }}
 Airflow: kubectl -n {{ $ns }} port-forward svc/{{ $full }}-etl-webserver 8080:{{ .Values.etlWorker.webserver.port }} — admin with secrets.airflowAdminPassword
 {{- end }}

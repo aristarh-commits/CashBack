@@ -65,7 +65,6 @@ GUARD = "campaign status transition COMPLETED -> ACTIVE is not allowed"
 @pytest.mark.parametrize(
     ("status", "action", "new"),
     [
-        ("DRAFT", "activate", "ACTIVE"),
         ("ACTIVE", "pause", "PAUSED"),
         ("ACTIVE", "complete", "COMPLETED"),
         ("PAUSED", "activate", "ACTIVE"),
@@ -142,9 +141,8 @@ def test_status_guard_rejection_reads_the_driver_error():
 
 
 # ── окно дат (B25) ─────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("status", ["DRAFT", "PAUSED"])
-async def test_activate_after_end_date_is_409(status):
-    row = _row(status, start=NOW - timedelta(days=30), end=NOW - timedelta(seconds=1))
+async def test_activate_after_end_date_is_409():
+    row = _row("PAUSED", start=NOW - timedelta(days=30), end=NOW - timedelta(seconds=1))
     session, call = _patch(row, "activate")
     with pytest.raises(HTTPException) as exc:
         await call
@@ -160,7 +158,7 @@ async def test_pause_and_complete_after_end_date_are_still_allowed():
 
 
 async def test_activate_before_start_date_is_allowed_and_says_so():
-    row = _row("DRAFT", start=NOW + timedelta(days=3), end=NOW + timedelta(days=30))
+    row = _row("PAUSED", start=NOW + timedelta(days=3), end=NOW + timedelta(days=30))
     session, call = _patch(row, "activate", SimpleNamespace(starts_in_future=True))
     resp = await call
     assert resp.current == "ACTIVE" and resp.starts_in_future is True
@@ -174,6 +172,17 @@ async def test_pause_never_reports_starts_in_future():
 
 
 # ── отказы до UPDATE ───────────────────────────────────────────────────────────
+async def test_draft_is_not_launched_by_one_person():
+    """Запуск черновика — только submit + approve (test_launch_approval)."""
+    row = _row("DRAFT")
+    session, call = _patch(row, "activate")
+    with pytest.raises(HTTPException) as exc:
+        await call
+    assert exc.value.status_code == 409
+    assert "another employee approves" in exc.value.detail
+    assert session.statements == [] and session.commits == 0
+
+
 async def test_missing_campaign_is_404():
     session = ScriptedSession()
     with pytest.raises(HTTPException) as exc:
