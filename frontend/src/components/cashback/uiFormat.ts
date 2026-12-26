@@ -51,6 +51,10 @@ export const money = (value: string | number) =>
 export const when = (iso: string) => new Date(iso).toLocaleString("ru", {
   day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
 });
+/** «2027-01-01» → «1 января»: дата без времени, часовой пояс ни при чём. */
+export const calendarDay = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("ru", {
+  day: "numeric", month: "long",
+});
 
 // Мелкие подписи и номера в таблицах.
 export const muted = { fontSize: 11, color: "#8896a8", marginTop: 3 };

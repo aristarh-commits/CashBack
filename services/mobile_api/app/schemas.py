@@ -137,7 +137,8 @@ class CashbackHistoryItem(BaseModel):
     status: str
     accrued_at: datetime
     payout_date: date | None = Field(
-        description="Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк."
+        description="Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк. "
+        "PENDING с наступившей датой — деньги уже переводят."
     )
     refunded_amount: Decimal = Field(
         description="Сколько от покупки вернули: cashback_amount уже уменьшен. "
@@ -247,7 +248,7 @@ class MobileNotificationsResponse(BaseModel):
 
 
 class UpcomingPayout(BaseModel):
-    payout_date: date
+    payout_date: date = Field(description="Не позже сегодня — деньги уже переводят.")
     amount: Decimal
 
 

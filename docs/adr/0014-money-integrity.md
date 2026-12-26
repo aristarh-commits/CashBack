@@ -413,37 +413,50 @@ a purchase made in the offer's last minute can still miss its key. Before a
 downgrade stop the new listener and wait for an empty `event_outbox`: the table
 is dropped with whatever is in it.
 
-### Payout: on the 1st of the month after the purchase (015)
+### Payout: due on the 1st of the month after the purchase (015), paid by a register (035)
 
-Cashback is paid on the 1st of the month that follows the month of the
-purchase. The accrual engine stores the purchase time in
-`cashback_accruals.transaction_at`; the campaign_manager job
-`pay-due-cashback` sets `status = 'PAID'` and `paid_at` for every PENDING
-accrual whose purchase is older than the start of the current month in
+Cashback is due on the 1st of the month that follows the month of the purchase.
+The accrual engine stores the purchase time in `cashback_accruals.transaction_at`;
+an accrual is due once its purchase is older than the start of the current month in
 `CASHBACK_PAYOUT_TIMEZONE` (Europe/Moscow, the calendar the client sees).
 
-* The month is the purchase's, not the accrual's: a purchase made on the 31st
-  and processed on the 1st is paid on that 1st.
-* The job runs hourly, not once a month: a missed run costs an hour, and an
-  accrual booked after its 1st (a late or manually paid purchase) is paid
-  within the hour instead of a month later.
-* One UPDATE per batch of 5000. Replicas take the batches in turn (an advisory
-  lock, see "Refunds") and do not repeat each other.
-* Eligibility is not checked again: it decided whether to accrue, and what is
+The system has no access to the clients' accounts. Until 035 an hourly job set
+`status = 'PAID'` by itself: the client was told the money had come, and nobody
+had a list to transfer it by. Now an employee with the `payouts` permission does
+it with a register (`payout_registers`, `payout_register_lines`):
+
+* **Form.** Every accrual that is due becomes a line with a frozen `amount` and
+  the debt `held` from it. The CSV file is one row per customer, computed from the
+  lines, so it can be downloaded again and is always the same.
+* **Confirm.** The bank has credited the money: the lines get `credited = true` and
+  their accruals `PAID`, `paid_at = now()`. The customers the bank refused are
+  listed; their lines get `credited = false`, their accruals stay PENDING and go to
+  the next register.
+* **Cancel.** The file was not sent: the lines are `credited = false`.
+* **Once.** One OPEN register at a time (`uq_payout_register_open`), and an accrual
+  is in at most one line that was not refused (`uq_payout_line_accrual`), so
+  neither two employees nor a bug pay it twice or hold the same debt twice.
+* **Amounts are not recomputed at confirmation:** the bank transferred what the file
+  said. A purchase returned in between leaves `paid_amount > cashback_amount`, the
+  usual debt.
+* **The month is the purchase's,** not the accrual's: a purchase made on the 31st and
+  processed on the 1st is due on that 1st. The client, though, is promised the 1st
+  after the *later* of the two: the register may have gone to the bank already.
+* **Eligibility is not checked again:** it decided whether to accrue, and what is
   accrued is owed. `budget_spent` does not change: it is charged at accrual.
-* No money moves: a transfer to the client's account would replace this UPDATE
-  with an instruction to the bank and a confirmed result.
+* **Nobody forgets it silently:** `CashbackPayoutOverdue` fires when something has been
+  due, or a register open, for more than three days. Customers the bank refused this
+  month do not count: somebody has already decided about them.
 * The client learns about it from the in-app inbox: one `cashback_paid` message
   per payout month with the total, for this month and the previous one.
   mobile_api builds it from the ledger on read instead of queueing it: a queued
-  message could be lost with Redis or sent twice by a repeated run, and a late
-  purchase would need a second one. It takes the month from the same
+  message could be lost with Redis or sent twice. It takes the month from the same
   `CASHBACK_PAYOUT_TIMEZONE`, so both services must be given the same value.
 
-Migrate first, then roll out transaction_listener and campaign_manager: without
-the columns the new listener does not accrue but retries, and the payout job
-fails. The first run pays everything bought before the current month. Accruals
-written before 015 have no `transaction_at`; `accrued_at` stands in for it.
+Roll out 035 before campaign_manager. The previous campaign_manager must not run next
+to a new one for long: its hourly job still marks what is due as paid, past the
+register. Accruals written before 015 have no `transaction_at`; `accrued_at` stands in
+for it.
 
 ### Refunds (migration 021)
 
@@ -468,8 +481,8 @@ The source of the purchases publishes returns to `transactions.refunds`
   `Σ (paid_amount − cashback_amount)` over the paid rows: it is derived, so
   there is no balance to get out of step with the ledger. `paid_amount` stays
   NULL for the usual payout, which is why old rows need no backfill.
-* **One payout at a time.** Two replicas would read the same debt and hold it
-  twice: `pay-due-cashback` takes an advisory lock per batch.
+* **One payout at a time.** Two registers would read the same debt and hold it
+  twice; only one can be open.
 * **Refused, not guessed:** a refund of another customer's purchase, a
   non-positive amount and unreadable fields go to the DLQ. More than the purchase
   counts as all of it.
@@ -493,7 +506,7 @@ from the table rows, honouring each bucket's `enabled`); a failed publish →
 503 `saved but not published to the serving path; it will be retried`, and
 the change stays in the database. The scheduler runs `republish-ml-limits`
 every 60 s as its own job; every job (`complete-expired-campaigns`,
-`export-budget-metrics`, `export-online-ctr`, `pay-due-cashback`,
+`export-budget-metrics`, `export-online-ctr`, `export-payouts`,
 `republish-ml-limits`, …) runs in its own try and counts failures in
 `scheduler_job_failures_total{task}`. A job that has not succeeded for two intervals, whatever the
 reason, raises `SchedulerJobOverdue`.
@@ -507,8 +520,9 @@ returns now, and creates an accrual only for an ACCEPTED recommendation (its
 acceptance and expiry, and only if the accrual engine would pay it:
 `eligible_campaigns` at the purchase time, `purchase_cashback`, the daily
 limit and the budget without partial payouts; `budget_spent` grows by
-exactly the accrued sum. An accrual whose payout day has come is written as
-PAID.
+exactly the accrued sum. What is due goes to a confirmed register per payout
+month; two customers of each were "refused by the bank", so the «Выплаты» page has
+something to pay.
 
 ## Consequences
 
@@ -613,8 +627,10 @@ PAID.
   offer, dismissal, the settle and lookback windows, budget and daily limit.
 * `services/transaction_listener/tests/integration/test_refunds.py` — partial,
   full and repeated refunds, before the purchase, after the payout, at the same
-  moment as the purchase; `test_money_integrity.py` — the debt held from the next
-  payouts, once with two replicas.
+  moment as the purchase.
+* `services/campaign_manager/tests/integration/test_payouts.py` — the register: what goes
+  in, the file, refusals, a refund while the bank has it, the held debt, two
+  employees at once, the alert. `scripts/k8s-smoke.sh` pays one on a real install.
 * `services/transaction_listener/tests/integration/test_unpaid.py` — paying the
   findings: only the chosen ones, once, refusals by the engine's rules.
   `scripts/k8s-smoke.sh` loses an accrual, lets Airflow find it and pays it.

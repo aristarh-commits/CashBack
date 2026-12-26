@@ -479,7 +479,7 @@ test('поддержка после входа видит только «Кли�
   await loginAs(page, STUB_USERS.support);
   await expect(page.getByPlaceholder(/Номер в банке/)).toBeVisible();
   await expect(page.locator('aside').getByText('Клиенты')).toBeVisible();
-  for (const closed of ['Дашборд', 'Кампании', 'Аналитика', 'Операции', 'Пользователи']) {
+  for (const closed of ['Дашборд', 'Кампании', 'Аналитика', 'Выплаты', 'Операции', 'Пользователи']) {
     await expect(page.locator('aside').getByText(closed)).toHaveCount(0);
   }
   await page.getByPlaceholder(/Номер в банке/).fill('client-777');
@@ -489,8 +489,21 @@ test('поддержка после входа видит только «Кли�
   await expect(page.getByTestId('customer-erasures')).toHaveCount(0);
   expect(calls).toContain('GET /customers/card');
   expect(calls).not.toContain('GET /customers/erasures');
-  expect(calls.filter(c => /\/(campaigns|analytics|operations|ml|events)/.test(c))).toEqual([]);
+  expect(calls.filter(c => /\/(campaigns|analytics|payouts|operations|ml|events)/.test(c))).toEqual([]);
   await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
+});
+
+test('право «Выплаты» открывает страницу тому, кому его выдали', async ({ browser }) => {
+  await stubControl('role-permissions/SUPPORT', { payouts: true });
+  try {
+    const page = await openApp(browser);
+    await loginAs(page, STUB_USERS.support);
+    await page.locator('aside >> text=Выплаты').first().click();
+    await expect(page.getByRole('button', { name: 'Сформировать реестр' })).toBeVisible();
+    await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
+  } finally {
+    await stubControl('role-permissions/SUPPORT', { payouts: false });
+  }
 });
 
 // ── Пользователи: правила для ADMIN-аккаунтов ────────────────────────────────

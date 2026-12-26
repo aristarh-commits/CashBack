@@ -15,6 +15,7 @@ import { authApi, initialsOf, rolesApi, toUiRole, type AdminRole, type AdminUser
 import { abApi, abKeys } from '@/features/ab-testing/api/abApi';
 import { customersApi, customersKeys } from '@/features/customers/api/customersApi';
 import { operationsApi, operationsKeys } from '@/features/operations/api/operationsApi';
+import { payoutsApi, payoutsKeys } from '@/features/payouts/api/payoutsApi';
 import { recommendationsApi } from '@/features/recommendations/api/recommendationsApi';
 import { campaignClient, httpStatus } from '@/shared/api/client';
 import type { components } from '@/shared/api/generated/campaign-manager';
@@ -438,6 +439,29 @@ export function useOperationRequest() {
     // И после отказа: 409 значит, что список на экране устарел.
     onSettled: () => qc.invalidateQueries({ queryKey: operationsKeys.overview }),
   });
+}
+
+// ── Выплаты ─────────────────────────────────────────────────────────────────
+
+export function usePayouts(enabled: boolean) {
+  return useQuery({
+    queryKey: payoutsKeys.overview,
+    queryFn: payoutsApi.overview,
+    enabled,
+    retry: 1,
+    staleTime: 0,
+  });
+}
+
+export function usePayoutMutations() {
+  const qc = useQueryClient();
+  // И после отказа: 409 значит, что реестр на экране устарел.
+  const onSettled = () => qc.invalidateQueries({ queryKey: payoutsKeys.overview });
+  return {
+    form: useMutation({ mutationFn: payoutsApi.form, onSettled }),
+    confirm: useMutation({ mutationFn: payoutsApi.confirm, onSettled }),
+    cancel: useMutation({ mutationFn: payoutsApi.cancel, onSettled }),
+  };
 }
 
 // ── SSE realtime (фаза 19, аутентификация — этап B) ─────────────────────────

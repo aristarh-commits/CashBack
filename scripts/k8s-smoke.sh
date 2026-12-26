@@ -483,6 +483,52 @@ except urllib.error.HTTPError as exc:
         die "campaign-manager не видит адрес клиента $client: проверьте forwardedAllowIps"
 }
 
+# Кэшбэк за прошлый месяц: реестр, файл для банка, подтверждение — и только
+# тогда «выплачено». Месяц демо-покупки меняем сами: в начале месяца прошлых нет.
+check_payouts() {
+    log "выплаты: реестр, файл для банка, зачисление"
+    local token customer register out
+    payouts() { web -f -H "Authorization: Bearer $token" "${@:2}" "$BASE/api/campaigns/payouts$1"; }
+    in_postgres() {
+        SQL="$1" python3 -c '
+import os, psycopg2
+pg = psycopg2.connect(os.environ["DEMO_PG_DSN"])
+with pg, pg.cursor() as cur:
+    cur.execute(os.environ["SQL"])
+    print(*cur.fetchone())'
+    }
+    forward "$NS" "$FULL-postgres" 15432:5432
+    customer=$(in_postgres "
+        WITH moved AS (
+            UPDATE cashback_accruals
+               SET transaction_at = transaction_at - interval '1 month',
+                   accrued_at = accrued_at - interval '1 month'
+             WHERE accrual_id = (SELECT accrual_id FROM cashback_accruals
+                                  WHERE status = 'PENDING' AND cashback_amount > 0
+                                    AND transaction_at >= date_trunc('month', now(), 'Europe/Moscow')
+                                  ORDER BY transaction_id LIMIT 1)
+            RETURNING user_id)
+        SELECT u.external_id FROM moved JOIN users u USING (user_id)") || die "нет ни одного начисления, ждущего выплаты"
+
+    token=$(admin_token)
+    register=$(payouts /registers -X POST | python3 -c 'import json,sys
+r = json.load(sys.stdin); print(r["register_id"]) if r["status"] == "OPEN" else sys.exit(1)') ||
+        die "реестр не сформирован"
+    out=$(payouts "/registers/$register/file" | tr -d '\r')
+    [ "$(head -1 <<<"$out")" = customer,amount,currency ] || die "не тот файл: $(head -2 <<<"$out")"
+    grep -qE "^$customer,[0-9]+\.[0-9]{2},RUB$" <<<"$out" || die "клиента $customer нет в файле"
+    out=$(in_postgres "SELECT count(*) FROM cashback_accruals JOIN payout_register_lines USING (accrual_id)
+                        WHERE register_id = $register AND status = 'PAID'")
+    [ "$out" = 0 ] || die "кэшбэк выплачен до зачисления"
+    payouts "/registers/$register/confirm" -H 'Content-Type: application/json' -d '{"refused":[]}' >/dev/null ||
+        die "зачисление не подтверждено"
+    out=$(in_postgres "SELECT count(*) FILTER (WHERE status = 'PAID'), count(*)
+                         FROM cashback_accruals JOIN payout_register_lines USING (accrual_id)
+                        WHERE register_id = $register")
+    [ "${out% *}" = "${out#* }" ] || die "после зачисления выплачено ${out% *} из ${out#* }"
+    printf '   реестр № %s: выплачено %s\n' "$register" "${out% *}"
+}
+
 # Потерянное начисление: по принятому офферу его больше нет, а покупка в
 # ClickHouse есть. Печатает transaction_id.
 lose_accrual() {
@@ -1257,6 +1303,7 @@ PY
     check_network
     check_etl
     check_set_aside
+    check_payouts
     check_backup
     check_monitoring
     check_mlflow

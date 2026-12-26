@@ -59,13 +59,13 @@ function demoCard(): CustomerCard {
     rows_shown: 50,
     accruals: [
       { transaction_id: "demo-tx-2051", campaign_name: "Кэшбэк на супермаркеты", mcc_code: "5411", amount: "5370.00",
-        cashback: "268.50", status: "PENDING", purchased_at: ago(50), payout_date: nextPayout, paid_amount: null,
+        cashback: "268.50", status: "PENDING", purchased_at: ago(50), payout_date: nextPayout, paid_amount: null, payout_register: null, payout_refused: false,
         refunded_amount: "0", refunded_cashback: "0", last_refund_at: null },
       { transaction_id: "demo-tx-1998", campaign_name: "Кэшбэк на супермаркеты", mcc_code: "5411", amount: "6200.00",
-        cashback: "0.00", status: "CANCELLED", purchased_at: ago(24 * 40), payout_date: null, paid_amount: "310.00",
+        cashback: "0.00", status: "CANCELLED", purchased_at: ago(24 * 40), payout_date: null, paid_amount: "310.00", payout_register: 1, payout_refused: false,
         refunded_amount: "6200.00", refunded_cashback: "310.00", last_refund_at: ago(70) },
       { transaction_id: "demo-tx-1903", campaign_name: "Аптеки", mcc_code: "5912", amount: "18600.00",
-        cashback: "930.00", status: "PAID", purchased_at: ago(24 * 45), payout_date: lastPayout, paid_amount: null,
+        cashback: "930.00", status: "PAID", purchased_at: ago(24 * 45), payout_date: lastPayout, paid_amount: null, payout_register: 2, payout_refused: false,
         refunded_amount: "0", refunded_cashback: "0", last_refund_at: null },
     ],
     refusals: [
@@ -130,7 +130,7 @@ function ErasureModal({ card, busy, onConfirm, onClose }: {
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <ul style={{ margin: 0, paddingLeft: 18, listStyle: "disc", fontSize: 13, color: "#374151", display: "grid", gap: 6 }}>
           <li>Согласие отзывается сразу: новых предложений и кэшбэка не будет.</li>
-          <li>Уже начисленный кэшбэк клиент получит 1-го числа, как обычно.</li>
+          <li>Уже начисленный кэшбэк клиент получит с ближайшей выплатой, как обычно.</li>
           <li>После этого его номер, сегмент и история покупок удаляются. Вернуть их будет нельзя.</li>
           <li>Начисления и выплаты остаются в журнале под случайным номером.</li>
         </ul>
@@ -221,13 +221,21 @@ function Profile({ card, mccName, notice, action }: {
 function AccrualStatus({ accrual: a }: { accrual: CustomerAccrual }) {
   const refunded = Number(a.refunded_amount) > 0;
   const [tone, label] = {
-    PENDING:   ["idle", a.payout_date ? `Выплата ${day(a.payout_date)}` : "Ждёт выплаты"],
+    PENDING:   ["idle", !a.payout_date ? "Ждёт выплаты"
+                  : new Date(`${a.payout_date}T00:00:00`) > new Date() ? `Выплата ${day(a.payout_date)}` : "Пора выплатить"],
     PAID:      ["ok", a.payout_date ? `Выплачено ${day(a.payout_date)}` : "Выплачено"],
     CANCELLED: ["bad", "Покупку вернули"],
   }[a.status] as [Tone, string];
   return (
     <>
       <Pill tone={tone}>{label}</Pill>
+      {a.payout_register != null && (
+        <div style={a.payout_refused ? { ...muted, color: "#991b1b" } : muted}>
+          {a.payout_refused
+            ? `Банк не зачислил (реестр № ${a.payout_register}), войдёт в следующий`
+            : `Реестр № ${a.payout_register}${a.status === "PENDING" ? ", ждём зачисления" : ""}`}
+        </div>
+      )}
       {refunded && (
         <div style={muted}>
           {`Возврат на ${money(a.refunded_amount)}${a.last_refund_at ? `, ${when(a.last_refund_at)}` : ""}: `}

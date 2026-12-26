@@ -35,6 +35,9 @@ export function calendarDay(date: string): { day: number; month: string; text: s
   };
 }
 
+/** Срок выплаты наступил, а кэшбэк ещё не выплачен: банк переводит деньги. */
+export const arrived = (date: string) => new Date(`${date}T00:00:00`) <= new Date();
+
 /** Форма слова: `plural(5, "покупку", "покупки", "покупок")`. */
 export function plural(count: number, one: string, few: string, many: string): string {
   const form = new Intl.PluralRules("ru-RU").select(count);

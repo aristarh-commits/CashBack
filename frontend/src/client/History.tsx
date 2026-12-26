@@ -4,7 +4,7 @@ import {
   getHistory, getMessages, HISTORY_DAYS, type HistoryItem, type PayoutMessage,
   type RefundMessage, type Refusal,
 } from "./api";
-import { calendarDay, day, money, plural } from "./format";
+import { arrived, calendarDay, day, money, plural } from "./format";
 import type { TabProps } from "./Home";
 import { refusalText } from "./reasons";
 import { CategoryMark, Empty, Failure, Skeleton } from "./ui";
@@ -13,7 +13,8 @@ function status(item: HistoryItem): string {
   const when = item.payout_date ? ` ${calendarDay(item.payout_date).text}` : "";
   if (item.status === "CANCELLED") return "Покупку вернули";
   if (item.status === "PAID") return `Выплачено${when}`;
-  return when ? `Придёт${when}` : "Ждёт выплаты";
+  if (!item.payout_date) return "Ждёт выплаты";
+  return arrived(item.payout_date) ? "Переводим" : `Придёт${when}`;
 }
 
 function Purchase({ item }: { item: HistoryItem }) {

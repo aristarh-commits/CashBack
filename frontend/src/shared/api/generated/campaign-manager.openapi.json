@@ -2137,6 +2137,22 @@
             ],
             "title": "Payout Date"
           },
+          "payout_refused": {
+            "default": false,
+            "title": "Payout Refused",
+            "type": "boolean"
+          },
+          "payout_register": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payout Register"
+          },
           "purchased_at": {
             "format": "date-time",
             "title": "Purchased At",
@@ -3240,6 +3256,25 @@
         "title": "MlLimitsUpdate",
         "type": "object"
       },
+      "NextPayout": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "payout_date": {
+            "format": "date",
+            "title": "Payout Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payout_date",
+          "amount"
+        ],
+        "title": "NextPayout",
+        "type": "object"
+      },
       "NightlyJob": {
         "description": "``overdue`` — тот же порог, что у алертов EtlStageOverdue и\nModelTrainingOverdue.",
         "properties": {
@@ -3500,6 +3535,182 @@
           "requests"
         ],
         "title": "OperationsOverview",
+        "type": "object"
+      },
+      "PayoutConfirmation": {
+        "additionalProperties": false,
+        "description": "Деньги зачислены всем из файла, кроме перечисленных.",
+        "properties": {
+          "refused": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100000,
+            "title": "Refused",
+            "type": "array"
+          }
+        },
+        "title": "PayoutConfirmation",
+        "type": "object"
+      },
+      "PayoutDue": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "customers": {
+            "title": "Customers",
+            "type": "integer"
+          },
+          "held": {
+            "title": "Held",
+            "type": "string"
+          },
+          "purchases": {
+            "title": "Purchases",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "customers",
+          "purchases",
+          "amount",
+          "held"
+        ],
+        "title": "PayoutDue",
+        "type": "object"
+      },
+      "PayoutRegister": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By Name"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Name"
+          },
+          "customers": {
+            "title": "Customers",
+            "type": "integer"
+          },
+          "held": {
+            "title": "Held",
+            "type": "string"
+          },
+          "payout_date": {
+            "format": "date",
+            "title": "Payout Date",
+            "type": "string"
+          },
+          "purchases": {
+            "title": "Purchases",
+            "type": "integer"
+          },
+          "refused_amount": {
+            "title": "Refused Amount",
+            "type": "string"
+          },
+          "refused_customers": {
+            "title": "Refused Customers",
+            "type": "integer"
+          },
+          "register_id": {
+            "title": "Register Id",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "OPEN",
+              "CONFIRMED",
+              "CANCELLED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customers",
+          "purchases",
+          "amount",
+          "held",
+          "register_id",
+          "status",
+          "payout_date",
+          "refused_customers",
+          "refused_amount",
+          "created_at"
+        ],
+        "title": "PayoutRegister",
+        "type": "object"
+      },
+      "PayoutsOverview": {
+        "properties": {
+          "due": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PayoutDue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "$ref": "#/components/schemas/NextPayout"
+          },
+          "registers": {
+            "items": {
+              "$ref": "#/components/schemas/PayoutRegister"
+            },
+            "title": "Registers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "due",
+          "next",
+          "registers"
+        ],
+        "title": "PayoutsOverview",
         "type": "object"
       },
       "Quarantine": {
@@ -7161,6 +7372,205 @@
         "summary": "Request Operations",
         "tags": [
           "operations"
+        ]
+      }
+    },
+    "/payouts": {
+      "get": {
+        "operationId": "overview_payouts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutsOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Overview",
+        "tags": [
+          "payouts"
+        ]
+      }
+    },
+    "/payouts/registers": {
+      "post": {
+        "operationId": "create_register_payouts_registers_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutRegister"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Register",
+        "tags": [
+          "payouts"
+        ]
+      }
+    },
+    "/payouts/registers/{register_id}/cancel": {
+      "post": {
+        "operationId": "cancel_register_payouts_registers__register_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "register_id",
+            "required": true,
+            "schema": {
+              "title": "Register Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutRegister"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Register",
+        "tags": [
+          "payouts"
+        ]
+      }
+    },
+    "/payouts/registers/{register_id}/confirm": {
+      "post": {
+        "operationId": "confirm_register_payouts_registers__register_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "register_id",
+            "required": true,
+            "schema": {
+              "title": "Register Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayoutConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutRegister"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm Register",
+        "tags": [
+          "payouts"
+        ]
+      }
+    },
+    "/payouts/registers/{register_id}/file": {
+      "get": {
+        "operationId": "register_file_payouts_registers__register_id__file_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "register_id",
+            "required": true,
+            "schema": {
+              "title": "Register Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {}
+            },
+            "description": "customer,amount,currency"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register File",
+        "tags": [
+          "payouts"
         ]
       }
     },

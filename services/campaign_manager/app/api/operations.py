@@ -109,7 +109,7 @@ _FILES_SQL = text(
 _FILES_TOTAL_SQL = text(
     "SELECT count(*) AS total, COALESCE(sum(entries), 0) AS entries FROM etl_quarantine_files"
 )
-# Долг — та же сумма, что удерживает выплата (PAY_DUE_SQL в scheduling.py) и
+# Долг — та же сумма, что удерживает выплата (реестр выплат, payouts.py) и
 # видит клиент (refund_debt в mobile_api). Здесь его только показывают.
 _DEBTS = """
     WITH debt AS (

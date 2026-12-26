@@ -1,7 +1,7 @@
 /** Главное о деньгах: когда придёт ближайшая выплата и сколько. */
 import { useQuery } from "@tanstack/react-query";
 import { getBalance } from "./api";
-import { calendarDay, money } from "./format";
+import { arrived, calendarDay, money } from "./format";
 import type { Session } from "./session";
 import { Failure, Skeleton } from "./ui";
 
@@ -16,6 +16,7 @@ export function Payout({ session }: { session: Session }) {
   const { upcoming_payouts: payouts, refund_debt: debt, paid_amount: paid } = balance.data;
   const [next, ...later] = payouts;
   const date = next && calendarDay(next.payout_date);
+  const onTheWay = !!next && arrived(next.payout_date);
   const owed = Number(debt) > 0; // суммы выплат API отдаёт уже без него
   return (
     <section className="payout" aria-label="Ближайшая выплата">
@@ -26,7 +27,10 @@ export function Payout({ session }: { session: Session }) {
       <div className="payout-text">
         {next && date ? (
           <>
-            <p>Придёт {date.text}{owed && ", за вычетом возвратов"}</p>
+            <p>
+              {onTheWay ? "Переводим, придёт в ближайшие дни" : `Придёт ${date.text}`}
+              {owed && ", за вычетом возвратов"}
+            </p>
             <strong>{money(next.amount)}</strong>
             {later.map(p => (
               <p key={p.payout_date}>и {money(p.amount)} — {calendarDay(p.payout_date).text}</p>

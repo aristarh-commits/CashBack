@@ -17,9 +17,8 @@
   (``postgres_backup``, written by the chart's backup job);
 * ``check-budget-ledger`` — ``budget_spent`` against the sum of the campaign's
   accruals, hourly: it reads the whole ledger;
-* ``pay-due-cashback`` — on the 1st, accruals for the purchases of the past
-  months become PAID; checked hourly, so that late ones do not wait for the
-  next 1st. Only the status changes: no money is transferred here;
+* ``export-payouts`` — since when the customers have been waiting for the cashback
+  that is due: no register yet, or one nobody confirmed (``api/payouts.py``);
 * ``republish-ml-limits`` — the ML-limits snapshot for BRE rule R7, every
   ``ML_LIMITS_REPUBLISH_SECONDS`` (B39: a failed publish after
   ``PUT /ml-limits`` is retried here, whatever the other jobs do).
@@ -43,7 +42,6 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, tzinfo
-from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -52,13 +50,12 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from prometheus_client import Counter, Gauge
 from sqlalchemy import text
 
+from app.payout_calendar import month_start
+
 log = structlog.get_logger("scheduling")
 
 ML_LIMITS_REPUBLISH_SECONDS = 60
 LEDGER_CHECK_HOURS = 1
-PAYOUT_HOURS = 1
-# Начислений за одну транзакцию: первый прогон на старой базе — весь журнал.
-PAYOUT_BATCH = 5000
 
 # Сбои фоновых задач по имени задачи (B39: раньше сбой любой задачи молча
 # обрывал весь тик, в том числе переиздание снапшота ML-лимитов).
@@ -137,6 +134,13 @@ POSTGRES_BACKUP = Gauge(
     "Moment of the last verified backup; of the first attempt until one succeeds",
 )
 POSTGRES_BACKUP.set(math.nan)
+# Кэшбэк, который пора выплатить: реестр не сформирован или не подтверждён. NaN —
+# ждать нечего.
+PAYOUT_WAITING_SINCE = Gauge(
+    "cashback_payout_waiting_since_timestamp_seconds",
+    "Since when the cashback that is due has been waiting to be paid; NaN if none is",
+)
+PAYOUT_WAITING_SINCE.set(math.nan)
 # Действия со страницы «Операции»: растёт, если исполнитель стоит.
 OPERATION_REQUEST_AGE = Gauge(
     "operation_requests_oldest_pending_age_seconds",
@@ -181,61 +185,25 @@ STOP_FINISHED_EXPERIMENTS_SQL = text(
 )
 
 
-# Кэшбэк выплачивают 1-го числа месяца, следующего за месяцем покупки:
-# созрело всё, что куплено до начала текущего месяца (:month_start). Время
-# покупки неизвестно только у начислений до миграции 015 — берём время
-# начисления. SKIP LOCKED: строку, которую сейчас уменьшает возврат, выплатит
-# следующий запуск. Статус кампании, согласие и бюджет не проверяются — они решали,
-# начислять ли; начисленное уже должны. Полностью возвращённая покупка (кэшбэк
-# стал 0) остаётся PENDING: выплачивать по ней нечего.
-#
-# Покупку могли вернуть после выплаты (миграция 021): переплаченное — долг
-# клиента, сумма paid_amount - cashback_amount по его выплатам. Он удерживается
-# из следующих выплат: held — сколько из этой, paid_amount — сколько осталось.
-PAY_DUE_SQL = text(
+# С какого времени клиенты ждут денег: с 1-го числа — если не выплачено то, что к
+# нему накопилось, или с создания открытого реестра. Кому банк отказал в этом
+# месяце, не считаются: по ним уже решали, они войдут в следующий реестр.
+PAYOUT_WAITING_SQL = text(
     """
-    WITH due AS MATERIALIZED (
-        SELECT accrual_id, user_id, cashback_amount
-          FROM cashback_accruals
-         WHERE status = 'PENDING'
-           AND cashback_amount > 0
-           AND COALESCE(transaction_at, accrued_at) < :month_start
-         ORDER BY accrued_at
-         LIMIT :batch
-           FOR UPDATE SKIP LOCKED
-    ), debt AS (
-        SELECT user_id, sum(paid_amount - cashback_amount) AS owed
-          FROM cashback_accruals
-         WHERE paid_amount IS NOT NULL
-           AND user_id IN (SELECT user_id FROM due)
-         GROUP BY user_id
-    ), split AS (
-        SELECT due.accrual_id,
-               GREATEST(0, LEAST(
-                   due.cashback_amount,
-                   COALESCE(debt.owed, 0) - COALESCE(sum(due.cashback_amount) OVER (
-                       PARTITION BY due.user_id ORDER BY due.accrual_id
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
-               )) AS held
-          FROM due
-          LEFT JOIN debt USING (user_id)
-    ), paid AS (
-        UPDATE cashback_accruals a
-           SET status = 'PAID', paid_at = now(),
-               paid_amount = CASE WHEN split.held > 0
-                                  THEN a.cashback_amount - split.held END
-          FROM split
-         WHERE a.accrual_id = split.accrual_id
-        RETURNING a.cashback_amount - split.held AS amount, split.held
-    )
-    SELECT count(*) AS n, COALESCE(sum(amount), 0) AS amount,
-           COALESCE(sum(held), 0) AS held
-      FROM paid
+    SELECT extract(epoch FROM LEAST(
+               (SELECT created_at FROM payout_registers WHERE status = 'OPEN'),
+               CASE WHEN EXISTS (
+                   SELECT 1 FROM cashback_accruals a
+                    WHERE a.status = 'PENDING' AND a.cashback_amount > 0
+                      AND GREATEST(a.transaction_at, a.accrued_at) < :month_start
+                      AND NOT EXISTS (
+                          SELECT 1 FROM payout_register_lines l
+                            JOIN payout_registers r USING (register_id)
+                           WHERE l.accrual_id = a.accrual_id
+                             AND r.status = 'CONFIRMED' AND r.closed_at >= :month_start)
+               ) THEN CAST(:month_start AS timestamptz) END))::float8
     """
 )
-# Выплачивает одна реплика за раз: двое посчитали бы один и тот же долг и
-# удержали его дважды.
-PAYOUT_LOCK_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended('pay-due-cashback', 0))")
 
 
 BUDGET_EXPORT_SQL = text(
@@ -422,42 +390,11 @@ async def stop_finished_experiments(db_engine: Any) -> int:
     return len(rows)
 
 
-def month_start(now: datetime, tz: tzinfo) -> datetime:
-    return now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-
-async def pay_due_cashback(
-    db_engine: Any, *, tz: tzinfo, now: datetime | None = None, batch: int = PAYOUT_BATCH
-) -> tuple[int, Decimal]:
-    """Кэшбэк за покупки прошлых месяцев → PAID, пачками; (сколько, сумма).
-
-    Сумма — к выплате, без удержанного за возвращённые покупки.
-
-    Сбой посреди журнала не отменяет уже выплаченные пачки, остальное возьмёт
-    следующий прогон.
-    """
-    due_before = month_start(now or datetime.now(UTC), tz)
-    total, amount, held = 0, Decimal("0"), Decimal("0")
-    while True:
-        async with db_engine.begin() as conn:
-            await conn.execute(PAYOUT_LOCK_SQL)
-            row = (
-                await conn.execute(PAY_DUE_SQL, {"month_start": due_before, "batch": batch})
-            ).one()
-        total += row.n
-        amount += row.amount
-        held += row.held
-        if row.n < batch:
-            break
-    if total:
-        log.info(
-            "cashback_paid",
-            accruals=total,
-            amount=str(amount),
-            held_for_refunds=str(held),
-            purchased_before=due_before.isoformat(),
-        )
-    return total, amount
+async def export_payouts(db_engine: Any, *, tz: tzinfo, now: datetime | None = None) -> None:
+    start = month_start(now or datetime.now(UTC), tz)
+    async with db_engine.connect() as conn:
+        waiting = (await conn.execute(PAYOUT_WAITING_SQL, {"month_start": start})).scalar_one()
+    PAYOUT_WAITING_SINCE.set(math.nan if waiting is None else waiting)
 
 
 async def run_job(name: str, job: Callable[[], Awaitable[Any]]) -> None:
@@ -508,15 +445,11 @@ class CampaignScheduler:
             ("export-postgres-backup", lambda: export_postgres_backup(self._db), every),
             ("export-ml-training", lambda: export_ml_training(self._db), every),
             ("export-operation-requests", lambda: export_operation_requests(self._db), every),
+            ("export-payouts", lambda: export_payouts(self._db, tz=self._payout_tz), every),
             (
                 "check-budget-ledger",
                 lambda: check_budget_ledger(self._db),
                 {"hours": LEDGER_CHECK_HOURS},
-            ),
-            (
-                "pay-due-cashback",
-                lambda: pay_due_cashback(self._db, tz=self._payout_tz),
-                {"hours": PAYOUT_HOURS},
             ),
             (
                 "republish-ml-limits",

@@ -273,6 +273,14 @@ test('операции: в демо ничего не выполняется, а
   await expect(page.locator('aside').getByText('Операции')).toBeVisible();
 });
 
+test('выплаты: в демо показаны, но не выполняются', async () => {
+  await page.locator('aside >> text=Выплаты').first().click();
+  await expect(page.getByTestId('payout-due')).toContainText('486 250,40 ₽');
+  await page.getByRole('button', { name: 'Сформировать реестр' }).click();
+  await expect(page.getByText('В демо-режиме выплаты не выполняются')).toBeVisible();
+  await expect(page.getByTestId('payout-registers').locator('tr', { hasText: '№ 2' })).toContainText('Зачислено');
+});
+
 test('клиенты: в демо один клиент, поддержка видит только его карточку', async () => {
   await page.locator('header').getByText('Аристарх').click();
   await page.getByText('Елена Морозова').first().click();

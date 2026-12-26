@@ -80,6 +80,20 @@ groups:
             на странице «Операции» админки; порядок разбора — README, раздел
             «Ночная сверка».
 
+      - alert: CashbackPayoutOverdue
+        # Платить нечего — метрика NaN, и сравнение с ней ложно.
+        expr: time() - max(cashback_payout_waiting_since_timestamp_seconds) > 3 * 86400
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Клиенты ждут выплату кэшбэка {{ $value | humanizeDuration }}"
+          description: >-
+            Срок выплаты наступил, но реестр не сформирован или не подтверждён:
+            клиенты видят «деньги переводим». Сформировать, отдать в банк и
+            подтвердить — на странице «Выплаты» админки; порядок — README,
+            раздел «Выплата».
+
       - alert: OperationRequestStuck
         # Просьба не теряется: выполнится, когда исполнитель поднимется.
         expr: max by (object) (operation_requests_oldest_pending_age_seconds) > 30 * 60
@@ -229,9 +243,8 @@ groups:
           summary: "Планировщик {{ $labels.job }}: {{ $labels.task }} не выполняется {{ $value | humanizeDuration }}"
           description: >-
             Задача падает, зависла или планировщик ({{ $labels.instance }}) не
-            запустился. pay-due-cashback — созревший кэшбэк не выплачивается;
-            export-* — другие алерты смотрят на старые числа. Что стоит и что
-            делать — README, раздел «Планировщики сервисов».
+            запустился. export-* — другие алерты смотрят на старые числа. Что
+            стоит и что делать — README, раздел «Планировщики сервисов».
 
       - alert: ServiceDown
         expr: up == 0

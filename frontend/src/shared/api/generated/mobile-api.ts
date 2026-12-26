@@ -338,7 +338,7 @@ export interface components {
             mcc_code: string;
             /**
              * Payout Date
-             * @description Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.
+             * @description Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк. PENDING с наступившей датой — деньги уже переводят.
              */
             payout_date: string | null;
             /**
@@ -720,6 +720,7 @@ export interface components {
             /**
              * Payout Date
              * Format: date
+             * @description Не позже сегодня — деньги уже переводят.
              */
             payout_date: string;
         };

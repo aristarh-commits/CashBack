@@ -17,6 +17,7 @@ export const SIDEBAR_PAGES: Array<[string, string]> = [
   ['explanations', 'ML-объяснения'],
   ['ml_limits', 'ML-лимиты'],
   ['customers', 'Клиенты'],
+  ['payouts', 'Выплаты'],
   ['operations', 'Операции'],
   ['users', 'Пользователи'],
 ];

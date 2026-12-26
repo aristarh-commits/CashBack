@@ -7,6 +7,7 @@ import {
   expect, test, type Page, type Request, type Response,
 } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
+import * as fs from 'node:fs/promises';
 import {
   SIDEBAR_PAGES, STUB_USERS, collectErrors, fillWizardToReview, isoDay, loginAs,
   openNewCampaignWizard, ruDay, startStub, stopStub, stubApi, stubControl, unexpectedErrors,
@@ -1088,7 +1089,10 @@ test('клиенты: карточка объясняет, почему не п�
   await expect(refused).toContainText('нет согласия на персональные предложения');
 
   const accruals = page.getByTestId('customer-accruals');
-  await expect(accruals.locator('tr', { hasText: 'tx-pending' })).toContainText('Выплата 01.01.2027');
+  await expect(accruals.locator('tr', { hasText: 'tx-pending' })).toContainText('Выплата 01.01.2099');
+  const unpaid = accruals.locator('tr', { hasText: 'tx-refused-by-bank' });
+  await expect(unpaid).toContainText('Пора выплатить');
+  await expect(unpaid).toContainText('Банк не зачислил (реестр № 6), войдёт в следующий');
   const returned = accruals.locator('tr', { hasText: 'tx-returned' });
   await expect(returned).toContainText('Покупку вернули');
   await expect(returned).toContainText('Выплатили 40,00 ₽, разницу удержим из следующих выплат');
@@ -1140,6 +1144,82 @@ test('клиенты: карточка не загрузилась → ошиб�
   }
   await retryLive();
   await expect(page.getByTestId('customer-profile')).toBeVisible();
+});
+
+// ── Выплаты ─────────────────────────────────────────────────────────────────
+test('выплаты: не загрузились → ошибка, а не «выплачивать нечего»', async () => {
+  const repair = await openWithFailure('Выплаты', '/payouts');
+  try {
+    await expect(page.getByText('Выплаты не загрузились')).toBeVisible();
+    await expect(page.getByText('Выплачивать пока нечего')).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByTestId('payout-due')).toContainText('1 300,00 ₽');
+  await expect(page.getByTestId('payout-due')).toContainText('Удержано за возвраты40,00 ₽');
+  await expect(page.getByTestId('payout-next')).toContainText('1 января к выплате добавится');
+  await expect(page.getByTestId('payout-registers').locator('tr', { hasText: '№ 6' }))
+    .toContainText('Не зачислено клиентам: 1, 30,00 ₽');
+});
+
+test('выплаты: реестр, файл для банка, отмена', async () => {
+  await page.getByRole('button', { name: 'Сформировать реестр' }).click();
+  const open = page.getByTestId('payout-open');
+  await expect(open.getByText('Реестр № 7 ждёт зачисления')).toBeVisible();
+  await expect(open).toContainText('за покупки до 1 декабря');
+  await expect(page.getByTestId('payout-due')).toHaveCount(0);
+
+  const saved = page.waitForEvent('download');
+  await open.getByRole('button', { name: 'Скачать файл' }).click();
+  const file = await saved;
+  expect(file.suggestedFilename()).toBe('payout-7.csv');
+  expect(await fs.readFile(await file.path(), 'utf-8'))
+    .toBe('customer,amount,currency\r\nclient-777,1200.50,RUB\r\nclient-778,99.50,RUB\r\n');
+
+  await open.getByRole('button', { name: 'Отменить реестр' }).click();
+  await expect(page.getByText('Отменяйте, только если банк файл не получил')).toBeVisible();
+  await page.getByRole('button', { name: 'Файл не отправляли, отменить' }).click();
+  const cancelled = page.getByTestId('payout-registers').locator('tr', { hasText: '№ 7' });
+  await expect(cancelled).toContainText('Отменён');
+  await expect(cancelled.getByRole('button')).toHaveCount(0); // по нему заплатили бы дважды
+  await expect(page.getByTestId('payout-due')).toContainText('1 300,00 ₽');
+});
+
+test('выплаты: зачислено всем, кроме названных; чужой номер не проходит', async () => {
+  await page.getByRole('button', { name: 'Сформировать реестр' }).click();
+  await page.getByRole('button', { name: 'Деньги зачислены' }).click();
+  const refused = page.getByLabel(/Кому банк не зачислил/);
+  await refused.fill('client-778, client-77');
+  await page.getByRole('button', { name: 'Зачислены всем, кроме 2' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Этих номеров в файле нет: client-77. Ничего не изменилось.');
+
+  await refused.fill(' client-778\n\nclient-778 ');
+  const post = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/payouts/registers/8/confirm'));
+  await page.getByRole('button', { name: 'Зачислены всем, кроме 1' }).click();
+  expect((await post).postDataJSON()).toEqual({ refused: ['client-778'] });
+  const done = page.getByTestId('payout-registers').locator('tr', { hasText: '№ 8' });
+  await expect(done).toContainText('Зачислено');
+  await expect(done).toContainText('Не зачислено клиентам: 1, 99,50 ₽');
+  await expect(page.getByTestId('payout-due')).toContainText('99,50 ₽'); // войдёт в следующий
+});
+
+test('выплаты: реестр уже закрыл другой сотрудник', async () => {
+  await page.getByRole('button', { name: 'Сформировать реестр' }).click();
+  await page.getByRole('button', { name: 'Деньги зачислены' }).click();
+  const login = await stubApi('/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(STUB_USERS.admin),
+  });
+  const { access_token: token } = await login.json() as { access_token: string };
+  const other = await stubApi('/payouts/registers/9/confirm', {
+    method: 'POST', body: '{}',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+  });
+  expect(other.status).toBe(200);
+  await page.getByRole('button', { name: 'Зачислены всем' }).click();
+  await expect(page.getByText('Реестр уже закрыл другой сотрудник')).toBeVisible();
+  await expect(page.getByTestId('payout-open')).toHaveCount(0);
 });
 
 // ── Операции ────────────────────────────────────────────────────────────────

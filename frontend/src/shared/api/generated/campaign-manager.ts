@@ -1001,6 +1001,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/payouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Overview */
+        get: operations["overview_payouts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payouts/registers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Register */
+        post: operations["create_register_payouts_registers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payouts/registers/{register_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Register */
+        post: operations["cancel_register_payouts_registers__register_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payouts/registers/{register_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Register */
+        post: operations["confirm_register_payouts_registers__register_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payouts/registers/{register_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Register File */
+        get: operations["register_file_payouts_registers__register_id__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reference/mcc-categories": {
         parameters: {
             query?: never;
@@ -1889,6 +1974,13 @@ export interface components {
             /** Payout Date */
             payout_date?: string | null;
             /**
+             * Payout Refused
+             * @default false
+             */
+            payout_refused: boolean;
+            /** Payout Register */
+            payout_register?: number | null;
+            /**
              * Purchased At
              * Format: date-time
              */
@@ -2295,6 +2387,16 @@ export interface components {
             /** Limits */
             limits?: components["schemas"]["MlLimitItem-Input"][] | null;
         };
+        /** NextPayout */
+        NextPayout: {
+            /** Amount */
+            amount: string;
+            /**
+             * Payout Date
+             * Format: date
+             */
+            payout_date: string;
+        };
         /**
          * NightlyJob
          * @description ``overdue`` — тот же порог, что у алертов EtlStageOverdue и
@@ -2404,6 +2506,70 @@ export interface components {
             /** Requests */
             requests: components["schemas"]["OperationRequest"][];
             unpaid: components["schemas"]["UnpaidFindings"];
+        };
+        /**
+         * PayoutConfirmation
+         * @description Деньги зачислены всем из файла, кроме перечисленных.
+         */
+        PayoutConfirmation: {
+            /** Refused */
+            refused?: string[];
+        };
+        /** PayoutDue */
+        PayoutDue: {
+            /** Amount */
+            amount: string;
+            /** Customers */
+            customers: number;
+            /** Held */
+            held: string;
+            /** Purchases */
+            purchases: number;
+        };
+        /** PayoutRegister */
+        PayoutRegister: {
+            /** Amount */
+            amount: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By Name */
+            closed_by_name?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By Name */
+            created_by_name?: string | null;
+            /** Customers */
+            customers: number;
+            /** Held */
+            held: string;
+            /**
+             * Payout Date
+             * Format: date
+             */
+            payout_date: string;
+            /** Purchases */
+            purchases: number;
+            /** Refused Amount */
+            refused_amount: string;
+            /** Refused Customers */
+            refused_customers: number;
+            /** Register Id */
+            register_id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "OPEN" | "CONFIRMED" | "CANCELLED";
+        };
+        /** PayoutsOverview */
+        PayoutsOverview: {
+            due: components["schemas"]["PayoutDue"] | null;
+            next: components["schemas"]["NextPayout"];
+            /** Registers */
+            registers: components["schemas"]["PayoutRegister"][];
         };
         /** Quarantine */
         Quarantine: {
@@ -4447,6 +4613,143 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationRequestsCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    overview_payouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoutsOverview"];
+                };
+            };
+        };
+    };
+    create_register_payouts_registers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoutRegister"];
+                };
+            };
+        };
+    };
+    cancel_register_payouts_registers__register_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                register_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoutRegister"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_register_payouts_registers__register_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                register_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayoutConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoutRegister"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_file_payouts_registers__register_id__file_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                register_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description customer,amount,currency */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
                 };
             };
             /** @description Validation Error */

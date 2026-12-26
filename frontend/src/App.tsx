@@ -15,6 +15,7 @@ import Analytics from "./components/cashback/pages/Analytics";
 import Experiments from "./components/cashback/pages/Experiments";
 import Customers from "./components/cashback/pages/Customers";
 import Operations from "./components/cashback/pages/Operations";
+import Payouts from "./components/cashback/pages/Payouts";
 import Explanations from "./components/cashback/pages/Explanations";
 import MlLimits from "./components/cashback/pages/MlLimits";
 import Users from "./components/cashback/pages/Users";
@@ -62,6 +63,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   explanations: { title: "ML-объяснения",        subtitle: "SHAP-разбор рекомендаций для каждого клиента" },
   ml_limits:    { title: "ML-лимиты",            subtitle: "Максимальные ставки кэшбэка для ML-рекомендаций по сегментам" },
   customers:    { title: "Клиенты",              subtitle: "Почему клиенту не пришёл кэшбэк" },
+  payouts:      { title: "Выплаты",              subtitle: "Реестры для банка и подтверждение зачислений" },
   operations:   { title: "Операции",             subtitle: "Покупки, которые ждут решения, и ночные задачи" },
   users:        { title: "Пользователи",         subtitle: "Управление доступом и ролями" },
 };
@@ -128,6 +130,7 @@ const PAGE_PERMS: Record<string, string> = {
   explanations: "analytics",
   ml_limits: "users",
   customers: "customers",
+  payouts: "payouts",
   users: "users",
 };
 
@@ -608,6 +611,7 @@ function AppContent() {
           <MlLimits currentUser={currentUser} liveLimits={liveLimits} />
         )}
         {page === "customers" && <Customers isLive={isLive} isAdmin={currentUser.role === "admin"} />}
+        {page === "payouts" && <Payouts isLive={isLive} />}
         {page === "operations" && currentUser.role === "admin" && <Operations isLive={isLive} />}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.

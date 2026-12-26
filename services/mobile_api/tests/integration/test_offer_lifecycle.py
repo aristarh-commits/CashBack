@@ -719,7 +719,6 @@ async def _accrual(stack, uid, cid, amount, *, bought, accrued, status="PENDING"
 
 async def test_customer_sees_when_and_how_much_will_come(stack):
     now = datetime.now(ZoneInfo("Europe/Moscow"))
-    today = now.date().isoformat()
     this_month = _month_start(now)
     next_month = _month_start(this_month + timedelta(days=32))
     after_next = _month_start(next_month + timedelta(days=32))
@@ -731,9 +730,10 @@ async def test_customer_sees_when_and_how_much_will_come(stack):
 
     first = await add("10.00", this_month)  # ровно в полночь 1-го по Москве
     await add("5.50", now)
-    # Месяц покупки, а не начисления: куплено минутой раньше полуночи.
+    # Опоздавшая покупка: реестр этого месяца мог уже уйти в банк — придёт со следующим.
     late = await add("7.00", this_month - MINUTE)
-    # до миграции 015, и покупка ещё месяцем раньше: придёт вместе с опоздавшей
+    due = await add("3.00", this_month - MINUTE, accrued=this_month - MINUTE)
+    # до миграции 015, и ещё месяцем раньше: деньги переводят вместе с due
     old = await add("2.00", None, accrued=_month_start(this_month - MINUTE) - MINUTE)
     ahead = await add("1.00", next_month + MINUTE)  # у отправителя спешат часы
     paid = await add("30.00", this_month - MINUTE, status="PAID", paid_at=this_month + MINUTE)
@@ -746,17 +746,19 @@ async def test_customer_sees_when_and_how_much_will_come(stack):
         empty = (await ac.get(f"/v1/mobile/cashback/balance/{fresh}")).json()
 
     assert balance["upcoming_payouts"] == [
-        {"payout_date": today, "amount": "9.00"},
-        {"payout_date": next_month.date().isoformat(), "amount": "15.50"},
+        {"payout_date": this_month.date().isoformat(), "amount": "5.00"},
+        {"payout_date": next_month.date().isoformat(), "amount": "22.50"},
         {"payout_date": after_next.date().isoformat(), "amount": "1.00"},
     ]
-    assert (balance["pending_amount"], balance["paid_amount"]) == ("25.50", "30.00")
+    assert (balance["pending_amount"], balance["paid_amount"]) == ("28.50", "30.00")
     dates = {i["transaction_id"]: i["payout_date"] for i in history["items"]}
     assert dates[first] == next_month.date().isoformat()
-    assert dates[late] == today
+    assert dates[late] == next_month.date().isoformat()
     assert dates[ahead] == after_next.date().isoformat()
     assert dates[paid] == this_month.date().isoformat()
-    assert old not in dates or dates[old] == today  # старше 30 дней — вне истории
+    # Старше 30 дней — вне истории.
+    for ready in (due, old):
+        assert dates.get(ready, this_month.date().isoformat()) == this_month.date().isoformat()
 
     assert empty["upcoming_payouts"] == []
     assert float(empty["pending_amount"]) == float(empty["paid_amount"]) == 0
