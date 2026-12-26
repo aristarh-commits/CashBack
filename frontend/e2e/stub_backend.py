@@ -598,6 +598,7 @@ CUSTOMER_CARD = {
     "user_id": "11111111-2222-3333-4444-555555555555", "external_id": "client-777",
     "segment": "Премиум", "rfm_score": 4, "registered_at": "2025-03-01T09:00:00Z",
     "consent": "REVOKED", "consent_at": "2026-12-18T12:00:00Z", "excluded_mcc": ["5812"],
+    "anonymised_at": None, "erasure": None,
     "money": {"pending": "75.00", "paid": "120.00", "refund_debt": "40.00"}, "rows_shown": 50,
     "accruals": [
         {"transaction_id": "tx-pending", "campaign_name": "Супермаркеты 5% (live)",
@@ -631,6 +632,22 @@ CUSTOMER_CARD = {
     ],
 }
 
+# Журнал запросов на обезличивание. Ночного ETL у стаба нет: исполненный
+# запрос здесь заранее, новый остаётся ждать.
+ERASURES = [
+    {"request_id": str(uuid.uuid4()), "status": "DONE",
+     "customer": "anon-99999999-8888-4777-8666-555555555555", "reason": "заявление № 90",
+     "requested_by_email": "admin@bank.ru", "requested_at": "2026-12-10T10:00:00Z",
+     "finished_at": "2026-12-11T02:05:00Z", "waits_for": []},
+]
+
+
+def erasure_request(reason, email):
+    return {"request_id": str(uuid.uuid4()), "status": "WAITING",
+            "customer": CUSTOMER_CARD["external_id"], "reason": reason, "requested_by_email": email,
+            "requested_at": _AT, "finished_at": None, "waits_for": ["payout", "operations"]}
+
+
 # ── Операции: то же, что отдаёт app/api/operations.py. Исполнителя (сервис
 # начислений, DAG) изображает следующий GET: просьба готова ко второму опросу.
 _AT = "2026-12-20T10:00:00Z"
@@ -646,7 +663,7 @@ OPS_JOBS = [
     {"job": job, "succeeded_at": _AT, "overdue": job == "reconcile",
      "rejected": job == "ml_training", "outcome": "ndcg_too_low" if job == "ml_training" else None}
     for job in ("cleanup", "effect", "features", "history", "load", "ml_training", "popularity",
-                "quarantine", "reconcile")
+                "personal_data", "quarantine", "reconcile")
 ]
 OPS_ITEMS = {
     "unpaid": [
@@ -864,6 +881,9 @@ ROUTE_REQUIREMENTS = [
     ("POST", rf"/experiments/{_UUID}/assign/[^/]+", "campaigns_edit"),
     ("PUT", r"/ml-limits", ADMIN_ROLE),
     ("GET", r"/customers/card", "customers"),
+    ("GET", r"/customers/erasures", ADMIN_ROLE),
+    ("POST", rf"/customers/{_UUID}/erasure", ADMIN_ROLE),
+    ("DELETE", rf"/customers/{_UUID}/erasure", ADMIN_ROLE),
     ("GET", r"/operations", ADMIN_ROLE),
     ("POST", r"/operations/requests", ADMIN_ROLE),
     ("GET", r"/auth/users", "users"),
@@ -1000,6 +1020,8 @@ class Handler(BaseHTTPRequestHandler):
             if number not in (CUSTOMER_CARD["external_id"], CUSTOMER_CARD["user_id"]):
                 return self._send(404, {"detail": "customer not found"})
             return self._send(200, CUSTOMER_CARD)
+        if p == "/customers/erasures":
+            return self._send(200, sorted(ERASURES, key=lambda e: e["status"] != "WAITING"))
         if p == "/operations":
             return self._operations()
         m = re.fullmatch(r"/analytics/([a-z-]+)", p)
@@ -1162,6 +1184,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._create_experiment()
         if p == "/operations/requests":
             return self._request_operations(user)
+        m = re.fullmatch(r"/customers/([0-9a-f-]{36})/erasure", p)
+        if m:
+            return self._request_erasure(m.group(1), user)
         m = re.fullmatch(r"/campaigns/([0-9a-f-]{36})/archive", p)
         if m:
             return self._archive_campaign(m.group(1))
@@ -1217,6 +1242,20 @@ class Handler(BaseHTTPRequestHandler):
         if not created:
             return self._send(409, {"detail": "already resolved, or another action is pending"})
         return self._send(201, {"requests": created, "skipped": skipped})
+
+    def _request_erasure(self, user_id, user):
+        body = self._read_body()
+        if user_id != CUSTOMER_CARD["user_id"]:
+            return self._send(404, {"detail": "customer not found"})
+        if body["number"].strip() != CUSTOMER_CARD["external_id"] or not body["reason"].strip():
+            return self._send(422, {"detail": "number does not match the customer"})
+        with STATE_LOCK:
+            if CUSTOMER_CARD["erasure"]:
+                return self._send(409, {"detail": "already requested"})
+            request = erasure_request(body["reason"].strip(), user["email"])
+            CUSTOMER_CARD.update(consent="REVOKED", erasure=request)
+            ERASURES.insert(0, request)
+        return self._send(201, request)
 
     def _create_experiment(self):
         """Черновик; результатов у него ещё нет (GET …/results — нули)."""
@@ -1546,6 +1585,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"detail": "campaign has history — archive it instead"})
             CAMPAIGNS.remove(c)
             STATS.pop(c["campaign_id"], None)
+            return self._no_content()
+        m = re.fullmatch(r"/customers/([0-9a-f-]{36})/erasure", p)
+        if m:
+            request = CUSTOMER_CARD["erasure"] if m.group(1) == CUSTOMER_CARD["user_id"] else None
+            if not request:
+                return self._send(404, {"detail": "nothing to cancel"})
+            with STATE_LOCK:
+                request.update(status="CANCELLED", finished_at=_AT, waits_for=[])
+                CUSTOMER_CARD["erasure"] = None
             return self._no_content()
         return self._send(404, {"detail": "not found"})
 

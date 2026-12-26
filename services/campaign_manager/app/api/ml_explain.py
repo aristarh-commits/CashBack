@@ -49,6 +49,7 @@ _CUSTOMERS_SQL = text(
                r.model_score   AS prediction
           FROM recommendations r
           JOIN users u USING (user_id)
+         WHERE u.anonymised_at IS NULL
          ORDER BY r.user_id, r.generated_at DESC
     ) t
     ORDER BY prediction DESC NULLS LAST

@@ -239,3 +239,97 @@ async def test_support_sees_the_card_and_nothing_else(stack):
     assert r.status_code == 200, r.text
     for path in ("/campaigns", "/analytics/kpis", "/operations", "/auth/users"):
         assert (await stack.client.get(path, headers=headers)).status_code == 403, path
+
+
+async def _erasure(stack, uid, number=None, reason="заявление 12"):
+    number = number or await _number(stack.engine, uid)
+    return await stack.client.post(
+        f"/customers/{uid}/erasure", json={"number": number, "reason": reason}
+    )
+
+
+async def test_erasure_revokes_the_consent_and_waits_for_the_payout(stack):
+    e = stack.engine
+    uid, cid = await _user(e), await _campaign(e)
+    await _accrual(e, uid, cid, "50.00")
+    number = await _number(e, uid)
+
+    r = await _erasure(stack, uid, f" {number} ")
+
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["status"], body["customer"], body["reason"]) == ("WAITING", number, "заявление 12")
+    assert body["waits_for"] == ["payout"] and body["requested_by_email"]
+    card = await _card(stack, number)
+    assert card["consent"] == "REVOKED" and card["erasure"] == body
+    [campaign] = card["campaigns"]
+    assert campaign["causes"] == ["нет согласия на персональные предложения"]
+    assert card["money"]["pending"] == "50.00"  # начисленное остаётся клиенту
+    assert (await stack.client.get("/customers/erasures")).json() == [body]
+    assert (await _erasure(stack, uid)).status_code == 409  # уже попросили
+
+    # Отмена: согласие само не возвращается.
+    assert (await stack.client.delete(f"/customers/{uid}/erasure")).status_code == 204
+    assert (await stack.client.delete(f"/customers/{uid}/erasure")).status_code == 404
+    card = await _card(stack, number)
+    assert (card["consent"], card["erasure"]) == ("REVOKED", None)
+    assert (await _erasure(stack, uid)).status_code == 201
+    history = (await stack.client.get("/customers/erasures")).json()
+    assert [(h["status"], h["waits_for"]) for h in history] == [
+        ("WAITING", ["payout"]),
+        ("CANCELLED", []),
+    ]
+    assert await _sql(e, "SELECT count(*) FROM user_consents WHERE status = 'REVOKED'") == [(1,)]
+
+
+async def test_after_anonymisation_only_the_ledger_is_left(stack):
+    e = stack.engine
+    uid, cid = await _user(e), await _campaign(e)
+    await _user(e)
+    await _accrual(e, uid, cid, "50.00")
+    await _sql(e, "UPDATE cashback_accruals SET status = 'PAID', paid_at = now()")
+    number = await _number(e, uid)
+    funnel = "/analytics/funnel"
+    before = [s["count"] for s in (await stack.client.get(funnel)).json()["steps"]]
+    request = (await _erasure(stack, uid)).json()
+    assert request["waits_for"] == []
+
+    [(done,)] = await _sql(
+        e, "SELECT anonymise_customer(CAST(:id AS uuid))", id=request["request_id"]
+    )
+
+    assert done is True
+    for gone in (number, str(uid)):
+        r = await stack.client.get("/customers/card", params={"number": gone})
+        assert r.status_code == 404
+    [entry] = (await stack.client.get("/customers/erasures")).json()
+    assert entry["status"] == "DONE" and entry["finished_at"] and entry["waits_for"] == []
+    assert entry["customer"].startswith("anon-")
+    card = await _card(stack, entry["customer"])
+    assert card["anonymised_at"] and card["segment"] is None and card["erasure"] is None
+    assert card["money"]["paid"] == "50.00" and len(card["accruals"]) == 1
+    assert (await _erasure(stack, card["user_id"], entry["customer"])).status_code == 409
+
+    # Клиентом он больше не считается, а его история — да.
+    after = [s["count"] for s in (await stack.client.get(funnel)).json()["steps"]]
+    assert (before[0], after[0]) == (2, 1) and after[1:] == before[1:]
+    assert (await stack.client.get("/ml/customers")).json() == []
+    r = await stack.client.get("/campaigns/audience/estimate", params={"mcc_codes": "5411"})
+    assert (r.json()["in_segments"], r.json()["without_consent"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"number": "другой", "reason": "заявление"},
+        {"number": None, "reason": "  "},
+        {"number": None, "reason": "a\x00b"},
+        {"number": None, "reason": "я" * 501},
+    ],
+)
+async def test_erasure_needs_the_number_and_a_reason(stack, body):
+    uid = await _user(stack.engine)
+    r = await _erasure(stack, uid, body["number"], body["reason"])
+    assert r.status_code == 422
+    assert await _sql(stack.engine, "SELECT count(*) FROM erasure_requests") == [(0,)]
+    assert (await _erasure(stack, uuid.uuid4(), "x")).status_code == 404

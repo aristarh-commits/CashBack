@@ -22,6 +22,7 @@ from app.schemas import (
     CampaignStats,
     ChannelStats,
     CustomerCard,
+    CustomerErasure,
     DailyTrendResponse,
     FunnelResponse,
     KpiResponse,
@@ -153,3 +154,5 @@ def test_sse_token_matches_sse_token_response(stub):
 
 def test_customer_card_matches_its_schema(stub):
     CustomerCard.model_validate(stub.CUSTOMER_CARD)
+    for erasure in [*stub.ERASURES, stub.erasure_request("заявление", "admin@bank.ru")]:
+        CustomerErasure.model_validate(erasure)

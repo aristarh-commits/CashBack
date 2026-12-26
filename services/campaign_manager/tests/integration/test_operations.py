@@ -118,7 +118,7 @@ async def test_overview_shows_what_waits_for_a_person(stack):
     jobs = {job["job"]: job for job in body["jobs"]}
     assert {name for name, job in jobs.items() if job["overdue"]} == {"load", "ml_training"}
     etl = {"load", "features", "popularity", "effect", "reconcile"}
-    etl |= {"quarantine", "cleanup", "history"}
+    etl |= {"personal_data", "quarantine", "cleanup", "history"}
     assert set(jobs) == etl | {"ml_training"}
     assert jobs["ml_training"]["rejected"] and jobs["ml_training"]["outcome"] == "rejected_ndcg"
     assert body["requests"] == []

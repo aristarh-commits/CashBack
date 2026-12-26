@@ -152,6 +152,8 @@ def report(staging_dir: Path, postgres_dsn: str) -> dict[str, int]:
 def replayed(result: dict[str, int]) -> tuple[str, str]:
     """Статус и итог повторной загрузки файла для журнала."""
     done = f"загружено {result['loaded']}, уже были загружены {result['known']}"
+    if result["no_consent"]:
+        done += f", без согласия клиента {result['no_consent']}"
     if result["kept"]:
         return FAILED, f"{done}, не прошли снова {result['kept']}"
     return DONE, done
@@ -255,7 +257,8 @@ class Replayer:
         self._loader = ClickHouseLoader(ch_client)
 
     def replay(self, path: Path) -> dict[str, int]:
-        """Загрузить файл повторно → сколько загружено, уже было и осталось."""
+        """Загрузить файл повторно → сколько загружено, уже было, не положено
+        хранить (клиент не давал согласия) и осталось."""
         keep: list[dict] = []
         resolved: list[dict] = []
         entry_of: dict[int, dict] = {}  # id(record) → запись карантина
@@ -284,21 +287,31 @@ class Replayer:
                 keep.append({**entry, "error": f"{error.rule}: {error.reason}"})
 
         loaded, refused = self._load([cleanse(record) for record in report.valid])
+        no_consent = 0
         for record in report.valid:
             entry = entry_of[id(record)]
             refusal = refused.get(record["transaction_id"])
-            if refusal is None:
+            if record["transaction_id"] in self._loader.ids_without_consent:
+                no_consent += 1
+                resolved.append({**entry, "resolution": "no_consent"})
+            elif refusal is None:
                 resolved.append({**entry, "resolution": "loaded"})
             else:
                 failed = {k: v for k, v in entry.items() if k not in ("rule", "reason")}
                 keep.append({**failed, "code": refusal["code"], "error": refusal["error"]})
 
         resolve(path, resolved, keep)
-        return {"loaded": loaded, "known": len(resolved) - loaded, "kept": len(keep)}
+        return {
+            "loaded": loaded,
+            "known": len(resolved) - loaded - no_consent,
+            "no_consent": no_consent,
+            "kept": len(keep),
+        }
 
     def _load(self, records: list[dict]) -> tuple[int, dict[str, dict]]:
         """Строк вставлено и отказы ClickHouse по transaction_id."""
         if not records:
+            self._loader.ids_without_consent = set()
             return 0, {}
         # from_pylist берёт столбцы первой строки, а записи одного файла могли
         # быть декодированы разными версиями схемы.
@@ -366,12 +379,12 @@ def replay(
         total.update(result)
         print(
             f"{name}: загружено {result['loaded']}, уже были загружены {result['known']}, "
-            f"осталось в карантине {result['kept']}"
+            f"без согласия клиента {result['no_consent']}, осталось в карантине {result['kept']}"
         )
         journal("retry", name, *replayed(result), None)
     print(
         f"Загружено: {total['loaded']}, уже были загружены: {total['known']}, "
-        f"не прошли снова: {total['kept']}"
+        f"без согласия клиента: {total['no_consent']}, не прошли снова: {total['kept']}"
     )
     return 1 if failed or unknown or total["kept"] else 0
 

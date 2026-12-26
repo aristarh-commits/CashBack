@@ -1,14 +1,15 @@
 // «Клиенты»: карточка по номеру — чтобы поддержка могла ответить, почему не
 // пришёл кэшбэк. Здесь личные данные: страница закрыта правом «Клиенты»,
-// каждый просмотр записывается в журнал сервиса. Менять отсюда ничего нельзя.
+// каждый просмотр записывается в журнал сервиса. Менять отсюда можно одно:
+// администратор обезличивает клиента по его заявлению.
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Button, Card, Input, LiveStatus, Pill, Section, Table, type TableColumn } from "../UI";
+import { Button, Card, Input, LiveStatus, Modal, Pill, Section, Table, type TableColumn } from "../UI";
 import { code, money, muted, when } from "../uiFormat";
 import type {
-  CustomerAccrual, CustomerCampaign, CustomerCard, CustomerOffer, CustomerRefusal,
+  CustomerAccrual, CustomerCampaign, CustomerCard, CustomerErasure, CustomerOffer, CustomerRefusal,
 } from "@/features/customers/api/customersApi";
 import { httpStatus } from "@/shared/api/client";
-import { panelState, useCustomerCard } from "@/shared/api/live";
+import { panelState, useCustomerCard, useErasureMutations, useErasures } from "@/shared/api/live";
 import { useReferenceData } from "@/shared/model";
 
 type Tone = "ok" | "warn" | "bad" | "idle";
@@ -27,6 +28,18 @@ const OFFER_STATUS: Record<CustomerOffer["status"], [Tone, string]> = {
   EXPIRED:  ["idle", "Истекло"],
 };
 
+const ERASURE_STATUS: Record<CustomerErasure["status"], [Tone, string]> = {
+  WAITING:   ["warn", "Ждёт"],
+  DONE:      ["ok", "Обезличен"],
+  CANCELLED: ["idle", "Отменён"],
+};
+const WAITS_FOR: Record<CustomerErasure["waits_for"][number], string> = {
+  payout:     "выплаты уже начисленного кэшбэка",
+  operations: "решения по его покупкам на странице «Операции»",
+};
+const waitsFor = (e: CustomerErasure) =>
+  e.waits_for.length ? e.waits_for.map(w => WAITS_FOR[w]).join(" и ") : "ближайшей ночной загрузки";
+
 /** «2027-01-01» → «01.01.2027»: дата без времени, часовой пояс ни при чём. */
 const day = (iso: string) => iso.split("-").reverse().join(".");
 
@@ -41,7 +54,7 @@ function demoCard(): CustomerCard {
   return {
     user_id: "7f0c1f1e-6a55-4d0e-9b0a-0c5a5be10412", external_id: DEMO_NUMBER,
     segment: "Премиум", rfm_score: 4, registered_at: ago(24 * 400),
-    consent: "GRANTED", consent_at: ago(24 * 390), excluded_mcc: ["5812"],
+    consent: "GRANTED", consent_at: ago(24 * 390), anonymised_at: null, erasure: null, excluded_mcc: ["5812"],
     money: { pending: "268.50", paid: "1240.00", refund_debt: "310.00" },
     rows_shown: 50,
     accruals: [
@@ -86,12 +99,98 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Profile({ card, mccName }: { card: CustomerCard; mccName: (mcc: string) => string }) {
-  const [tone, consent] = CONSENT[card.consent ?? "NONE"];
+function ErasureNotice({ erasure: e, onCancel, busy }: {
+  erasure: CustomerErasure; onCancel?: () => void; busy: boolean;
+}) {
+  return (
+    <div data-testid="customer-erasure" style={{
+      background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 10, padding: "12px 14px",
+      fontSize: 13, color: "#92400e", marginBottom: 18,
+      display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap",
+    }}>
+      <div style={{ flex: "1 1 320px" }}>
+        <div>Клиента обезличат после {waitsFor(e)}.</div>
+        <div style={{ fontSize: 12, marginTop: 4, overflowWrap: "anywhere" }}>
+          {when(e.requested_at)}, {e.requested_by_email}: {e.reason}
+        </div>
+      </div>
+      {onCancel && <Button variant="secondary" size="sm" disabled={busy} onClick={onCancel}>Отменить запрос</Button>}
+    </div>
+  );
+}
+
+function ErasureModal({ card, busy, onConfirm, onClose }: {
+  card: CustomerCard; busy: boolean; onConfirm: (number: string, reason: string) => void; onClose: () => void;
+}) {
+  const [number, setNumber] = useState("");
+  const [reason, setReason] = useState("");
+  const debt = Number(card.money.refund_debt);
+  return (
+    <Modal open title="Обезличить клиента?" onClose={onClose} width={520}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <ul style={{ margin: 0, paddingLeft: 18, listStyle: "disc", fontSize: 13, color: "#374151", display: "grid", gap: 6 }}>
+          <li>Согласие отзывается сразу: новых предложений и кэшбэка не будет.</li>
+          <li>Уже начисленный кэшбэк клиент получит 1-го числа, как обычно.</li>
+          <li>После этого его номер, сегмент и история покупок удаляются. Вернуть их будет нельзя.</li>
+          <li>Начисления и выплаты остаются в журнале под случайным номером.</li>
+        </ul>
+        {debt > 0 && (
+          <div style={{ fontSize: 13, color: "#92400e" }}>
+            За клиентом {money(debt)} после возвратов: удержать их будет уже не из чего.
+          </div>
+        )}
+        <Input label="Номер клиента" value={number} onChange={setNumber} required
+               placeholder={card.external_id} hint="Повторите номер, чтобы не ошибиться клиентом" />
+        <Input label="Основание" value={reason} onChange={setReason} required
+               placeholder="Например: заявление № 128" hint="Без имени клиента: эта запись останется" />
+        <div style={{ display: "flex", gap: 10 }}>
+          <Button variant="danger" style={{ flex: 1 }}
+                  disabled={busy || number.trim() !== card.external_id || !reason.trim()}
+                  onClick={() => onConfirm(number.trim(), reason.trim())}>Обезличить</Button>
+          <Button variant="secondary" onClick={onClose}>Не обезличивать</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Erasures({ state, rows, onRetry }: {
+  state: ReturnType<typeof panelState>; rows: CustomerErasure[]; onRetry: () => void;
+}) {
+  const columns: TableColumn<CustomerErasure>[] = [
+    { key: "customer", label: "Клиент", render: (_, e) => <span style={{ overflowWrap: "anywhere" }}>{e.customer}</span> },
+    { key: "status", label: "Состояние", render: (_, e) => (
+      <>
+        <Pill tone={ERASURE_STATUS[e.status][0]}>{ERASURE_STATUS[e.status][1]}</Pill>
+        <div style={muted}>{e.status === "WAITING" ? `Ждёт ${waitsFor(e)}` : e.finished_at && when(e.finished_at)}</div>
+      </>
+    ) },
+    { key: "reason", label: "Основание", render: (_, e) => <span style={{ overflowWrap: "anywhere" }}>{e.reason}</span> },
+    { key: "requested_at", label: "Запросил", render: (_, e) => (
+      <><div>{e.requested_by_email}</div><div style={muted}>{when(e.requested_at)}</div></>
+    ) },
+  ];
+  return (
+    <Section testid="customer-erasures" title="Запросы на обезличивание" count={state === "ready" ? rows.length : undefined}
+             about="Запрос создаётся из карточки клиента. Исполняет его ночная загрузка, когда клиенту выплатят начисленный кэшбэк.">
+      {state === "ready"
+        ? <Table columns={columns} rows={rows} />
+        : <LiveStatus state={state} onRetry={onRetry} emptyText="Запросов не было"
+                      errorText="Запросы не загрузились: сервер ответил ошибкой." />}
+    </Section>
+  );
+}
+
+function Profile({ card, mccName, notice, action }: {
+  card: CustomerCard; mccName: (mcc: string) => string; notice: ReactNode; action: ReactNode;
+}) {
+  const [tone, consent]: [Tone, string] = card.anonymised_at ? ["idle", "Обезличен"] : CONSENT[card.consent ?? "NONE"];
+  const since = card.anonymised_at ?? card.consent_at;
   const debt = Number(card.money.refund_debt);
   return (
     <div data-testid="customer-profile">
     <Card style={{ padding: 24 }}>
+      {notice}
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
         <div>
           <div style={{ fontSize: 16, fontWeight: 700, color: "#0d1929", overflowWrap: "anywhere" }}>{card.external_id}</div>
@@ -99,7 +198,7 @@ function Profile({ card, mccName }: { card: CustomerCard; mccName: (mcc: string)
         </div>
         <div style={{ textAlign: "right" }}>
           <Pill tone={tone}>{consent}</Pill>
-          {card.consent_at && <div style={muted}>{when(card.consent_at)}</div>}
+          {since && <div style={muted}>{when(since)}</div>}
         </div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 18 }}>
@@ -113,6 +212,7 @@ function Profile({ card, mccName }: { card: CustomerCard; mccName: (mcc: string)
           {card.excluded_mcc.length ? card.excluded_mcc.map(mccName).join(", ") : "нет"}
         </Fact>
       </div>
+      {action}
     </Card>
     </div>
   );
@@ -141,7 +241,7 @@ function AccrualStatus({ accrual: a }: { accrual: CustomerAccrual }) {
   );
 }
 
-function CardView({ card }: { card: CustomerCard }) {
+function CardView({ card, notice, action }: { card: CustomerCard; notice: ReactNode; action: ReactNode }) {
   const { mccCategories } = useReferenceData();
   const mccName = (mcc: string) => mccCategories.find(m => m.code === mcc)?.name ?? `MCC ${mcc}`;
   const purchase = (p: { mcc_code: string; amount: string; purchased_at: string; transaction_id: string }) => (
@@ -195,7 +295,7 @@ function CardView({ card }: { card: CustomerCard }) {
 
   return (
     <>
-      <Profile card={card} mccName={mccName} />
+      <Profile card={card} mccName={mccName} notice={notice} action={action} />
 
       <Section testid="customer-refusals" title="Покупки без кэшбэка" count={card.refusals.length + card.waiting.length}
                about="Покупки, на которые было предложение, но кэшбэк не начислен. Если покупки нет ни здесь, ни в начислениях, на неё не было предложения: сверьте даты в списке предложений ниже. Одно предложение — одна покупка.">
@@ -240,15 +340,38 @@ function CardView({ card }: { card: CustomerCard }) {
 }
 
 // ── Страница ──────────────────────────────────────────────────────────────────
-function Customers({ isLive }: { isLive: boolean }) {
+function Customers({ isLive, isAdmin }: { isLive: boolean; isAdmin: boolean }) {
   const [input, setInput] = useState("");
   const [number, setNumber] = useState("");
-  const [demo] = useState(demoCard);
+  const [demo, setDemo] = useState(demoCard);
+  const [erasing, setErasing] = useState(false);
   const query = useCustomerCard(number, isLive);
 
   const missing = isLive ? httpStatus(query.error) === 404 : number !== "" && number !== DEMO_NUMBER;
   const state = isLive ? panelState(query, () => false) : "ready";
   const card = missing ? undefined : isLive ? query.data : number ? demo : undefined;
+
+  const erasures = useErasures(isLive && isAdmin && !card);
+  const erasure = useErasureMutations();
+  const busy = erasure.request.isPending || erasure.cancel.isPending;
+
+  // Отказ сервера показывает общий обработчик ошибок клиента API.
+  function requestErasure(customer: CustomerCard, typed: string, reason: string) {
+    if (isLive) {
+      erasure.request.mutate({ userId: customer.user_id, number: typed, reason }, { onSettled: () => setErasing(false) });
+      return;
+    }
+    setDemo({
+      ...customer, consent: "REVOKED", consent_at: ago(0),
+      erasure: { request_id: "demo-erasure", status: "WAITING", customer: customer.external_id, reason,
+                 requested_by_email: "admin@bank.ru", requested_at: ago(0), finished_at: null, waits_for: ["payout", "operations"] },
+    });
+    setErasing(false);
+  }
+  function cancelErasure(customer: CustomerCard) {
+    if (isLive) erasure.cancel.mutate(customer.user_id);
+    else setDemo({ ...customer, erasure: null });
+  }
 
   function search(event: FormEvent) {
     event.preventDefault();
@@ -276,7 +399,28 @@ function Customers({ isLive }: { isLive: boolean }) {
         <LiveStatus state={state} onRetry={() => query.refetch()}
                     errorText="Карточка не загрузилась: сервер ответил ошибкой." />
       )}
-      {card && <CardView card={card} />}
+      {card && (
+        <CardView
+          card={card}
+          notice={card.erasure && (
+            <ErasureNotice erasure={card.erasure} busy={busy} onCancel={isAdmin ? () => cancelErasure(card) : undefined} />
+          )}
+          action={isAdmin && !card.erasure && !card.anonymised_at && (
+            <div style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid #f1f5f9" }}>
+              <Button variant="danger" size="sm" onClick={() => setErasing(true)}>Обезличить по заявлению</Button>
+            </div>
+          )}
+        />
+      )}
+      {card && erasing && (
+        <ErasureModal card={card} busy={busy} onClose={() => setErasing(false)}
+                      onConfirm={(typed, reason) => requestErasure(card, typed, reason)} />
+      )}
+      {isAdmin && !card && (
+        <Erasures rows={isLive ? erasures.data ?? [] : demo.erasure ? [demo.erasure] : []}
+                  state={isLive ? panelState(erasures, rows => rows.length === 0) : demo.erasure ? "ready" : "empty"}
+                  onRetry={() => void erasures.refetch()} />
+      )}
     </div>
   );
 }

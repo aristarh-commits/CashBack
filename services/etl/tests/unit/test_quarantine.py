@@ -85,7 +85,12 @@ def test_valid_again_records_are_loaded_and_the_rest_stays_with_a_new_reason(ch,
     good, bad = _record(), _record(amount="1,500.00")
     path = _file(tmp_path, "rejected_a.jsonl", _rejected(good), _rejected(bad))
 
-    assert Replayer(ch, _no_decode).replay(path) == {"loaded": 1, "known": 0, "kept": 1}
+    assert Replayer(ch, _no_decode).replay(path) == {
+        "loaded": 1,
+        "known": 0,
+        "no_consent": 0,
+        "kept": 1,
+    }
 
     assert ch.raw_ids() == [good["transaction_id"]]
     [left] = quarantine.read(path)
@@ -101,14 +106,37 @@ def test_purchase_already_loaded_is_not_inserted_again(ch, tmp_path, monkeypatch
     third = _file(tmp_path, "rejected_c.jsonl", _rejected(record))
 
     replayer = Replayer(ch, _no_decode)
-    assert replayer.replay(first) == {"loaded": 1, "known": 0, "kept": 0}
-    assert replayer.replay(second) == {"loaded": 0, "known": 1, "kept": 0}
+    assert replayer.replay(first) == {"loaded": 1, "known": 0, "no_consent": 0, "kept": 0}
+    assert replayer.replay(second) == {"loaded": 0, "known": 1, "no_consent": 0, "kept": 0}
     # Другой запуск команды: проверка «за 24 часа» покупку уже не помнит, и
     # вторую вставку предотвращает загрузчик.
     monkeypatch.setattr(ch, "query", _without_recent_ids(ch.query))
-    assert Replayer(ch, _no_decode).replay(third) == {"loaded": 0, "known": 1, "kept": 0}
+    assert Replayer(ch, _no_decode).replay(third) == {
+        "loaded": 0,
+        "known": 1,
+        "no_consent": 0,
+        "kept": 0,
+    }
     assert ch.raw_ids() == [record["transaction_id"]]
     assert not list(tmp_path.glob("dt=*/rejected_*"))
+
+
+def test_purchase_without_consent_is_settled_but_not_stored(ch, tmp_path):
+    ours, foreign, broken = _record(), _record(), _record(amount="1,500.00")
+    ch.consented = {ours["user_id"]}
+    path = _file(tmp_path, "rejected_a.jsonl", *map(_rejected, (ours, foreign)))
+    result = Replayer(ch, _no_decode).replay(path)
+    assert result == {"loaded": 1, "known": 0, "no_consent": 1, "kept": 0}
+    assert quarantine.replayed(result) == (
+        "DONE",
+        "загружено 1, уже были загружены 0, без согласия клиента 1",
+    )
+    assert ch.raw_ids() == [ours["transaction_id"]]
+    assert _resolutions(path) == ["loaded", "no_consent"]
+
+    # Ни одной годной записи: прошлый файл на итог не влияет.
+    second = _file(tmp_path, "rejected_b.jsonl", _rejected(broken))
+    assert Replayer(ch, _no_decode).replay(second)["no_consent"] == 0
 
 
 def test_dead_letters_are_decoded_again(ch, tmp_path):
@@ -129,7 +157,12 @@ def test_dead_letters_are_decoded_again(ch, tmp_path):
         ),
     )
     # Второй "good" — то же сообщение, перечитанное после сбоя загрузки.
-    assert Replayer(ch, decode).replay(path) == {"loaded": 1, "known": 1, "kept": 2}
+    assert Replayer(ch, decode).replay(path) == {
+        "loaded": 1,
+        "known": 1,
+        "no_consent": 0,
+        "kept": 2,
+    }
 
     assert ch.raw_ids() == [record["transaction_id"]]
     left = {e["offset"]: e["error"] for e in quarantine.read(path)}
@@ -149,7 +182,12 @@ def test_rows_clickhouse_refuses_again_stay(ch, tmp_path, monkeypatch):
         {"record": bad, "code": 1, "error": "старая причина"},
         {"record": good, "code": 1, "error": "старая причина"},
     )
-    assert Replayer(ch, _no_decode).replay(path) == {"loaded": 1, "known": 0, "kept": 1}
+    assert Replayer(ch, _no_decode).replay(path) == {
+        "loaded": 1,
+        "known": 0,
+        "no_consent": 0,
+        "kept": 1,
+    }
 
     assert ch.raw_ids() == [good["transaction_id"]]
     [left] = quarantine.read(path)

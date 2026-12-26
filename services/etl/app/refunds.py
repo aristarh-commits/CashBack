@@ -23,9 +23,18 @@ ROWS_PER_INSERT = 10_000
 # возврат, записанный «раньше» уже загруженного, мог появиться позже него.
 OVERLAP_SECONDS = 24 * 3600
 
-NEW_REFUNDS_SQL = (
-    f"SELECT {', '.join(COLUMNS)} FROM purchase_refunds " "WHERE recorded_at >= to_timestamp(%s)"
-)
+# Только тех, чьи покупки могли попасть в ClickHouse. Согласие сейчас отозвано —
+# возврат всё равно нужен: клиент может его вернуть, а покупки уже загружены.
+NEW_REFUNDS_SQL = f"""
+SELECT {', '.join(f"r.{column}" for column in COLUMNS)}
+  FROM purchase_refunds r
+  JOIN users u USING (user_id)
+ WHERE r.recorded_at >= to_timestamp(%s)
+   AND u.anonymised_at IS NULL
+   AND EXISTS (SELECT 1 FROM user_consents c
+                WHERE c.user_id = r.user_id
+                  AND c.consent_type = 'personalised_cashback' AND c.status = 'GRANTED')
+"""
 LOADED_UP_TO_SQL = "SELECT toUnixTimestamp(max(recorded_at)) FROM purchase_refunds"
 
 

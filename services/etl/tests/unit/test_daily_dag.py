@@ -21,6 +21,7 @@ from app import (
     effect,
     feature_eng,
     kafka_consumer,
+    personal_data,
     popularity,
     quarantine,
     reconcile,
@@ -67,6 +68,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(kafka_consumer, "SchemaRegistryClient", lambda conf: registry)
     monkeypatch.setattr(kafka_consumer, "AvroDeserializer", FakeAvroDeserializer)
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **_kw: ch)
+    monkeypatch.setattr(personal_data, "update", lambda ch, dsn: {"customers": 9})
     monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
@@ -126,7 +128,9 @@ def test_commit_task_depends_on_load_and_extract_manifest(nodes):
     commit = nodes["commit_kafka_offsets"]
     assert commit.args == (nodes["extract_transactions"], nodes["load_to_clickhouse"])
     assert nodes["validate_and_cleanse"].args == (nodes["extract_transactions"],)
-    assert nodes["load_to_clickhouse"].upstream() == {"validate_and_cleanse"}
+    # Consents first: without them the load would drop every purchase.
+    assert nodes["load_to_clickhouse"].upstream() == {"validate_and_cleanse", "sync_personal_data"}
+    assert nodes["load_refunds"].upstream() == {"sync_personal_data"}
     # The quarantine check runs only once the offsets are committed.
     assert nodes["check_quarantine"].upstream() == {
         "extract_transactions",
@@ -156,6 +160,7 @@ def test_successful_run_commits_exactly_the_staged_offsets(nodes, env):
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
     assert results["load_to_clickhouse"] == {
         "rows": 5,
+        "without_consent": 0,
         "quarantined_rows": 0,
         "quarantine_files": [],
     }
@@ -172,7 +177,8 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
     _results, failed = _run(nodes, LAG)
 
     assert {"load_to_clickhouse", "commit_kafka_offsets"} <= failed
-    assert env.stages == ["cleanup", "history"]  # everything else becomes overdue
+    # Everything else becomes overdue.
+    assert env.stages == ["personal_data", "cleanup", "history"]
     assert env.kafka.commits == []  # the old extract committed right after staging
     [manifest] = env.staging.rglob("manifest_*.json")
     assert ExtractManifest.read(manifest).committed_at is None  # its batches must stay
@@ -184,6 +190,37 @@ def test_failed_load_commits_nothing_and_next_run_recovers(nodes, env):
     assert failed == set()
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2, TopicPartition(TOPIC, 1): 2}
     assert sorted(env.ch.raw_ids()) == sorted(r["transaction_id"] for r in records)
+
+
+def test_purchases_without_consent_are_not_stored(nodes, env):
+    records = _records(4)
+    env.ch.consented = {records[1]["user_id"]}
+    env.kafka.batches = [_batch(records)]
+    results, failed = _run(nodes, LAG)
+    assert failed == set()
+    assert env.ch.raw_ids() == [records[1]["transaction_id"]]
+    loaded = results["load_to_clickhouse"]
+    assert (loaded["rows"], loaded["without_consent"], loaded["quarantined_rows"]) == (1, 3, 0)
+    # Read and left out on purpose: they are not to come back the next night.
+    assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 2, TopicPartition(TOPIC, 1): 2}
+
+
+def test_unknown_consents_or_an_empty_customer_base_lose_no_purchases(nodes, env, monkeypatch):
+    def boom(_ch, _dsn):
+        raise RuntimeError("postgres down")
+
+    for update in (boom, lambda ch, dsn: {"customers": 0}):
+        env.kafka.batches = [_batch(_records(2))]
+        env.stages.clear()
+        monkeypatch.setattr(personal_data, "update", update)
+        _results, failed = _run(nodes, LAG)
+        assert {"load_to_clickhouse", "commit_kafka_offsets"} <= failed
+        assert env.kafka.group_committed == {} and env.ch.raw == []
+        assert ("personal_data" in env.stages) is (update is not boom)
+    # Nothing to load yet: a new installation without customers is not an error.
+    env.kafka.batches = []
+    _results, failed = _run(nodes, LAG)
+    assert failed == set()
 
 
 def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
@@ -419,7 +456,7 @@ def test_cleanup_runs_even_when_the_rest_fails(nodes, env, monkeypatch):
     assert "extract_transactions" in failed
     assert not {"clean_staging", "clean_airflow_history"} & set(failed)
     assert calls == [(env.staging, timedelta(days=30)), ("airflow", timedelta(days=30))]
-    assert env.stages == ["cleanup", "history"]
+    assert env.stages == ["personal_data", "cleanup", "history"]
 
 
 def test_every_stage_of_a_good_run_is_noted_once(nodes, env):
@@ -437,12 +474,13 @@ def test_failed_report_or_cleanup_is_not_noted(nodes, env, monkeypatch):
     monkeypatch.setattr(airflow_history, "clean", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"report_quarantine", "clean_staging", "clean_airflow_history"}
-    assert set(env.stages) == {"load", "features", "popularity", "effect", "reconcile"}
+    assert set(env.stages) == set(stages.STAGES) - {"quarantine", "cleanup", "history"}
 
 
 def test_postgres_outage_does_not_stop_the_load(nodes, env, monkeypatch):
-    def boom(*_a):
-        raise ConnectionRefusedError(111, "postgres is down")
+    def boom(stage, _dsn):  # went down after the consents were read
+        if stage != "personal_data":
+            raise ConnectionRefusedError(111, "postgres is down")
 
     monkeypatch.setattr(stages, "succeeded", boom)
     env.kafka.batches = [_batch(_records(2))]

@@ -79,6 +79,7 @@ class FakeClickHouse:
         self.existing_queries: list[dict] = []
         self.fail_next_inserts = 0
         self.reject_ids: set[str] = set()
+        self.consented: Optional[set[str]] = None  # None: everybody
 
     # -- clickhouse_connect.driver.Client surface -------------------------
     def query(self, sql: str, parameters: Optional[dict] = None):
@@ -86,6 +87,13 @@ class FakeClickHouse:
             self.calls.append("columns")
             assert parameters == {"table": "transactions_buffer"}
             return SimpleNamespace(result_rows=list(self.columns))
+        if "FROM consented_users" in sql:
+            assert parameters is not None
+            ids = parameters["ids"]
+            assert all(_CH_UUID.fullmatch(i) for i in ids), "ClickHouse would reject the query"
+            return SimpleNamespace(
+                result_rows=[(i,) for i in ids if self.consented is None or i in self.consented]
+            )
         if "FROM transactions_raw" in sql and parameters and "ids" in parameters:
             self.calls.append("existing")
             self.existing_queries.append(parameters)

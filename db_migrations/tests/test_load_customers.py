@@ -78,6 +78,31 @@ def test_repeated_load_changes_only_the_differences(bank):
     assert len(_users(pg)) == 2
 
 
+def test_consent_is_not_returned_while_the_customer_waits_for_erasure(bank):
+    pg, load = bank
+    line = f"{FIRST},A-1,7,GRANTED,2026-01"
+    load(line)
+    # Запрос администратора: согласие отозвано, клиент ждёт обезличивания.
+    pg.rows(
+        "INSERT INTO erasure_requests (user_id, reason, requested_by_email) VALUES (%s, 'x', 'a@b')",
+        FIRST,
+    )
+    pg.rows(
+        "INSERT INTO user_consents (user_id, consent_type, status, document_version) "
+        "VALUES (%s, 'personalised_cashback', 'REVOKED', 'обезличивание')",
+        FIRST,
+    )
+
+    done = load(line)
+    assert done.returncode == 0 and "ждут обезличивания" in done.stdout, done.stderr
+    assert _consents(pg, FIRST)[-1] == ("REVOKED", "обезличивание")
+
+    # Запрос отменили — согласие снова приходит из выгрузки банка.
+    pg.rows("UPDATE erasure_requests SET status = 'CANCELLED', finished_at = now()")
+    assert load(line).returncode == 0
+    assert _consents(pg, FIRST)[-1] == ("GRANTED", "2026-01")
+
+
 @pytest.mark.parametrize(
     ("line", "header", "error"),
     [

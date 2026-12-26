@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -110,6 +111,8 @@ class ClickHouseLoader:
 
     * projected onto the buffer table's insertable columns (extra fields
       such as Avro ``metadata`` are dropped, required ones must be present);
+    * filtered down to the customers whose consent we have (``consented_users``,
+      kept by :mod:`app.personal_data`): other purchases are not stored at all;
     * de-duplicated by ``transaction_id`` against ``transactions_raw`` —
       ``MergeTree`` does not deduplicate, so a retried load (or Kafka
       redelivery after a failed offset commit) must not insert twice;
@@ -124,6 +127,7 @@ class ClickHouseLoader:
 
     BUFFER_TABLE: str = "transactions_buffer"
     TARGET_TABLE: str = "transactions_raw"
+    CONSENTS_TABLE: str = "consented_users"
     # Every staged row must carry these (validator rule R1); the remaining
     # table columns (merchant_name, city, ...) fall back to their DEFAULTs.
     REQUIRED_COLUMNS: tuple[str, ...] = REQUIRED_FIELDS
@@ -136,6 +140,9 @@ class ClickHouseLoader:
             self.BUFFER_TABLE = buffer_table
         self._columns: dict[str, str] | None = None
         self.quarantined_rows: int = 0
+        self.rows_without_consent: int = 0
+        # transaction_ids the last file lost for the same reason
+        self.ids_without_consent: set[str] = set()
         self.quarantine_files: list[str] = []
 
     # ------------------------------------------------------------------ schema
@@ -177,6 +184,35 @@ class ClickHouseLoader:
             [_coerce(table.column(c), target[c], c) for c in names], names=names
         )
 
+    # ------------------------------------------------------------------ consent
+    def _with_consent(self, table: pa.Table) -> pa.Table:
+        """Rows of the customers in ``CONSENTS_TABLE``.
+
+        A ``user_id`` that is not a UUID stays: ClickHouse rejects the row, and
+        it is quarantined instead of disappearing."""
+        column = table.column("user_id")
+        parsed: dict[str, str] = {}
+        for value in pc.unique(column).to_pylist():
+            try:
+                parsed[value] = str(uuid.UUID(value))
+            except (ValueError, AttributeError, TypeError):
+                continue
+        ids = sorted(set(parsed.values()))
+        consented: set[str] = set()
+        for i in range(0, len(ids), self.ID_CHUNK):
+            result = self._client.query(
+                f"SELECT DISTINCT toString(user_id) FROM {self.CONSENTS_TABLE} "
+                "WHERE user_id IN %(ids)s",
+                parameters={"ids": tuple(ids[i : i + self.ID_CHUNK])},
+            )
+            consented.update(row[0] for row in result.result_rows)
+        refused = [value for value, user_id in parsed.items() if user_id not in consented]
+        if not refused:
+            return table
+        return table.filter(
+            pc.invert(pc.is_in(column, value_set=pa.array(refused, type=pa.string())))
+        )
+
     # ------------------------------------------------------------------ dedup
     def _existing_ids(self, table: pa.Table) -> set[str]:
         """transaction_ids of ``table`` that are already in ``TARGET_TABLE``."""
@@ -209,11 +245,23 @@ class ClickHouseLoader:
         if not path.exists():
             raise FileNotFoundError(path)
 
+        self.ids_without_consent = set()
         table = pq.read_table(path)
         if table.num_rows == 0:
             log.info("skip_empty_parquet", path=str(path))
             return 0
         table = self._project(table, path)
+        staged = table
+        table = self._with_consent(staged)
+        skipped = staged.num_rows - table.num_rows
+        if skipped:
+            self.rows_without_consent += skipped
+            self.ids_without_consent = set(staged.column("transaction_id").to_pylist()) - set(
+                table.column("transaction_id").to_pylist()
+            )
+            log.info("skip_without_consent", path=str(path), rows=skipped)
+            if table.num_rows == 0:
+                return 0
 
         # Rows from an earlier (failed) attempt may still sit in the buffer;
         # push them into TARGET_TABLE so the existence check sees them.

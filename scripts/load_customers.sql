@@ -21,6 +21,10 @@
 -- Файл можно загружать сколько угодно раз: меняются только отличия, а
 -- отзыв согласия — это новая загрузка с REVOKED. Клиентов, которых в файле
 -- нет, загрузка не трогает. Ошибка в любой строке отменяет её целиком.
+--
+-- Пока клиент ждёт обезличивания, его согласие из файла не возвращается.
+-- После обезличивания система его уже не узнает: уберите клиента из выгрузки,
+-- иначе загрузка заведёт его заново, с пустой историей.
 -- =====================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -54,10 +58,16 @@ SELECT i.user_id, 'personalised_cashback', i.consent, i.consent_document
          LIMIT 1
   ) latest ON true
  WHERE i.consent IS NOT NULL
+   AND NOT (i.consent = 'GRANTED' AND EXISTS (
+            SELECT 1 FROM erasure_requests e
+             WHERE e.user_id = i.user_id AND e.status = 'WAITING'))
    AND (latest.status, latest.document_version) IS DISTINCT FROM (i.consent, i.consent_document);
 
 SELECT count(*) AS "клиентов в файле",
-       count(*) FILTER (WHERE consent = 'GRANTED') AS "с согласием"
+       count(*) FILTER (WHERE consent = 'GRANTED') AS "с согласием",
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM erasure_requests e
+                                       WHERE e.user_id = incoming.user_id
+                                         AND e.status = 'WAITING')) AS "ждут обезличивания"
   FROM incoming;
 
 COMMIT;

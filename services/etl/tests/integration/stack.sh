@@ -103,7 +103,10 @@ up() {
   docker exec "$KAFKA" /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 \
     --alter --entity-type users --entity-name cashback \
     --add-config 'SCRAM-SHA-512=[password=scram-password]'
-  docker run -d --name "$SR" --network "$NET" -p "127.0.0.1:${SR_PORT}:8081" \
+  # The registry exits when the broker answers "not leader" for the topic it has
+  # just created; docker-compose and Kubernetes restart it, so does this stack.
+  docker run -d --name "$SR" --restart on-failure:5 \
+    --network "$NET" -p "127.0.0.1:${SR_PORT}:8081" \
     -e SCHEMA_REGISTRY_HOST_NAME=schema-registry \
     -e SCHEMA_REGISTRY_LISTENERS=http://0.0.0.0:8081 \
     -e "SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS=PLAINTEXT://${KAFKA}:9092" \

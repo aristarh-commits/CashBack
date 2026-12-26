@@ -21,7 +21,12 @@ import pytest
 import structlog
 from app import quarantine, reconcile, stages
 
-from tests.integration.test_real_pipeline import POSTGRES, ch, needs_clickhouse  # noqa: F401
+from tests.integration.test_real_pipeline import (  # noqa: F401
+    POSTGRES,
+    ch,
+    needs_clickhouse,
+)
+from tests.integration.test_real_pipeline import consent as consented
 
 DB_MIGRATIONS = Path(__file__).resolve().parents[4] / "db_migrations"
 pytestmark = [
@@ -82,6 +87,8 @@ class World:
             user_id,
             consent,
         )
+        if consent == "GRANTED":  # как их переносит personal_data
+            consented(self.ch, user_id)
         return user_id
 
     def offer(self, user_id: str, campaign_id: str, at: datetime, **kw) -> str:

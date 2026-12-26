@@ -340,7 +340,7 @@ print(next(("{status} {result}".format(**r) for r in json.load(sys.stdin)["reque
         case "$found" in PENDING*) sleep 3 ;; *) break ;; esac
     done
     printf '   %s: %s\n' "$2" "$found"
-    [[ $found == DONE* ]]
+    [[ $found == "DONE ${3:-}"* ]]
 }
 
 check_ingress() {
@@ -495,12 +495,57 @@ print(tx)
 PY
 }
 
+# Демо-клиент с покупками, которому нечего выплачивать: «<UUID> <номер в банке>».
+erasable_customer() {
+    python3 - <<'PY'
+import os
+
+import psycopg2
+
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute("""
+    SELECT u.user_id::text, u.external_id FROM users u JOIN consented_users USING (user_id)
+     WHERE u.external_id LIKE 'demo%' AND cardinality(erasure_waits_for(u.user_id)) = 0
+       AND NOT EXISTS (SELECT 1 FROM recommendations r
+                        WHERE r.user_id = u.user_id AND r.response_status = 'ACCEPTED')
+     ORDER BY u.external_id LIMIT 1""")
+print(*(cur.fetchone() or ()))
+PY
+}
+# Сколько строк с этим клиентом в ClickHouse.
+rows_of() {
+    CUSTOMER="$1" python3 - <<'PY'
+import os
+import urllib.request
+
+tables = ("transactions_raw", "user_rfm_features", "consented_users", "purchase_refunds")
+where = f"WHERE user_id = '{os.environ['CUSTOMER']}'"
+counts = " + ".join(f"(SELECT count() FROM {table} {where})" for table in tables)
+request = urllib.request.Request(
+    os.environ["DEMO_CH_URL"] + "/?database=cashback",
+    data=f"SELECT {counts}".encode(),
+    headers={
+        "X-ClickHouse-User": os.environ["DEMO_CH_USER"],
+        "X-ClickHouse-Key": os.environ["DEMO_CH_PASS"],
+    },
+)
+print(int(urllib.request.urlopen(request, timeout=30).read()))
+PY
+}
+
 check_etl() {
-    local run state lost findings started overdue token popular
+    local run state lost findings started overdue token popular customer number
     forward "$NS" "$FULL-postgres" 15432:5432
     forward "$NS" "$FULL-clickhouse" 18123:8123
     lost=$(lose_accrual)
     [ -n "$lost" ] || die "не нашлось начисления, которое можно потерять"
+    read -r customer number <<<"$(erasable_customer)"
+    [ -n "$number" ] || die "не нашлось клиента, которого можно обезличить"
+    [ "$(rows_of "$customer")" -gt 0 ] || die "у клиента $number нет покупок в ClickHouse"
+    web -f -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' \
+        -d '{"number":"'"$number"'","reason":"проверка смоука"}' \
+        "$BASE/api/campaigns/customers/$customer/erasure" || die "запрос на обезличивание не принят"
+    echo
     started=$(date +%s)
     run="smoke-$started"
     airflow() { k exec "deploy/$FULL-etl-scheduler" -c scheduler -- airflow "$@" 2>/dev/null; }
@@ -584,6 +629,20 @@ with create_session() as session:
 old = "smoke-old" in runs or (logs / "dag_id=cashback_operations/run_id=smoke-old").exists()
 raise SystemExit(old or not runs or not any(logs.rglob("attempt=1.log")))
 PY
+
+    log "обезличивание: от клиента $number остался только журнал"
+    token=$(admin_token)
+    web -f -H "Authorization: Bearer $token" "$BASE/api/campaigns/customers/erasures" |
+        python3 -c 'import json,sys
+[request] = json.load(sys.stdin)
+print("  ", request["status"], request["customer"])
+raise SystemExit(request["status"] != "DONE" or not request["customer"].startswith("anon-"))' ||
+        die "запрос на обезличивание не исполнен"
+    for id in "$customer" "$number"; do
+        [ "$(web -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            "$BASE/api/campaigns/customers/card?number=$id")" = 404 ] || die "клиент $id ещё находится"
+    done
+    [ "$(rows_of "$customer")" = 0 ] || die "покупки обезличенного клиента остались в ClickHouse"
 
     # Возвраты сквозного теста дошли до ClickHouse: по ним считаются признаки.
     python3 - <<'PY' || die "возвраты не попали в признаки"
@@ -682,12 +741,20 @@ cur = psycopg2.connect(libpq_dsn(get_settings().postgres_dsn)).cursor()
 cur.execute("SELECT entries FROM etl_quarantine_open WHERE kind = %s", ("rejected",))
 print(cur.fetchone()[0])'
     }
+    # Без согласия покупку не загрузили бы.
+    customer=$(k exec "deploy/$FULL-etl-scheduler" -c scheduler -- python -c '
+import psycopg2
+from app.rfm_score import libpq_dsn
+from app.settings import get_settings
+cur = psycopg2.connect(libpq_dsn(get_settings().postgres_dsn)).cursor()
+cur.execute("SELECT user_id::text FROM consented_users ORDER BY 1 LIMIT 1")
+print(cur.fetchone()[0])') || die "нет ни одного клиента с согласием"
     before=$(quarantine_open) || die "запуск DAG'а не записал, сколько записей в карантине"
-    python3 - <<'PY' | k exec -i "deploy/$FULL-etl-scheduler" -c scheduler -- \
+    CUSTOMER="$customer" python3 - <<'PY' | k exec -i "deploy/$FULL-etl-scheduler" -c scheduler -- \
         sh -c "mkdir -p /data/staging/${file%/*} && cat > /data/staging/$file"
-import datetime, json, uuid
+import datetime, json, os, uuid
 record = {
-    "transaction_id": f"smoke-{uuid.uuid4()}", "user_id": str(uuid.uuid4()),
+    "transaction_id": f"smoke-{uuid.uuid4()}", "user_id": os.environ["CUSTOMER"],
     "mcc_code": "5411", "amount": "100.00", "currency": "RUB", "channel": "POS",
     "transaction_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
 }
@@ -701,7 +768,7 @@ PY
     operations "$token" '{"object":"quarantine","action":"retry","targets":["'"$file"'"]}' >/dev/null ||
         die "действие с карантином не принято"
     airflow dags trigger cashback_operations >/dev/null
-    operation_done "$token" "$file" || die "запись из карантина не загружена"
+    operation_done "$token" "$file" "загружено 1," || die "запись из карантина не загружена"
     grep -q "$file" <<<"$(quarantine list)" && die "загруженный файл остался в карантине"
     [ "$(quarantine_open)" = "$before" ] || die "алерт не узнал, что карантин разобран"
     return 0

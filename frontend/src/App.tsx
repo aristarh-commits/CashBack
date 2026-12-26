@@ -492,7 +492,7 @@ function AppContent() {
         {page === "ml_limits"    && (
           <MlLimits currentUser={currentUser} liveLimits={liveLimits} />
         )}
-        {page === "customers" && <Customers isLive={isLive} />}
+        {page === "customers" && <Customers isLive={isLive} isAdmin={currentUser.role === "admin"} />}
         {page === "operations" && currentUser.role === "admin" && <Operations isLive={isLive} />}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.

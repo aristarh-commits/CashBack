@@ -123,15 +123,23 @@ _INSERT_REFUND_SQL = text(
     """
 )
 
-# More than one row only for accruals older than migration 009.
+# Refunds of customers the bank has not loaded, or that were anonymised, are
+# none of our business: their purchases cannot have cashback.
+_KNOWN_CUSTOMER_SQL = text("SELECT EXISTS (SELECT 1 FROM users WHERE user_id = :uid)")
+
+# More than one row only for accruals older than migration 009. The customer row
+# is locked: they must not be anonymised (migration 031) under the refund.
 _ACCRUED_FOR_SQL = text(
     """
-    SELECT accrual_id::text AS accrual_id,
-           campaign_id::text AS campaign_id,
-           user_id::text    AS user_id
-      FROM cashback_accruals
-     WHERE transaction_id = :tid
-     ORDER BY campaign_id
+    SELECT a.accrual_id::text  AS accrual_id,
+           a.campaign_id::text AS campaign_id,
+           a.user_id::text     AS user_id,
+           u.anonymised_at IS NOT NULL AS anonymised
+      FROM cashback_accruals a
+      JOIN users u USING (user_id)
+     WHERE a.transaction_id = :tid
+     ORDER BY a.campaign_id
+       FOR KEY SHARE OF u
     """
 )
 
@@ -235,15 +243,17 @@ _UPDATE_BUDGET_SQL = text(
     """
 )
 
-# The first reason stays: a replay may find the campaign paused since.
+# The first reason stays: a replay may find the campaign paused since. A key in
+# Redis may outlive its customer, who has been anonymised: nothing is kept then.
 _INSERT_REFUSAL_SQL = text(
     """
     INSERT INTO accrual_refusals (
         transaction_id, user_id, campaign_id, recommendation_id, mcc_code,
         amount, transaction_at, reason, causes
-    ) VALUES (
-        :tid, :uid, :cid, :rid, :mcc, :amount, :at, :reason, :causes
     )
+    SELECT :tid, u.user_id, :cid, :rid, :mcc, :amount, :at, :reason, :causes
+      FROM users u
+     WHERE u.user_id = :uid
     ON CONFLICT (transaction_id) DO NOTHING
     """
 )
@@ -597,14 +607,23 @@ class AccrualEngine:
         ``refund_applied`` — an accrual was reduced; ``refund_recorded`` —
         there is none (yet): ``accrue`` will take the refund into account;
         ``refund_duplicate`` — this refund is known; ``refund_mismatch`` — the
-        purchase belongs to another customer, nothing is recorded.
+        purchase belongs to another customer, ``refund_unknown_customer`` — to
+        nobody we know: nothing is recorded.
         """
         returned_total = Decimal("0")
         async with self._db.begin() as conn:
             await conn.execute(_LOCK_PURCHASE_SQL, {"tid": transaction_id})
             accruals = (await conn.execute(_ACCRUED_FOR_SQL, {"tid": transaction_id})).all()
+            if any(row.anonymised for row in accruals):
+                # The bank still sends the number the ledger no longer has.
+                user_id = accruals[0].user_id
             if any(not _same_uuid(row.user_id, user_id) for row in accruals):
                 return "refund_mismatch"
+            if (
+                not accruals
+                and not (await conn.execute(_KNOWN_CUSTOMER_SQL, {"uid": user_id})).scalar()
+            ):
+                return "refund_unknown_customer"
             recorded = (
                 await conn.execute(
                     _INSERT_REFUND_SQL,

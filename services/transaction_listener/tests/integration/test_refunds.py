@@ -188,3 +188,53 @@ async def test_purchase_and_its_refund_at_the_same_moment(env):
     )
     assert {await _row(seed, tx) for tx in txs} == {("30.00", "400.00", "20.00", "None")}
     assert await seed.budget_spent(cid) == Decimal("30.00") * 15
+
+
+async def test_refund_after_the_customer_was_anonymised(env):
+    """The bank goes on sending the old number: the ledger is still corrected,
+    and the number does not come back into the database."""
+    seed, engine = env
+    cid = await seed.campaign()
+    offer = await seed.accepted_offer(cid)
+    tx = _tx()
+    await _buy(engine, offer, tx)
+    async with seed.db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE cashback_accruals SET status = 'PAID', paid_at = now()"
+                " WHERE transaction_id = :tx"
+            ),
+            {"tx": tx},
+        )
+        request = await conn.execute(
+            text(
+                "INSERT INTO erasure_requests (user_id, reason, requested_by_email)"
+                " VALUES (:uid, 'тест', 'a@bank.ru') RETURNING request_id"
+            ),
+            {"uid": offer.user_id},
+        )
+        done = await conn.execute(
+            text("SELECT anonymise_customer(:id)"), {"id": request.scalar_one()}
+        )
+        assert done.scalar_one() is True
+
+    assert await _refund(engine, offer.user_id, tx, "400") == "refund_applied"
+    assert await _row(seed, tx) == ("30.00", "400.00", "20.00", "50.00")
+    assert await _refund(engine, offer.user_id, _tx(), "400") == "refund_unknown_customer"
+    await engine.record_refusal(
+        transaction_id=_tx(),
+        user_id=offer.user_id,
+        campaign_id=cid,
+        recommendation_id=offer.recommendation_id,
+        mcc=offer.mcc,
+        amount=Decimal("100"),
+        transaction_at=datetime.now(UTC),
+        reason="offer_mismatch",
+        causes=[],
+    )
+    async with seed.db.connect() as conn:
+        for table in ("purchase_refunds", "accrual_refusals", "cashback_accruals", "users"):
+            count = await conn.execute(
+                text(f"SELECT count(*) FROM {table} WHERE user_id = :uid"), {"uid": offer.user_id}
+            )
+            assert count.scalar_one() == 0, table

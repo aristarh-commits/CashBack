@@ -165,7 +165,7 @@ async def funnel(
     # 1. Target audience — клиенты целевых сегментов кампании (пустой список
     #    сегментов — все клиенты, как в eligible_campaigns) или все клиенты
     #    без кампании, сужение по сегмент-фильтру. Неизвестная кампания — 0.
-    target_q = select(func.count(User.user_id))
+    target_q = select(func.count(User.user_id)).where(User.anonymised_at.is_(None))
     if campaign_id is not None:
         camp = await session.get(CashbackCampaign, campaign_id)
         if camp is None:
@@ -267,7 +267,7 @@ async def kpis(
     # eligible_campaigns); нет кампаний — нет и охвата (B33).
     reach = 0
     if campaigns:
-        reach_q = select(func.count(func.distinct(User.user_id)))
+        reach_q = select(func.count(User.user_id)).where(User.anonymised_at.is_(None))
         if all(c.target_segment_ids for c in campaigns):
             seg_union = {s for c in campaigns for s in c.target_segment_ids}
             reach_q = reach_q.where(User.segment_id.in_(sorted(seg_union)))
@@ -395,6 +395,7 @@ async def cohort_retention(
               FROM users
              WHERE date_trunc('month', created_at) =
                    date_trunc('month', to_date(:cohort_month, 'YYYY-MM'))
+               AND anonymised_at IS NULL
         ),
         cohort_size AS (SELECT count(*) AS n FROM cohort),
         activity AS (

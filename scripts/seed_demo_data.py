@@ -601,6 +601,24 @@ GROUP BY user_id
 """.strip()
 
 
+def sync_consents(cur, ch_url: str, ch_user: str, ch_pass: str, ch_db: str) -> int:
+    """Клиенты с согласием: Postgres → ClickHouse, как в ETL (personal_data.py).
+
+    Без этого списка ``purchases_net`` пуст: в расчёты идут только они."""
+    ch = (ch_url, ch_user, ch_pass, ch_db)
+    sync_id = int(ch_exec(*ch, "SELECT max(sync_id) + 1 FROM consented_users"))
+    cur.execute("SELECT user_id::text FROM consented_users")
+    users = [uid for (uid,) in cur.fetchall()]
+    for i in range(0, len(users), 10_000):
+        rows = ",".join(f"('{uid}',{sync_id})" for uid in users[i : i + 10_000])
+        ch_exec(*ch, f"INSERT INTO consented_users (user_id, sync_id) VALUES {rows}")
+    ch_exec(
+        *ch,
+        f"ALTER TABLE consented_users DELETE WHERE sync_id < {sync_id} SETTINGS mutations_sync = 1",
+    )
+    return len(users)
+
+
 def compute_rfm(ch_url: str, ch_user: str, ch_pass: str, ch_db: str) -> int:
     """Удаляет старые данные и пересчитывает user_rfm_features."""
     log("  - очищаю старые признаки в user_rfm_features")
@@ -1533,14 +1551,18 @@ def main() -> int:
         steps.run("3/7", tx_title, do_transactions, needs=("2/7",))
 
     def do_rfm():
+        consented = sync_consents(cur, *ch)
         rows = compute_rfm(*ch)
-        return rows, f"{rows} строк в user_rfm_features (108 признаков на юзера)"
+        return rows, (
+            f"{rows} строк в user_rfm_features (108 признаков на юзера; "
+            f"клиентов с согласием — {consented})"
+        )
 
     steps.run(
         "4/7",
         "пересчёт user_rfm_features (INSERT INTO ... SELECT RFM_QUERY)",
         do_rfm,
-        needs=("3/7",),
+        needs=("2/7", "3/7"),
     )
 
     def do_rfm_scores():

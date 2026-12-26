@@ -4,6 +4,10 @@ Runs daily at 02:00, drains the previous 24h of Kafka events, validates &
 cleanses them, loads into ClickHouse, and recomputes RFM features net of the
 refunds transaction_listener recorded.
 
+Only purchases of customers with consent are loaded and used:
+``sync_personal_data`` runs before the load, anonymises the customers who asked
+for it and refreshes the list of consents in ClickHouse.
+
 Kafka offsets are committed by a dedicated task, ``commit_kafka_offsets``,
 only after ``load_to_clickhouse`` succeeded: extract records the offsets
 it staged in a manifest instead of committing them, so a failure anywhere
@@ -92,6 +96,20 @@ def _alert_on_failure(context: dict[str, Any]) -> None:
     tags=["cashback", "etl"],
 )
 def cashback_daily_etl() -> None:
+    # ---------- 0) whose data may be used ----------------------------
+    @task(on_failure_callback=_alert_on_failure)
+    def sync_personal_data() -> dict:
+        """Anonymise on request, then tell ClickHouse who has given consent.
+
+        Before the load, so that nothing of an erased customer comes back."""
+        from app import clickhouse, personal_data, stages
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        summary = personal_data.update(clickhouse.connect(cfg), cfg.postgres_dsn)
+        stages.succeeded("personal_data", cfg.postgres_dsn)
+        return summary
+
     # ---------- 1) check Kafka lag ----------------------------------
     @task(on_failure_callback=_alert_on_failure)
     def check_kafka_lag() -> dict:
@@ -219,10 +237,20 @@ def cashback_daily_etl() -> None:
 
     # ---------- 4) load to ClickHouse --------------------------------
     @task(on_failure_callback=_alert_on_failure)
-    def load_to_clickhouse(clean_paths: list[str]) -> dict:
-        """Load the cleansed files; rows ClickHouse rejects are quarantined, not fatal."""
+    def load_to_clickhouse(clean_paths: list[str], personal: dict) -> dict:
+        """Load the cleansed files; rows ClickHouse rejects are quarantined, not fatal.
+
+        Purchases of customers without consent are left out (counted, not stored)."""
         if not clean_paths:
-            return {"rows": 0, "quarantined_rows": 0, "quarantine_files": []}
+            return {
+                "rows": 0,
+                "without_consent": 0,
+                "quarantined_rows": 0,
+                "quarantine_files": [],
+            }
+        if not personal["customers"]:
+            # Every purchase would be dropped as "no consent" and committed past.
+            raise RuntimeError("no customers in Postgres: load them before the purchases")
         from app import clickhouse
         from app.ch_loader import ClickHouseLoader
         from app.settings import get_settings
@@ -231,16 +259,22 @@ def cashback_daily_etl() -> None:
         ch = clickhouse.connect(cfg)
         loader = ClickHouseLoader(ch)
         rows = loader.load_paths(clean_paths)
-        log.info("loaded total_rows=%d quarantined_rows=%d", rows, loader.quarantined_rows)
+        log.info(
+            "loaded total_rows=%d without_consent=%d quarantined_rows=%d",
+            rows,
+            loader.rows_without_consent,
+            loader.quarantined_rows,
+        )
         return {
             "rows": rows,
+            "without_consent": loader.rows_without_consent,
             "quarantined_rows": loader.quarantined_rows,
             "quarantine_files": loader.quarantine_files,
         }
 
     # ---------- 5) refunds: Postgres -> ClickHouse --------------------
     @task(on_failure_callback=_alert_on_failure)
-    def load_refunds() -> int:
+    def load_refunds(_personal: dict) -> int:
         from app import clickhouse, refunds
         from app.settings import get_settings
 
@@ -408,11 +442,12 @@ def cashback_daily_etl() -> None:
         return summary
 
     # ---------- DAG wiring -------------------------------------------
+    personal = sync_personal_data()
     lag = check_kafka_lag()
     manifest = extract_transactions(lag)
     cleansed = validate_and_cleanse(manifest)
-    loaded = load_to_clickhouse(cleansed)
-    refunds_loaded = load_refunds()
+    loaded = load_to_clickhouse(cleansed, personal)
+    refunds_loaded = load_refunds(personal)
     update_rfm_scores(compute_rfm_features(loaded, refunds_loaded))
     rank_categories(loaded, refunds_loaded)
     measure_campaign_effect(loaded, refunds_loaded)
