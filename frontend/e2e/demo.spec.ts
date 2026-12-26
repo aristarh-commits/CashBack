@@ -247,10 +247,28 @@ test('операции: в демо ничего не выполняется, а
   await expect(page.locator('aside').getByText('Операции')).toBeVisible();
 });
 
+test('клиенты: в демо один клиент, поддержка видит только его карточку', async () => {
+  await page.locator('header').getByText('Аристарх').click();
+  await page.getByText('Елена Морозова').first().click();
+  // Дашборд поддержке закрыт — открывается единственная её страница.
+  await expect(page.locator('header').getByText('Клиенты')).toBeVisible();
+  await expect(page.locator('aside nav button, aside button')).toHaveText(['Клиенты']);
+  const number = page.getByPlaceholder(/В демо есть один клиент/);
+  await number.fill('client-1');
+  await number.press('Enter');
+  await expect(page.getByText('Клиента с номером «client-1» нет')).toBeVisible();
+  await number.fill('client-10412');
+  await page.getByRole('button', { name: 'Найти' }).click();
+  await expect(page.getByTestId('customer-refusals').getByText('Предложение принято после покупки')).toBeVisible();
+  await page.locator('header').getByText('Елена').click();
+  await page.getByText('Аристарх').first().click();
+  await expect(page.locator('aside').getByText('Операции')).toBeVisible();
+});
+
 test('администратор назначает любую роль и правит матрицу прав (как до этапа B)', async () => {
   await page.locator('aside >> text=Пользователи').first().click();
   const analystRow = page.locator('tr', { hasText: 'd.ivanov@bank.ru' });
-  await expect(analystRow.locator('select option')).toHaveText(['Администратор', 'Маркетолог', 'Аналитик']);
+  await expect(analystRow.locator('select option')).toHaveText(['Администратор', 'Маркетолог', 'Аналитик', 'Поддержка']);
   await page.getByRole('button', { name: /Добавить/ }).click();
   await expect(page.getByText('Администратор', { exact: true }).last()).toBeVisible();
   await page.getByRole('button', { name: 'Отмена' }).click();

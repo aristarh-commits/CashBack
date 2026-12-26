@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional
 
@@ -513,7 +513,7 @@ class ABAssignmentResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Auth / admin users (фаза 15)
 # ---------------------------------------------------------------------------
-_ADMIN_ROLES = {"ADMIN", "MARKETER", "ANALYST"}
+_ADMIN_ROLES = {"ADMIN", "MARKETER", "ANALYST", "SUPPORT"}
 _BCRYPT_MAX_BYTES = 72
 
 
@@ -860,3 +860,83 @@ class SkippedOperation(BaseModel):
 class OperationRequestsCreated(BaseModel):
     requests: list[OperationRequest]
     skipped: list[SkippedOperation]
+
+
+# ---------------------------------------------------------------------------
+# Карточка клиента (GET /customers/card)
+# ---------------------------------------------------------------------------
+class CustomerMoney(BaseModel):
+    pending: Decimal  # начислено, ждёт выплаты
+    paid: Decimal  # выплачено за всё время
+    refund_debt: Decimal  # удержат из следующих выплат после возвратов
+
+
+class CustomerAccrual(BaseModel):
+    transaction_id: str
+    campaign_name: str
+    mcc_code: str
+    amount: Decimal
+    cashback: Decimal  # после возвратов
+    # CANCELLED — покупку вернули целиком.
+    status: Literal["PENDING", "PAID", "CANCELLED"]
+    purchased_at: datetime
+    payout_date: date | None = None  # когда выплатят (PENDING) или выплатили (PAID)
+    paid_amount: Decimal | None = None  # выплачено больше положенного: был возврат
+    refunded_amount: Decimal
+    refunded_cashback: Decimal
+    last_refund_at: datetime | None = None
+
+
+class CustomerRefusal(BaseModel):
+    transaction_id: str
+    campaign_name: str | None = None
+    mcc_code: str
+    amount: Decimal
+    purchased_at: datetime
+    code: str
+    reason: str
+    causes: list[str]  # для not_eligible: какие условия не выполнены
+
+
+class CustomerWaiting(BaseModel):
+    """Покупка, которую разбирают на странице «Операции»."""
+
+    kind: Literal["unpaid", "dead_letter"]
+    transaction_id: str | None = None
+    since: datetime
+
+
+class CustomerOffer(BaseModel):
+    recommendation_id: uuid.UUID
+    campaign_name: str
+    mcc_code: str
+    cashback_rate: Decimal
+    status: Literal["PENDING", "ACCEPTED", "DECLINED", "EXPIRED", "SNOOZE"]
+    offered_at: datetime
+    responded_at: datetime | None = None
+    expires_at: datetime
+    used_by: str | None = None  # покупка, на которую предложение потрачено
+
+
+class CustomerCampaign(BaseModel):
+    campaign_id: uuid.UUID
+    name: str
+    causes: list[str]  # пусто — кампания клиенту положена
+
+
+class CustomerCard(BaseModel):
+    user_id: uuid.UUID
+    external_id: str
+    segment: str | None = None
+    rfm_score: int | None = None
+    registered_at: datetime
+    consent: Literal["GRANTED", "REVOKED", "PENDING"] | None = None
+    consent_at: datetime | None = None
+    excluded_mcc: list[str]
+    money: CustomerMoney
+    rows_shown: int  # предел каждого списка ниже
+    accruals: list[CustomerAccrual]
+    refusals: list[CustomerRefusal]
+    waiting: list[CustomerWaiting]
+    offers: list[CustomerOffer]
+    campaigns: list[CustomerCampaign]

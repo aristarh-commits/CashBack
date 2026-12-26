@@ -153,6 +153,25 @@ unknown `recommendation_id`), `offer_not_accepted`,
 `daily_limit_reached`, `budget_exhausted`, `duplicate`; listener outcomes add
 `no_offer`, `legacy_offer`, `bad_offer`, `dead_lettered`.
 
+### Refusals are kept (migration 030)
+
+Support has to tell a customer why a purchase brought no cashback, and the
+reason used to live only in the service log. The listener writes every refused
+purchase to `accrual_refusals`: the outcome above and, for `not_eligible`, which
+conditions failed (`campaign_refusals(...)`, the same twelve conditions as
+`eligible_campaigns`; a test keeps the two equal). `GET /customers/card` shows
+them next to the offers and accruals.
+
+* **Not stored:** `no_offer` — that is nearly every purchase of the bank — and
+  `duplicate`, which is already paid.
+* **The first reason stays** (`ON CONFLICT DO NOTHING`): a replay a week later may
+  find the campaign paused, which explains nothing.
+* **A separate transaction after the decision.** The table is an explanation, not
+  a part of the ledger. If the write fails, the message is retried like any other
+  failure; the decision is repeated and stays a refusal or pays.
+* **No foreign keys:** a purchase must not be dead-lettered because its
+  explanation refers to something that is gone.
+
 ### Late purchases (migration 012)
 
 A purchase made in time must be paid however late it is processed (consumer
@@ -594,10 +613,12 @@ PAID.
 * `docs/AUDIT.md` — B21–B26, B38, B39, B45; stage C contract.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
-  `013_unpaid_purchases.py`, `014_dead_letters_closed.py`, `023_operations.py`;
+  `013_unpaid_purchases.py`, `014_dead_letters_closed.py`, `023_operations.py`,
+  `030_customer_card.py`;
   `services/etl/app/reconcile.py`, `services/etl/app/quarantine.py`,
   `services/transaction_listener/app/unpaid.py`, `app/dlq.py`, `app/operations.py`;
-  `services/campaign_manager/app/api/operations.py`, `services/etl/app/operations.py`.
+  `services/campaign_manager/app/api/operations.py`, `app/api/customers.py`,
+  `services/etl/app/operations.py`.
 * `services/transaction_listener/app/accrual/engine.py`, `app/listener.py`, `app/outbox.py`, `app/main.py`.
 * `services/campaign_manager/app/api/campaigns.py`, `app/scheduling.py`,
   `app/api/ml_limits.py`, `app/fsm.py`.

@@ -454,7 +454,7 @@ def test_all_steps_succeed_and_summary_matches_stores(stores):
     assert c["users"] == 40 and c["consents"] == 40
     assert c["users_without_consent"] == 0 and c["duplicate_consents"] == 0
     assert c["campaigns_active"] == 7
-    assert c["admin_users"] == 3  # admin@ из миграции + 2 демо
+    assert c["admin_users"] == 4  # admin@ из миграции + 3 демо
     assert c["transactions"] == c["tx_ids"] == 400 and c["tx_users"] == 40
     assert c["rfm"] == 40 and c["redis_features"] == 40
     assert c["ab_experiments"] == 2 and c["ab_assignments"] == 40
@@ -467,7 +467,7 @@ def test_all_steps_succeed_and_summary_matches_stores(stores):
     # Каждая цифра сводки — то, что реально лежит в хранилищах.
     assert _num(run, "2/7", USERS_RE) == ["40", "40", "40"]
     assert _num(run, "1/7", CAMPAIGNS_RE) == ["7", "7", "ACTIVE 7", "7"]
-    assert _num(run, "2b/7", r"\+(\d+) демо-логинов") == ["2"]
+    assert _num(run, "2b/7", r"\+(\d+) демо-логинов") == ["3"]
     assert _num(run, "3/7", r"\+(\d+) строк в transactions_raw") == ["400"]
     assert _num(run, "4/7", r"(\d+) строк в user_rfm_features") == ["40"]
     by_score = [
@@ -1109,7 +1109,7 @@ def test_rerun_adds_missing_consents_but_keeps_revoked(stores):
 # ---------------------------------------------------------------------------
 # B20: пароли демо-логинов админ-панели
 # ---------------------------------------------------------------------------
-DEMO_LOGINS = ("m.sokolova@bank.ru", "d.ivanov@bank.ru")
+DEMO_LOGINS = ("m.sokolova@bank.ru", "d.ivanov@bank.ru", "e.morozova@bank.ru")
 # Что ставил сидер до stage B: пароль = роль (marketer / analyst), хэши
 # были в репозитории — ими знают войти все.
 LEGACY_LOGIN_HASHES = {
@@ -1144,11 +1144,11 @@ def test_demo_logins_get_demo_users_password(stores):
     run = _run_seeder(stores, "--users", "5", "--tx-per-user", "1", demo_password=DEMO_PASSWORD)
 
     assert run.rc == 0, run.log
-    assert _num(run, "2b/7", LOGINS_RE) == ["2", "0"]
+    assert _num(run, "2b/7", LOGINS_RE) == ["3", "0"]
     assert run.steps["2b/7"][1].endswith("пароль — DEMO_USERS_PASSWORD"), run.log
     # Пароль оператора не попадает в вывод (CI-логи, терминал).
     assert DEMO_PASSWORD not in run.out + run.err
-    for email, public in zip(DEMO_LOGINS, ("marketer", "analyst"), strict=True):
+    for email, public in zip(DEMO_LOGINS, ("marketer", "analyst", "support"), strict=True):
         assert _password_ok(stores, email, DEMO_PASSWORD), email
         assert not _password_ok(stores, email, public), email
         assert _login_row(stores, email)[0] not in LEGACY_LOGIN_HASHES.values()
@@ -1184,7 +1184,7 @@ def test_demo_logins_without_password_get_a_random_one_shown_in_summary(stores):
     run = _run_seeder(stores, "--users", "5", "--tx-per-user", "1")
 
     assert run.rc == 0, run.log
-    assert _num(run, "2b/7", LOGINS_RE) == ["2", "0"]
+    assert _num(run, "2b/7", LOGINS_RE) == ["3", "0"]
     (password,) = _num(run, "2b/7", RANDOM_PASSWORD_RE)
     assert len(password) >= 16
     assert all(_password_ok(stores, email, password) for email in DEMO_LOGINS)
@@ -1215,7 +1215,7 @@ def test_legacy_public_demo_password_is_replaced_other_logins_untouched(stores):
     run = _run_seeder(stores, "--users", "5", "--tx-per-user", "1", demo_password=DEMO_PASSWORD)
 
     assert run.rc == 0, run.log
-    assert _num(run, "2b/7", LOGINS_RE) == ["0", "1"]
+    assert _num(run, "2b/7", LOGINS_RE) == ["1", "1"]
     pw_hash, version, changed_at = _login_row(stores, DEMO_LOGINS[0])
     assert pw_hash != LEGACY_LOGIN_HASHES[DEMO_LOGINS[0]]
     assert _password_ok(stores, DEMO_LOGINS[0], DEMO_PASSWORD)

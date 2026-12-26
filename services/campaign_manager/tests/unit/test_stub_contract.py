@@ -21,6 +21,7 @@ from app.schemas import (
     CampaignResponse,
     CampaignStats,
     ChannelStats,
+    CustomerCard,
     DailyTrendResponse,
     FunnelResponse,
     KpiResponse,
@@ -148,3 +149,7 @@ def test_sse_token_matches_sse_token_response(stub):
     payload = stub.sse_token_response("sse-token")
     assert SseTokenResponse.model_validate(payload).model_dump() == payload
     assert payload["expires_in"] == 60
+
+
+def test_customer_card_matches_its_schema(stub):
+    CustomerCard.model_validate(stub.CUSTOMER_CARD)

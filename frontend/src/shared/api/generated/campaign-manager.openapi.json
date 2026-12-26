@@ -1762,6 +1762,451 @@
         "title": "CohortRetentionCell",
         "type": "object"
       },
+      "CustomerAccrual": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "campaign_name": {
+            "title": "Campaign Name",
+            "type": "string"
+          },
+          "cashback": {
+            "title": "Cashback",
+            "type": "string"
+          },
+          "last_refund_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Refund At"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "paid_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid Amount"
+          },
+          "payout_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payout Date"
+          },
+          "purchased_at": {
+            "format": "date-time",
+            "title": "Purchased At",
+            "type": "string"
+          },
+          "refunded_amount": {
+            "title": "Refunded Amount",
+            "type": "string"
+          },
+          "refunded_cashback": {
+            "title": "Refunded Cashback",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "PAID",
+              "CANCELLED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "campaign_name",
+          "mcc_code",
+          "amount",
+          "cashback",
+          "status",
+          "purchased_at",
+          "refunded_amount",
+          "refunded_cashback"
+        ],
+        "title": "CustomerAccrual",
+        "type": "object"
+      },
+      "CustomerCampaign": {
+        "properties": {
+          "campaign_id": {
+            "format": "uuid",
+            "title": "Campaign Id",
+            "type": "string"
+          },
+          "causes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Causes",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign_id",
+          "name",
+          "causes"
+        ],
+        "title": "CustomerCampaign",
+        "type": "object"
+      },
+      "CustomerCard": {
+        "properties": {
+          "accruals": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerAccrual"
+            },
+            "title": "Accruals",
+            "type": "array"
+          },
+          "campaigns": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerCampaign"
+            },
+            "title": "Campaigns",
+            "type": "array"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "GRANTED",
+                  "REVOKED",
+                  "PENDING"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent"
+          },
+          "consent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent At"
+          },
+          "excluded_mcc": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Excluded Mcc",
+            "type": "array"
+          },
+          "external_id": {
+            "title": "External Id",
+            "type": "string"
+          },
+          "money": {
+            "$ref": "#/components/schemas/CustomerMoney"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerOffer"
+            },
+            "title": "Offers",
+            "type": "array"
+          },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerRefusal"
+            },
+            "title": "Refusals",
+            "type": "array"
+          },
+          "registered_at": {
+            "format": "date-time",
+            "title": "Registered At",
+            "type": "string"
+          },
+          "rfm_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rfm Score"
+          },
+          "rows_shown": {
+            "title": "Rows Shown",
+            "type": "integer"
+          },
+          "segment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerWaiting"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "user_id",
+          "external_id",
+          "registered_at",
+          "excluded_mcc",
+          "money",
+          "rows_shown",
+          "accruals",
+          "refusals",
+          "waiting",
+          "offers",
+          "campaigns"
+        ],
+        "title": "CustomerCard",
+        "type": "object"
+      },
+      "CustomerMoney": {
+        "properties": {
+          "paid": {
+            "title": "Paid",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "string"
+          },
+          "refund_debt": {
+            "title": "Refund Debt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pending",
+          "paid",
+          "refund_debt"
+        ],
+        "title": "CustomerMoney",
+        "type": "object"
+      },
+      "CustomerOffer": {
+        "properties": {
+          "campaign_name": {
+            "title": "Campaign Name",
+            "type": "string"
+          },
+          "cashback_rate": {
+            "title": "Cashback Rate",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "offered_at": {
+            "format": "date-time",
+            "title": "Offered At",
+            "type": "string"
+          },
+          "recommendation_id": {
+            "format": "uuid",
+            "title": "Recommendation Id",
+            "type": "string"
+          },
+          "responded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responded At"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "ACCEPTED",
+              "DECLINED",
+              "EXPIRED",
+              "SNOOZE"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used By"
+          }
+        },
+        "required": [
+          "recommendation_id",
+          "campaign_name",
+          "mcc_code",
+          "cashback_rate",
+          "status",
+          "offered_at",
+          "expires_at"
+        ],
+        "title": "CustomerOffer",
+        "type": "object"
+      },
+      "CustomerRefusal": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "campaign_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Name"
+          },
+          "causes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Causes",
+            "type": "array"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "purchased_at": {
+            "format": "date-time",
+            "title": "Purchased At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "mcc_code",
+          "amount",
+          "purchased_at",
+          "code",
+          "reason",
+          "causes"
+        ],
+        "title": "CustomerRefusal",
+        "type": "object"
+      },
+      "CustomerWaiting": {
+        "description": "Покупка, которую разбирают на странице «Операции».",
+        "properties": {
+          "kind": {
+            "enum": [
+              "unpaid",
+              "dead_letter"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "transaction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Id"
+          }
+        },
+        "required": [
+          "kind",
+          "since"
+        ],
+        "title": "CustomerWaiting",
+        "type": "object"
+      },
       "DailyTrendPoint": {
         "properties": {
           "accepted": {
@@ -4783,6 +5228,55 @@
         ]
       }
     },
+    "/customers/card": {
+      "get": {
+        "operationId": "customer_card_customers_card_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Number",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerCard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Customer Card",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
     "/events/stream": {
       "get": {
         "operationId": "stream_events_stream_get",
@@ -5625,7 +6119,7 @@
             "name": "role",
             "required": true,
             "schema": {
-              "pattern": "^(ADMIN|MARKETER|ANALYST)$",
+              "pattern": "^(ADMIN|MARKETER|ANALYST|SUPPORT)$",
               "title": "Role",
               "type": "string"
             }

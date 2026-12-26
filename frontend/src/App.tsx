@@ -13,6 +13,7 @@ import Dashboard from "./components/cashback/pages/Dashboard";
 import Campaigns from "./components/cashback/pages/Campaigns";
 import Analytics from "./components/cashback/pages/Analytics";
 import Experiments from "./components/cashback/pages/Experiments";
+import Customers from "./components/cashback/pages/Customers";
 import Operations from "./components/cashback/pages/Operations";
 import Explanations from "./components/cashback/pages/Explanations";
 import MlLimits from "./components/cashback/pages/MlLimits";
@@ -59,6 +60,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   experiments:  { title: "A/B-эксперименты",     subtitle: "Двухпропорционный z-тест: control vs treatment" },
   explanations: { title: "ML-объяснения",        subtitle: "SHAP-разбор рекомендаций для каждого клиента" },
   ml_limits:    { title: "ML-лимиты",            subtitle: "Максимальные ставки кэшбэка для ML-рекомендаций по сегментам" },
+  customers:    { title: "Клиенты",              subtitle: "Почему клиенту не пришёл кэшбэк" },
   operations:   { title: "Операции",             subtitle: "Покупки, которые ждут решения, и ночные задачи" },
   users:        { title: "Пользователи",         subtitle: "Управление доступом и ролями" },
 };
@@ -124,12 +126,17 @@ const PAGE_PERMS: Record<string, string> = {
   experiments: "analytics",
   explanations: "analytics",
   ml_limits: "users",
+  customers: "customers",
   users: "users",
 };
 
 /** «Операции» — роль ADMIN, а не право из матрицы. */
 const canOpen = (page: string, role: Role): boolean =>
   page === "operations" ? role === "admin" : PERMISSIONS[role][PAGE_PERMS[page]];
+
+/** Куда попадает после входа тот, кому закрыт дашборд (поддержка). */
+const firstPage = (perms: Permissions): string =>
+  Object.keys(PAGE_PERMS).find(page => perms[PAGE_PERMS[page]]) ?? "dashboard";
 
 // Демо-режим: тот же признак, что starts_in_future бэкенда — старт (полночь
 // UTC дня startDate) ещё не наступил.
@@ -139,7 +146,7 @@ function startsInFuture(c: { startDate?: string }): boolean {
 
 // ── Layout ─────────────────────────────────────────────────────────────────────
 function AppContent() {
-  const [page, setPage] = useState("dashboard");
+  const [chosenPage, setPage] = useState("dashboard");
   const [demoUser, setDemoUser] = useState<UserRecord>(USERS[0]);
   const [localCampaigns, setLocalCampaigns] = useState<UiCampaign[]>(INITIAL_CAMPAIGNS);
   // «Показать архив» на странице кампаний (B24): в live — include_archived=true.
@@ -204,7 +211,7 @@ function AppContent() {
   const session = health.campaigns && authed && !mustChangePassword;
   const livePerms: Permissions = authUser?.permissions ?? {};
   const canManageUsers = session && !!livePerms.users;
-  const liveQ = useLiveCampaigns(session, showArchived);
+  const liveQ = useLiveCampaigns(session && !!livePerms.campaigns_view, showArchived);
   const ops = useCampaignOps();
   const adminUsers = useAdminUsers(canManageUsers);
   const mlLimits = useMlLimits(session && !!livePerms.analytics);
@@ -347,7 +354,7 @@ function AppContent() {
 
   function handleUserSwitch(user: UserRecord) {
     setDemoUser(user);
-    if (!canOpen(page, user.role)) setPage("dashboard");
+    if (!canOpen(chosenPage, user.role)) setPage("dashboard");
   }
 
   // Ops страницы «Пользователи»: в live — /auth/users (право users; правила
@@ -397,6 +404,7 @@ function AppContent() {
             admin: rolePerms.query.data.ADMIN,
             marketer: rolePerms.query.data.MARKETER,
             analyst: rolePerms.query.data.ANALYST,
+            support: rolePerms.query.data.SUPPORT,
           } : null,
           toggle: async (uiRole, key, next) => {
             try {
@@ -446,6 +454,8 @@ function AppContent() {
     },
   } : null;
 
+  const page = !currentUser.perms.dashboard && chosenPage === "dashboard"
+    ? firstPage(currentUser.perms) : chosenPage;
   const pageTitle = PAGE_TITLES[page] ?? { title: "CashBack Admin", subtitle: "" };
   const topBarProps = {
     ...pageTitle,
@@ -482,6 +492,7 @@ function AppContent() {
         {page === "ml_limits"    && (
           <MlLimits currentUser={currentUser} liveLimits={liveLimits} />
         )}
+        {page === "customers" && <Customers isLive={isLive} />}
         {page === "operations" && currentUser.role === "admin" && <Operations isLive={isLive} />}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.

@@ -203,6 +203,10 @@ class FakeEngine:
     lookups: list[dict] = field(default_factory=list)
     refunds: list[dict] = field(default_factory=list)
     refund_outcome: str = "refund_applied"
+    refusals: list[dict] = field(default_factory=list)
+
+    async def record_refusal(self, **kwargs: Any) -> None:
+        self.refusals.append(kwargs)
 
     async def refund(self, **kwargs: Any) -> str:
         self.refunds.append(kwargs)
@@ -429,6 +433,10 @@ async def test_purchase_without_a_usable_offer_is_not_accrued(offers, outcome):
     lst, consumer = make([msg(0, 0)], engine=engine, redis=FakeRedis(offers))
 
     assert await lst.process(TOPIC, consumer.records[TP0][0].value) == outcome
+    # No offer — nothing to explain; an unusable one is recorded without its ids.
+    assert [(r["reason"], r["campaign_id"], r["recommendation_id"]) for r in engine.refusals] == (
+        [] if outcome == "no_offer" else [(outcome, None, None)]
+    )
     assert await one_batch(lst, consumer)
     assert engine.calls == []
     assert consumer.commits == [{TP0: 1}]
@@ -480,6 +488,7 @@ async def test_purchase_older_than_the_offer_in_the_key_is_paid_by_the_previous_
         (REC, CAMPAIGN),
         previous,
     ]
+    assert engine.refusals == []
 
 
 async def test_purchase_before_the_first_accept_stays_unpaid():
@@ -488,6 +497,7 @@ async def test_purchase_before_the_first_accept_stays_unpaid():
 
     assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "accepted_after_purchase"
     assert len(engine.lookups) == 1 and len(engine.calls) == 1
+    assert [r["reason"] for r in engine.refusals] == ["accepted_after_purchase"]
 
 
 async def test_purchase_dated_in_the_future_is_set_aside():
@@ -529,10 +539,42 @@ async def test_failed_lookup_is_retried_not_committed():
     assert consumer.commits == [] and consumer.seeks == [(TP0, 0)]
 
 
-async def test_skip_reason_of_the_engine_is_the_outcome():
-    engine = FakeEngine([AccrualResult(skipped_reason="daily_limit_reached")])
+async def test_refusal_of_the_engine_is_the_outcome_and_is_kept_for_support():
+    skipped = AccrualResult(skipped_reason="not_eligible", metadata={"causes": ["consent"]})
+    engine = FakeEngine([skipped])
+    purchase = event(transaction_date=_made(5))
+    lst, consumer = make([msg(0, 0, purchase)], engine=engine)
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "not_eligible"
+    [refusal] = engine.refusals
+    assert refusal == {
+        "transaction_id": purchase["transaction_id"],
+        "user_id": USER,
+        "campaign_id": CAMPAIGN,
+        "recommendation_id": REC,
+        "mcc": "5411",
+        "amount": Decimal(purchase["amount"]),
+        "transaction_at": datetime.fromisoformat(purchase["transaction_date"]),
+        "reason": "not_eligible",
+        "causes": ["consent"],
+    }
+
+
+async def test_purchase_that_is_already_paid_is_not_a_refusal():
+    engine = FakeEngine([AccrualResult(skipped_reason="duplicate")])
     lst, consumer = make([msg(0, 0)], engine=engine)
-    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "daily_limit_reached"
+    assert await lst.process(TOPIC, consumer.records[TP0][0].value) == "duplicate"
+    assert engine.refusals == []
+
+
+async def test_refusal_that_cannot_be_written_is_retried():
+    class Down(FakeEngine):
+        async def record_refusal(self, **kwargs: Any) -> None:
+            raise retryable_db_error("08006")
+
+    engine = Down([AccrualResult(skipped_reason="offer_expired")])
+    lst, consumer = make([msg(0, 0)], engine=engine)
+    assert await one_batch(lst, consumer) is False
+    assert consumer.commits == [] and consumer.seeks == [(TP0, 0)]
 
 
 # ---------------------------------------------------------------------------

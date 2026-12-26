@@ -45,3 +45,13 @@ export function effectSummary(effect?: UiEffect): { text: string; hint: string; 
       return { text: "—", hint: "Эффекта пока нет: кампания не запускалась", proven: false };
   }
 }
+
+export const money = (value: string | number) =>
+  `${Number(value).toLocaleString("ru", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
+export const when = (iso: string) => new Date(iso).toLocaleString("ru", {
+  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+});
+
+// Мелкие подписи и номера в таблицах.
+export const muted = { fontSize: 11, color: "#8896a8", marginTop: 3 };
+export const code = { ...muted, fontFamily: "'JetBrains Mono', monospace", overflowWrap: "anywhere" as const };

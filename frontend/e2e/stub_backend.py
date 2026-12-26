@@ -422,14 +422,15 @@ RECOMMENDATION = {
 # Матрица прав ролей (фаза 26), uppercase-ключи.
 _PERM_ALL = {"dashboard": True, "campaigns_view": True, "campaigns_create": True,
              "campaigns_edit": True, "campaigns_delete": True, "analytics": True,
-             "users": True}
+             "customers": True, "users": True}
 ROLE_PERMISSIONS = {
     "ADMIN": dict(_PERM_ALL),
     "MARKETER": {**_PERM_ALL, "campaigns_delete": False, "analytics": False,
-                 "users": False},
+                 "customers": False, "users": False},
     "ANALYST": {"dashboard": True, "campaigns_view": True, "campaigns_create": False,
                 "campaigns_edit": False, "campaigns_delete": False, "analytics": True,
-                "users": False},
+                "customers": False, "users": False},
+    "SUPPORT": {**dict.fromkeys(_PERM_ALL, False), "customers": True},
 }
 
 # Ростер клиентов для левой панели ML-объяснений (фаза 25).
@@ -537,6 +538,10 @@ ADMIN_USERS = [
      "role": "ANALYST", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
      "must_change_password": False,
      "_password": "Analyst-e2e-Passw0rd", "_ver": 0},
+    {"user_id": str(uuid.uuid4()), "email": "e.morozova@bank.ru", "full_name": "Елена Морозова",
+     "role": "SUPPORT", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
+     "must_change_password": False,
+     "_password": "Support-e2e-Passw0rd", "_ver": 0},
     {"user_id": str(uuid.uuid4()), "email": "bootstrap@bank.ru", "full_name": "Временный Администратор",
      "role": "ADMIN", "is_active": True, "created_at": iso(NOW), "last_login_at": None,
      "must_change_password": True,
@@ -588,6 +593,44 @@ CONTROL = {"refresh_delay_ms": 0, "session_store_down": False, "sse_stats_event"
            # Аналитика (B10/B50): эндпоинты (kpis, funnel, …), которые отвечают
            # 500, и те, что отдают «пусто» — UI должен различать эти случаи.
            "analytics_fail": [], "analytics_empty": []}
+# ── Карточка клиента: то же, что отдаёт app/api/customers.py.
+CUSTOMER_CARD = {
+    "user_id": "11111111-2222-3333-4444-555555555555", "external_id": "client-777",
+    "segment": "Премиум", "rfm_score": 4, "registered_at": "2025-03-01T09:00:00Z",
+    "consent": "REVOKED", "consent_at": "2026-12-18T12:00:00Z", "excluded_mcc": ["5812"],
+    "money": {"pending": "75.00", "paid": "120.00", "refund_debt": "40.00"}, "rows_shown": 50,
+    "accruals": [
+        {"transaction_id": "tx-pending", "campaign_name": "Супермаркеты 5% (live)",
+         "mcc_code": "5411", "amount": "1500.00", "cashback": "75.00", "status": "PENDING",
+         "purchased_at": "2026-12-10T10:00:00Z", "payout_date": "2027-01-01", "paid_amount": None,
+         "refunded_amount": "0.00", "refunded_cashback": "0.00", "last_refund_at": None},
+        {"transaction_id": "tx-returned", "campaign_name": "Супермаркеты 5% (live)",
+         "mcc_code": "5411", "amount": "800.00", "cashback": "0.00", "status": "CANCELLED",
+         "purchased_at": "2026-11-10T10:00:00Z", "payout_date": None, "paid_amount": "40.00",
+         "refunded_amount": "800.00", "refunded_cashback": "40.00",
+         "last_refund_at": "2026-12-05T10:00:00Z"},
+    ],
+    "refusals": [
+        {"transaction_id": "tx-refused", "campaign_name": "Супермаркеты 5% (live)",
+         "mcc_code": "5411", "amount": "2300.00", "purchased_at": "2026-12-19T10:00:00Z",
+         "code": "not_eligible", "reason": "Кампания не подходила клиенту",
+         "causes": ["нет согласия на персональные предложения"]},
+    ],
+    "waiting": [
+        {"kind": "dead_letter", "transaction_id": "tx-dead", "since": "2026-12-20T10:00:00Z"},
+    ],
+    "offers": [
+        {"recommendation_id": str(uuid.uuid4()), "campaign_name": "Супермаркеты 5% (live)",
+         "mcc_code": "5411", "cashback_rate": "5.00", "status": "ACCEPTED",
+         "offered_at": "2026-12-09T10:00:00Z", "responded_at": "2026-12-09T11:00:00Z",
+         "expires_at": "2026-12-16T10:00:00Z", "used_by": "tx-pending"},
+    ],
+    "campaigns": [
+        {"campaign_id": str(uuid.uuid4()), "name": "Супермаркеты 5% (live)",
+         "causes": ["нет согласия на персональные предложения"]},
+    ],
+}
+
 # ── Операции: то же, что отдаёт app/api/operations.py. Исполнителя (сервис
 # начислений, DAG) изображает следующий GET: просьба готова ко второму опросу.
 _AT = "2026-12-20T10:00:00Z"
@@ -820,13 +863,14 @@ ROUTE_REQUIREMENTS = [
     ("PATCH", rf"/experiments/{_UUID}/status", "campaigns_edit"),
     ("POST", rf"/experiments/{_UUID}/assign/[^/]+", "campaigns_edit"),
     ("PUT", r"/ml-limits", ADMIN_ROLE),
+    ("GET", r"/customers/card", "customers"),
     ("GET", r"/operations", ADMIN_ROLE),
     ("POST", r"/operations/requests", ADMIN_ROLE),
     ("GET", r"/auth/users", "users"),
     ("POST", r"/auth/users", "users"),
     ("PATCH", rf"/auth/users/{_UUID}", "users"),
     ("GET", r"/roles/permissions", "users"),
-    ("PATCH", r"/roles/(ADMIN|MARKETER|ANALYST)/permissions", ADMIN_ROLE),
+    ("PATCH", r"/roles/(ADMIN|MARKETER|ANALYST|SUPPORT)/permissions", ADMIN_ROLE),
 ]
 
 
@@ -951,6 +995,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._explain(m.group(1))
         if p == "/ml-limits":
             return self._send(200, ML_LIMITS)
+        if p == "/customers/card":
+            number = (q.get("number") or [""])[0].strip()
+            if number not in (CUSTOMER_CARD["external_id"], CUSTOMER_CARD["user_id"]):
+                return self._send(404, {"detail": "customer not found"})
+            return self._send(200, CUSTOMER_CARD)
         if p == "/operations":
             return self._operations()
         m = re.fullmatch(r"/analytics/([a-z-]+)", p)
@@ -1396,7 +1445,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         p, q, actor = gated
         # Фаза 26: PATCH /roles/{role}/permissions (только ADMIN, §4).
-        mrole = re.fullmatch(r"/roles/(ADMIN|MARKETER|ANALYST)/permissions", p)
+        mrole = re.fullmatch(r"/roles/(ADMIN|MARKETER|ANALYST|SUPPORT)/permissions", p)
         if mrole:
             role = mrole.group(1)
             if role == "ADMIN":
@@ -1544,7 +1593,7 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("bump_token_version") or "role" in body or "is_active" in body:
                 bump_token_version(user)
             return self._send(200, public_user(user))
-        m = re.fullmatch(r"/__stub/role-permissions/(MARKETER|ANALYST)", path)
+        m = re.fullmatch(r"/__stub/role-permissions/(MARKETER|ANALYST|SUPPORT)", path)
         if method == "POST" and m:
             ROLE_PERMISSIONS[m.group(1)].update({k: bool(v) for k, v in body.items()})
             return self._send(200, ROLE_PERMISSIONS[m.group(1)])

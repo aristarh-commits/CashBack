@@ -9,7 +9,7 @@ export interface UserRecord {
   id: number;
   name: string;
   email: string;
-  role: "admin" | "marketer" | "analyst";
+  role: "admin" | "marketer" | "analyst" | "support";
   avatar: string;
   lastLogin: string;
 }
@@ -21,16 +21,18 @@ export const USERS: UserRecord[] = [
   { id: 4, name: "Ольга Новикова",    email: "o.novikova@bank.ru",  role: "marketer",   avatar: "ОН", lastLogin: "30.04.2026 14:20" },
   { id: 5, name: "Сергей Козлов",     email: "s.kozlov@bank.ru",    role: "analyst",    avatar: "СК", lastLogin: "29.04.2026 11:05" },
   { id: 6, name: "Наталья Лебедева",  email: "n.lebedeva@bank.ru",  role: "marketer",   avatar: "НЛ", lastLogin: "28.04.2026 16:50" },
+  { id: 7, name: "Елена Морозова",   email: "e.morozova@bank.ru",  role: "support",    avatar: "ЕМ", lastLogin: "28.04.2026 10:31" },
 ];
 
 export const ROLE_LABELS: Record<UserRecord["role"], string> = {
-  admin: "Администратор", marketer: "Маркетолог", analyst: "Аналитик",
+  admin: "Администратор", marketer: "Маркетолог", analyst: "Аналитик", support: "Поддержка",
 };
 
 export const PERMISSIONS: Record<UserRecord["role"], Record<string, boolean>> = {
-  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: true,  analytics: true,  users: true  },
-  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: false, analytics: false, users: false },
-  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_delete: false, analytics: true,  users: false },
+  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: true,  analytics: true,  customers: true,  users: true  },
+  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_delete: false, analytics: false, customers: false, users: false },
+  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_delete: false, analytics: true,  customers: false, users: false },
+  support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_delete: false, analytics: false, customers: true,  users: false },
 };
 
 // Иконки — имена Lucide (фаза 27), совпадают с reference_data.py.

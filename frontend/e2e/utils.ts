@@ -16,6 +16,7 @@ export const SIDEBAR_PAGES: Array<[string, string]> = [
   ['experiments', 'Эксперименты'],
   ['explanations', 'ML-объяснения'],
   ['ml_limits', 'ML-лимиты'],
+  ['customers', 'Клиенты'],
   ['operations', 'Операции'],
   ['users', 'Пользователи'],
 ];
@@ -91,6 +92,7 @@ export const STUB_USERS = {
   admin:     { email: 'admin@bank.ru',      password: 'Admin-e2e-Passw0rd' },
   marketer:  { email: 'm.sokolova@bank.ru', password: 'Marketer-e2e-Passw0rd' },
   analyst:   { email: 'd.ivanov@bank.ru',   password: 'Analyst-e2e-Passw0rd' },
+  support:   { email: 'e.morozova@bank.ru', password: 'Support-e2e-Passw0rd' },
   // must_change_password=true — как bootstrap-админ без ADMIN_BOOTSTRAP_PASSWORD
   bootstrap: { email: 'bootstrap@bank.ru',  password: 'Bootstrap-tmp-0001' },
 } as const;

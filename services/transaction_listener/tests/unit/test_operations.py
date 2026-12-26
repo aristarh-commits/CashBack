@@ -28,7 +28,7 @@ def test_every_outcome_is_explained():
     engine = (APP / "accrual" / "engine.py").read_text(encoding="utf-8")
     listener = (APP / "listener.py").read_text(encoding="utf-8")
     skipped = set(re.findall(r'_skip\(\s*"([a-z_]+)"', engine))
-    returned = set(re.findall(r'return "([a-z_]+)"', engine + listener))
+    returned = set(re.findall(r'(?:return |Decision\(\s*)"([a-z_]+)"', engine + listener))
     assert {"not_eligible", "budget_exhausted"} <= skipped and "no_offer" in returned
     # raised as an error / not an outcome of processing one message
     assert skipped | returned == set(journal.OUTCOMES) | {"refund_mismatch", "dead_lettered"}

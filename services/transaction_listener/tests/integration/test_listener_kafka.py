@@ -575,6 +575,7 @@ async def test_legacy_offer_without_recommendation_id_is_not_paid(stack):
     assert await seed.accruals(campaign_id=cid) == []
     assert await seed.accruals(recommendation_id=rec_id) == []
     assert await seed.redis.get(key) is not None
+    assert [r.reason for r in await seed.refusals(user_id)] == ["legacy_offer"]
 
 
 async def test_postgres_outage_mid_batch_loses_no_accrual(stack, pg_outage):
@@ -644,6 +645,10 @@ async def test_four_listeners_twenty_purchases_never_exceed_the_daily_limit(stac
     assert len(rows) == 3
     assert sum(r.cashback_amount for r in rows) == Decimal("225.00")
     assert await seed.budget_spent(cid) == Decimal("225.00")
+    paid = {r.user_id for r in rows}
+    refusals = {o.user_id: await seed.refusals(o.user_id) for o in offers}
+    assert {uid for uid, found in refusals.items() if not found} == paid
+    assert {r.reason for found in refusals.values() for r in found} == {"daily_limit_reached"}
 
 
 async def test_purchase_processed_after_the_offer_and_the_campaign_ended_is_paid(stack):
