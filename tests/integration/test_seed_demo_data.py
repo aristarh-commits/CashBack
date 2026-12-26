@@ -883,12 +883,30 @@ def test_failed_independent_steps_give_nonzero_exit_but_later_steps_still_run(st
     ]
 
 
+def _seed_offers_for_everyone(env, *args: str) -> None:
+    """Засеять стенд, где предложение есть у каждого клиента.
+
+    Номера клиентов и кампаний случайны, и клиент может попасть в контрольную
+    группу всех своих кампаний: предложений у него нет, и следующий запуск
+    попробует снова. Поэтому второй запуск — уже без контрольных групп."""
+    first = _run_seeder(env, *args)
+    assert first.rc == 0, first.log
+    with env.pg.cursor() as cur:
+        cur.execute("UPDATE cashback_campaigns SET control_share = 0")
+    second = _run_seeder(env, *args)
+    assert second.rc == 0, second.log
+    without = (
+        "SELECT count(*) FROM users u WHERE NOT EXISTS "
+        "(SELECT 1 FROM recommendations r WHERE r.user_id = u.user_id)"
+    )
+    assert _pg_scalar(env, without) == 0, second.log
+
+
 def test_rerun_reuses_demo_campaigns_that_left_active(stores):
     """Кампанию ставят на паузу (API) и завершают (планировщик после
     end_date): повторный запуск не создаёт демо-кампании заново и не трогает
     их статус."""
-    first = _run_seeder(stores, "--users", "20", "--tx-per-user", "3")
-    assert first.rc == 0, first.log
+    _seed_offers_for_everyone(stores, "--users", "20", "--tx-per-user", "3")
     with stores.pg.cursor() as cur:
         cur.execute(
             "UPDATE cashback_campaigns SET status = 'PAUSED' " "WHERE name = 'Кэшбэк на продукты'"
@@ -943,8 +961,7 @@ def test_rerun_reuses_demo_campaigns_that_left_active(stores):
 
 
 def test_no_active_demo_campaign_fails_only_when_recommendations_are_needed(stores):
-    first = _run_seeder(stores, "--users", "10", "--tx-per-user", "2")
-    assert first.rc == 0, first.log
+    _seed_offers_for_everyone(stores, "--users", "10", "--tx-per-user", "2")
     with stores.pg.cursor() as cur:  # все демо-кампании отработали своё
         cur.execute("UPDATE cashback_campaigns SET status = 'COMPLETED'")
     recs_before = _pg_scalar(stores, "SELECT count(*) FROM recommendations")
