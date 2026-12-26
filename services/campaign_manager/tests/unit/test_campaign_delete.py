@@ -104,6 +104,7 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
         min_transaction_amount=None,
         budget_total=100,
         budget_spent=0,
+        offers_stopped=False,
         status=status,
         start_date="2026-01-01T00:00:00Z",
         end_date="2026-02-01T00:00:00Z",

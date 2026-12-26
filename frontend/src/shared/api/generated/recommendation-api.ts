@@ -117,7 +117,7 @@ export interface paths {
          *     INSERT в ``recommendations``, нет события Kafka, BRE — ``EXPLAIN_RULES``
          *     (без записей anti-fatigue/частоты в Redis), признаки — без прогрева
          *     кэша Redis. Кампании — тем же read-only запросом к
-         *     ``eligible_campaigns``, что и в боевой выдаче.
+         *     ``offerable_campaigns``, что и в боевой выдаче.
          */
         get: operations["explain_recommendations_recommendations__user_id__explain_get"];
         put?: never;

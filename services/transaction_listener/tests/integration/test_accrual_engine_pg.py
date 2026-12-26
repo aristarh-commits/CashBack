@@ -638,6 +638,20 @@ async def test_budget_is_never_overspent(env):
     assert await seed.budget_spent(cid) == Decimal("75.00")
 
 
+async def test_accepted_offers_are_paid_from_the_reserve(env):
+    """New offers stop at 90% of the budget (offerable_campaigns, migration 033);
+    the accrual spends the rest — it is kept for offers already accepted."""
+    seed, engine = env
+    cid = await seed.campaign(budget="1000")
+    async with seed.db.begin() as conn:
+        await conn.execute(
+            text("UPDATE cashback_campaigns SET budget_spent = 925 WHERE campaign_id = :c"),
+            {"c": cid},
+        )
+    assert (await _accrue(engine, await seed.accepted_offer(cid))).accrued
+    assert await seed.budget_spent(cid) == Decimal("1000.00")
+
+
 # ---------------------------------------------------------------------------
 # late purchases
 # ---------------------------------------------------------------------------

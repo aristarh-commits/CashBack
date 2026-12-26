@@ -514,8 +514,8 @@ async def test_budget_view_reports_spend_for_todays_purchases(stack):
     assert spent == Decimal("300.00")
 
 
-# ── B26: applicable = eligible_campaigns ──────────────────────────────────────
-async def test_applicable_is_exactly_eligible_campaigns(stack):
+# ── B26: applicable = offerable_campaigns ─────────────────────────────────────
+async def test_applicable_is_exactly_offerable_campaigns(stack):
     e = stack.engine
     best = await _campaign(e, segs=(), rate="7.00", mccs=("5812",))
     both = await _campaign(
@@ -528,6 +528,7 @@ async def test_applicable_is_exactly_eligible_campaigns(stack):
     await _campaign(e, archived=True)  # в архиве
     await _campaign(e, status="PAUSED")  # не ACTIVE
     await _campaign(e, budget="100", spent="100")  # бюджет исчерпан
+    await _campaign(e, budget="100", spent="90")  # остался запас для принятых
     capped = await _campaign(e, daily_limit="100")  # дневной лимит
     ok = await _user(e, segment=5, rfm=3, consents=("GRANTED",))
     revoked = await _user(e, segment=5, rfm=3, consents=("GRANTED", "REVOKED"))
@@ -545,6 +546,21 @@ async def test_applicable_is_exactly_eligible_campaigns(stack):
     assert (await stack.client.get(f"/campaigns/applicable/{uuid.uuid4()}")).json() == []
     r = await stack.client.get(f"/campaigns/applicable/{ok}", params={"limit": 1})
     assert [c["campaign_id"] for c in r.json()] == [str(best)]
+
+
+@pytest.mark.parametrize("spent", ["0", "89.99", "90", "90.01", "100"])
+async def test_offers_stopped_is_the_rule_of_the_database(stack, spent):
+    """Доля запаса записана дважды — в миграции 033 и в модели: здесь они сходятся."""
+    cid = await _campaign(stack.engine, budget="100", spent=spent)
+    ((reserved,),) = await _sql(
+        stack.engine,
+        "SELECT campaign_budget_reserved(budget_total, budget_spent)"
+        " FROM cashback_campaigns WHERE campaign_id = :cid",
+        cid=cid,
+    )
+    r = await stack.client.get(f"/campaigns/{cid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["offers_stopped"] is reserved is (Decimal(spent) >= 90)
 
 
 async def _exclude(engine, uid, *mccs) -> None:

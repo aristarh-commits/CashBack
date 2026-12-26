@@ -566,9 +566,18 @@ async def test_offer_without_expires_at_is_not_activated(env):
     _assert_no_side_effects(env)
 
 
-def _state(response_status: str, *, expired: bool, category_taken: bool = False):
+def _state(
+    response_status: str,
+    *,
+    expired: bool,
+    category_taken: bool = False,
+    not_offered: bool = False,
+):
     return SimpleNamespace(
-        response_status=response_status, expired=expired, category_taken=category_taken
+        response_status=response_status,
+        expired=expired,
+        category_taken=category_taken,
+        not_offered=not_offered,
     )
 
 
@@ -579,6 +588,12 @@ def _state(response_status: str, *, expired: bool, category_taken: bool = False)
             _state("PENDING", expired=False, category_taken=True),
             409,
             "another accepted offer in this category is still active",
+        ),
+        # Бюджет дошёл до запаса, кампанию остановили — обещать уже нечего.
+        (
+            _state("PENDING", expired=False, not_offered=True),
+            409,
+            "the campaign of this offer is not available now",
         ),
         (None, 404, "recommendation not found"),
         (_state("PENDING", expired=True), 410, "recommendation expired"),

@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -50,14 +51,17 @@ from app.schemas import (
     CashbackCategory,
     CashbackHistoryItem,
     CashbackHistoryResponse,
+    CashbackRefusal,
     CustomerOffer,
     CustomerOffersResponse,
     MobileNotificationsResponse,
     MobileRecommendation,
     MobileRecommendationsResponse,
     OfferNotification,
+    OfferProblem,
     PayoutNotification,
     RefundNotification,
+    RefusalReason,
     RespondAction,
     RespondRequest,
     RespondResponse,
@@ -157,6 +161,15 @@ _CATEGORY_HIDDEN_SQL = f"""
                    AND x.mcc_code = r.mcc_code))
 """
 
+# Кампанию оффера клиенту всё ещё предлагают (offerable_campaigns, та же, что у
+# выдачи): статус, даты, сегмент, согласие, лимиты и бюджет без запаса. Последние
+# 10 % бюджета — только для уже принятых (миграция 033).
+_STILL_OFFERED_SQL = """
+    EXISTS (SELECT 1
+              FROM offerable_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) e
+             WHERE e.campaign_id = r.campaign_id)
+"""
+
 
 # ---------------------------------------------------------------------------
 # 1) GET /v1/mobile/recommendations/{user_id}
@@ -181,9 +194,8 @@ _FALLBACK_INSERT_SQL = text(
 # B52: отложенные клиентом офферы, срок SNOOZE которых прошёл, показываются
 # снова — один раз: выборка обнуляет snoozed_until (строка остаётся в SNOOZE,
 # отклик учтён; принять или отклонить её можно до expires_at). Показывается
-# только оффер, кампания которого клиенту всё ещё положена (те же
-# eligible_campaigns, что у выдачи: статус, даты, бюджет, сегмент,
-# согласие), — иначе строка ждёт своего expires_at и уходит в EXPIRED. Один
+# только оффер, кампанию которого клиенту всё ещё предлагают
+# (``_STILL_OFFERED_SQL``), — иначе строка ждёт своего expires_at и уходит в EXPIRED. Один
 # оффер на MCC и не на MCC, который уже есть в свежей выдаче; SKIP LOCKED —
 # параллельный запрос того же клиента его не покажет второй раз.
 _RESURFACE_SQL = text(
@@ -198,10 +210,7 @@ _RESURFACE_SQL = text(
            AND r.expires_at > now()
            AND NOT (btrim(r.mcc_code) = ANY(CAST(:taken AS text[])))
            AND NOT {_CATEGORY_HIDDEN_SQL}
-           AND EXISTS (
-                 SELECT 1
-                   FROM eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) ec
-                  WHERE ec.campaign_id = r.campaign_id)
+           AND {_STILL_OFFERED_SQL}
          ORDER BY btrim(r.mcc_code), r.snoozed_until, r.recommendation_id
     ), picked AS (
         SELECT r.recommendation_id
@@ -457,12 +466,14 @@ _RESPONDABLE_STATUSES = ("PENDING", "SNOOZE")
 # Ключ оффера в Redis один на клиента и категорию: второй принятый оффер
 # молча заменял бы первый, и покупка по первому не оплачивалась. Поэтому второй
 # не принимается (409), пока первый действует: не истёк, не оплачен, его кампания
-# активна. Тот же фильтр в выдаче — recommendation_api, _ELIGIBLE_CAMPAIGNS_SQL.
+# активна и ей есть чем платить. Тот же фильтр в выдаче — recommendation_api,
+# _ELIGIBLE_CAMPAIGNS_SQL.
 _IN_FORCE_SQL = """
     o.response_status = 'ACCEPTED'
                AND o.expires_at > now()
                AND c.status = 'ACTIVE'
                AND c.end_date > now()
+               AND c.budget_spent < c.budget_total
                AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
                                 WHERE a.recommendation_id = o.recommendation_id)
 """
@@ -504,7 +515,9 @@ _RESPOND_TRANSITION_SQL = text(
        AND user_id = :uid
        AND response_status IN ('PENDING', 'SNOOZE')
        AND expires_at > now()
-       AND (NOT CAST(:accept AS boolean) OR NOT {_OTHER_ACCEPTED_SQL})
+       -- принять можно только то, за что заплатят
+       AND (NOT CAST(:accept AS boolean)
+            OR (NOT {_OTHER_ACCEPTED_SQL} AND {_STILL_OFFERED_SQL}))
     RETURNING user_id::text     AS user_id,
               campaign_id::text AS campaign_id,
               mcc_code,
@@ -520,7 +533,8 @@ _RESPOND_STATE_SQL = text(
     f"""
     SELECT response_status::text                       AS response_status,
            (expires_at IS NULL OR expires_at <= now()) AS expired,
-           (CAST(:accept AS boolean) AND {_OTHER_ACCEPTED_SQL}) AS category_taken
+           (CAST(:accept AS boolean) AND {_OTHER_ACCEPTED_SQL}) AS category_taken,
+           (CAST(:accept AS boolean) AND NOT {_STILL_OFFERED_SQL}) AS not_offered
       FROM recommendations r
      WHERE recommendation_id = :rid
        AND user_id = :uid
@@ -541,6 +555,11 @@ def _respond_rejection(current: Any) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="another accepted offer in this category is still active",
+        )
+    if open_offer and current.not_offered:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="the campaign of this offer is not available now",
         )
     if open_offer:
         # UPDATE не прошёл, а оффер открыт и не истёк — строку изменили
@@ -809,11 +828,15 @@ async def respond_to_recommendation(
 # ничего не меняет и recommendation_api не зовёт.
 #
 # Ждут ответа (open): показанные и не отложенные, по одному на категорию — с
-# лучшей ставкой. Оффер, который сейчас не оплатили бы (кампания остановлена,
-# бюджет исчерпан, предел клиента выбран, в категории уже есть принятый),
-# скрыт: принимать его незачем.
+# лучшей ставкой. Оффер, который сейчас не принять (кампания остановлена, от
+# бюджета остался запас, предел клиента выбран, в категории уже есть принятый),
+# скрыт.
+#
+# Приняты (accepted): и те, что сейчас не сработают, — с причиной. Клиент на них
+# рассчитывает, а campaign_refusals — та же проверка, что у начисления. Оффера,
+# после которого в категории принят ещё один, нет: начисление берёт последний.
 _ACCEPTED_OFFERS_SQL = text(
-    f"""
+    """
     SELECT o.recommendation_id,
            btrim(o.mcc_code)              AS mcc_code,
            o.responded_at                 AS accepted_at,
@@ -824,13 +847,26 @@ _ACCEPTED_OFFERS_SQL = text(
            COALESCE(cc.min_transaction_amount, c.min_transaction_amount)
                                           AS min_purchase_amount,
            c.max_cashback_per_purchase,
-           c.max_cashback_per_month
+           c.max_cashback_per_month,
+           campaign_refusals(c.campaign_id, o.user_id, btrim(o.mcc_code), NULL, now())
+                                          AS causes
       FROM recommendations o
       JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
       LEFT JOIN campaign_categories cc
              ON cc.campaign_id = o.campaign_id AND cc.mcc_code = o.mcc_code
      WHERE o.user_id = :uid
-       AND {_IN_FORCE_SQL}
+       AND o.response_status = 'ACCEPTED'
+       AND o.expires_at > now()
+       AND c.end_date > now()
+       AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                        WHERE a.recommendation_id = o.recommendation_id)
+       AND NOT EXISTS (SELECT 1 FROM recommendations later
+                        WHERE later.user_id = o.user_id
+                          AND later.mcc_code = o.mcc_code
+                          AND later.response_status = 'ACCEPTED'
+                          AND later.expires_at > now()
+                          AND (later.responded_at, later.recommendation_id)
+                              > (o.responded_at, o.recommendation_id))
      ORDER BY o.responded_at DESC, o.recommendation_id
     """
 )
@@ -847,10 +883,11 @@ _UNANSWERED_OFFERS_SQL = text(
            c.cashback_rate,
            e.min_transaction_amount       AS min_purchase_amount,
            c.max_cashback_per_purchase,
-           c.max_cashback_per_month
+           c.max_cashback_per_month,
+           NULL::text[]                   AS causes
       FROM recommendations r
       JOIN cashback_campaigns c ON c.campaign_id = r.campaign_id
-      JOIN LATERAL eligible_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) e
+      JOIN LATERAL offerable_campaigns(r.user_id, btrim(r.mcc_code), NULL, now()) e
              ON e.campaign_id = r.campaign_id
      WHERE r.user_id = :uid
        AND r.response_status IN ('PENDING', 'SNOOZE')
@@ -861,6 +898,26 @@ _UNANSWERED_OFFERS_SQL = text(
      ORDER BY r.mcc_code, c.cashback_rate DESC, r.generated_at DESC, r.recommendation_id
     """
 )
+
+
+# Условия campaign_refusals → причина для клиента. Нужна одна: сначала то, что само
+# не пройдёт. Остальные условия (сегмент, RFM, контрольная группа) — «не подходит».
+_PROBLEMS: tuple[tuple[str, OfferProblem], ...] = (
+    ("consent", "no_consent"),
+    ("not_active", "campaign_stopped"),
+    ("ended", "campaign_stopped"),
+    ("budget", "budget_spent"),
+    ("monthly_cap", "monthly_cap"),
+    ("daily_limit", "daily_limit"),
+)
+
+
+def _offer_problem(causes: Iterable[str] | None) -> OfferProblem | None:
+    """Почему принятое предложение сейчас не сработает; None — сработает."""
+    found = set(causes or ())
+    if not found:
+        return None
+    return next((problem for cause, problem in _PROBLEMS if cause in found), "not_suitable")
 
 
 def _customer_offer(row: Any, cdn_base_url: str) -> CustomerOffer:
@@ -877,6 +934,7 @@ def _customer_offer(row: Any, cdn_base_url: str) -> CustomerOffer:
         campaign_name=row.campaign_name,
         expires_at=row.expires_at,
         accepted_at=row.accepted_at,
+        problem=_offer_problem(row.causes),
         **_caps(row._mapping),
     )
 
@@ -925,6 +983,45 @@ def _payout_date(purchased: date, today: date) -> date:
 # ---------------------------------------------------------------------------
 # 3) GET /v1/mobile/cashback/history/{user_id}
 # ---------------------------------------------------------------------------
+# Покупки, на которые у клиента было принятое предложение, но кэшбэка нет, — из
+# журнала transaction_listener. Оплаченных потом (повтор, страница «Операции»)
+# здесь нет: они среди начислений.
+_REFUSALS_SQL = text(
+    """
+    SELECT r.transaction_id, r.mcc_code, r.amount, r.transaction_at, r.reason, r.causes,
+           c.name AS campaign_name,
+           COALESCE(cc.min_transaction_amount, c.min_transaction_amount) AS min_purchase_amount
+      FROM accrual_refusals r
+      LEFT JOIN cashback_campaigns c USING (campaign_id)
+      LEFT JOIN campaign_categories cc
+             ON cc.campaign_id = r.campaign_id AND cc.mcc_code = r.mcc_code::bpchar
+     WHERE r.user_id = :uid
+       AND r.transaction_at BETWEEN :pfrom AND :pto
+       AND NOT EXISTS (SELECT 1 FROM cashback_accruals a
+                        WHERE a.transaction_id = r.transaction_id)
+     ORDER BY r.transaction_at DESC, r.transaction_id
+     LIMIT :limit
+    """
+)
+# Исходы transaction_listener; остальные — сбой или чужое предложение, клиенту
+# разобраться в них не поможет и текст: «обратитесь в поддержку».
+_REFUSAL_REASONS: dict[str, RefusalReason] = {
+    "budget_exhausted": "budget_spent",
+    "daily_limit_reached": "daily_limit",
+    "offer_expired": "offer_expired",
+    "accepted_after_purchase": "accepted_later",
+    "refunded": "refunded",
+    "zero_cashback": "no_cashback",
+}
+
+
+def _refusal_reason(reason: str, causes: Iterable[str]) -> RefusalReason:
+    if reason != "not_eligible":
+        return _REFUSAL_REASONS.get(reason, "other")
+    # Сумма — единственное, что клиент выбирает сам: о ней — раньше остального.
+    return "amount_too_small" if "amount" in causes else _offer_problem(causes) or "other"
+
+
 @router.get(
     "/cashback/history/{user_id}",
     response_model=CashbackHistoryResponse,
@@ -964,22 +1061,10 @@ async def cashback_history(
          LIMIT :limit
         """
     )
+    period = {"uid": user_id, "pfrom": period_from, "pto": period_to, "limit": limit}
     async with state.db_engine.connect() as conn:
-        rows = (
-            (
-                await conn.execute(
-                    sql,
-                    {
-                        "uid": user_id,
-                        "pfrom": period_from,
-                        "pto": period_to,
-                        "limit": limit,
-                    },
-                )
-            )
-            .mappings()
-            .all()
-        )
+        rows = (await conn.execute(sql, period)).mappings().all()
+        refused = (await conn.execute(_REFUSALS_SQL, period)).fetchall()
 
     items: list[CashbackHistoryItem] = []
     for r in rows:
@@ -1004,11 +1089,30 @@ async def cashback_history(
             )
         )
 
+    refusals: list[CashbackRefusal] = []
+    for r in refused:
+        reason = _refusal_reason(r.reason, r.causes)
+        refusals.append(
+            CashbackRefusal(
+                transaction_id=r.transaction_id,
+                mcc_code=r.mcc_code.strip(),
+                category_name=lookup(r.mcc_code.strip()).name,
+                transaction_amount=r.amount,
+                purchased_at=r.transaction_at,
+                campaign_name=r.campaign_name,
+                reason=reason,
+                min_purchase_amount=(
+                    r.min_purchase_amount if reason == "amount_too_small" else None
+                ),
+            )
+        )
+
     return CashbackHistoryResponse(
         user_id=user_id,
         period_from=period_from,
         period_to=period_to,
         items=items,
+        refusals=refusals,
     )
 
 
@@ -1077,7 +1181,8 @@ async def cashback_balance(
 # Redis-список ``in_app_queue:{user_id}``, новые слева, не больше 50) раньше
 # не читал никто. Входящие — только офферы, на которые ещё можно ответить:
 # строка recommendations своя, PENDING или SNOOZE, срок не истёк (ответ на
-# остальные — 409/410), категория не скрыта (``_CATEGORY_HIDDEN_SQL``). Без recommendation_id (событие старого
+# остальные — 409/410), категория не скрыта (``_CATEGORY_HIDDEN_SQL``), кампанию
+# ещё предлагают (``_STILL_OFFERED_SQL``). Без recommendation_id (событие старого
 # recommendation_api) ответить нельзя — такие не показываются. Список не
 # изменяется: прочитанное отличает клиент; ответ на оффер убирает его сам.
 #
@@ -1104,6 +1209,7 @@ _OPEN_OFFERS_SQL = text(
        AND r.response_status IN ('PENDING', 'SNOOZE')
        AND r.expires_at > now()
        AND NOT {_CATEGORY_HIDDEN_SQL}
+       AND {_STILL_OFFERED_SQL}
     """
 )
 

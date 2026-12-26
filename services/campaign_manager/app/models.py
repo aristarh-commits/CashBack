@@ -29,6 +29,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
 
+# Доля бюджета, после которой кампания новых предложений не делает.
+OFFERS_BUDGET_SHARE = Decimal("0.9")
+
 # ---------------------------------------------------------------------------
 # PostgreSQL ENUM types — created by Alembic migration 001; here we just
 # attach to the existing types via ``create_type=False``.
@@ -238,6 +241,12 @@ class CashbackCampaign(Base):
     )
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     return_reason: Mapped[Optional[str]] = mapped_column(Text)
+
+    @property
+    def offers_stopped(self) -> bool:
+        """Остались последние 10 % бюджета: они — для уже принятых предложений, новых
+        нет. То же правило — ``campaign_budget_reserved`` (миграция 033)."""
+        return self.budget_spent >= self.budget_total * OFFERS_BUDGET_SHARE
 
     categories: Mapped[list[CampaignCategory]] = relationship(
         back_populates="campaign",

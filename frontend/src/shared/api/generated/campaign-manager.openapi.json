@@ -561,7 +561,7 @@
         "type": "object"
       },
       "ApplicableCampaign": {
-        "description": "Кампания, положенная клиенту (``eligible_campaigns``), и MCC, по\nкоторым она ему положена.",
+        "description": "Кампания, которую клиенту можно предложить (``offerable_campaigns``), и MCC, по\nкоторым она ему положена.",
         "properties": {
           "campaign_id": {
             "format": "uuid",
@@ -1326,6 +1326,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "offers_stopped": {
+            "default": false,
+            "description": "Остались последние 10 % бюджета: новых предложений нет, кампания платит только по уже принятым.",
+            "title": "Offers Stopped",
+            "type": "boolean"
           },
           "rate_tiers": {
             "anyOf": [

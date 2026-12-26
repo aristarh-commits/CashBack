@@ -285,7 +285,7 @@ function CardView({ card, notice, action }: { card: CustomerCard; notice: ReactN
   ];
   const campaignColumns: TableColumn<CustomerCampaign>[] = [
     { key: "name", label: "Кампания" },
-    { key: "causes", label: "Положена ли клиенту", render: (_, c) => c.causes.length === 0
+    { key: "causes", label: "Предлагаем ли клиенту", render: (_, c) => c.causes.length === 0
       ? <Pill tone="ok">Подходит</Pill>
       : c.causes.map(cause => <div key={cause}>{cause}</div>) },
   ];
@@ -330,7 +330,7 @@ function CardView({ card, notice, action }: { card: CustomerCard; notice: ReactN
       </Section>
 
       <Section testid="customer-campaigns" title="Действующие кампании" count={card.campaigns.length}
-               about="Какие кампании сейчас положены клиенту, а какие нет и почему.">
+               about="Какие кампании сейчас предлагают клиенту, а какие нет и почему.">
         {card.campaigns.length === 0
           ? <LiveStatus state="empty" emptyText="Действующих кампаний нет" />
           : <Table columns={campaignColumns} rows={card.campaigns} />}

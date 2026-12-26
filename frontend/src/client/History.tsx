@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { BanknoteArrowDown, Undo2 } from "lucide-react";
 import {
-  getHistory, getMessages, HISTORY_DAYS, type HistoryItem, type PayoutMessage, type RefundMessage,
+  getHistory, getMessages, HISTORY_DAYS, type HistoryItem, type PayoutMessage,
+  type RefundMessage, type Refusal,
 } from "./api";
 import { calendarDay, day, money, plural } from "./format";
 import type { TabProps } from "./Home";
+import { refusalText } from "./reasons";
 import { CategoryMark, Empty, Failure, Skeleton } from "./ui";
 
 function status(item: HistoryItem): string {
@@ -28,6 +30,19 @@ function Purchase({ item }: { item: HistoryItem }) {
       <div className="earned">
         <b>{Number(item.cashback_amount) > 0 && "+"}{money(item.cashback_amount)}</b>
         <small>{status(item)}</small>
+      </div>
+    </li>
+  );
+}
+
+function RefusedPurchase({ item }: { item: Refusal }) {
+  return (
+    <li className="purchase refused">
+      <CategoryMark mcc={item.mcc_code} />
+      <div>
+        <h3>{item.category_name}</h3>
+        <p>Покупка на {money(item.transaction_amount)}, {day(item.purchased_at)}</p>
+        <p className="reason">{refusalText(item)}</p>
       </div>
     </li>
   );
@@ -88,9 +103,9 @@ export function History({ session }: TabProps) {
         {history.isError && (
           <Failure text="Не удалось загрузить историю." onRetry={() => history.refetch()} />
         )}
-        {history.data && (history.data.length > 0 ? (
+        {history.data && (history.data.items.length > 0 ? (
           <ul className="rows">
-            {history.data.map(i => <Purchase key={i.accrual_id} item={i} />)}
+            {history.data.items.map(i => <Purchase key={i.accrual_id} item={i} />)}
           </ul>
         ) : (
           <Empty>
@@ -99,6 +114,15 @@ export function History({ session }: TabProps) {
           </Empty>
         ))}
       </section>
+      {!!history.data?.refusals.length && (
+        <section>
+          <h2>Без кэшбэка</h2>
+          <p className="lead">Покупки в категориях принятых предложений, за которые кэшбэк не положен.</p>
+          <ul className="rows">
+            {history.data.refusals.map(r => <RefusedPurchase key={r.transaction_id} item={r} />)}
+          </ul>
+        </section>
+      )}
     </>
   );
 }

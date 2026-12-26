@@ -825,7 +825,7 @@ async def test_best_eligible_rate_wins_per_mcc(stack, client):
 async def test_budget_and_daily_limit(stack, client):
     """B22: дневной лимит — по начислениям текущих московских суток
     (вчерашние не в счёт); исчерпанный бюджет и остаток меньше минимальной выплаты (R6) —
-    нет оффера."""
+    нет оффера. Последние 10% бюджета — для уже принятых предложений."""
     now = datetime.now(UTC)
     payer = await _seed_user(stack, segment_id=30)
     used_up = await _seed_campaign(
@@ -844,11 +844,18 @@ async def test_budget_and_daily_limit(stack, client):
     await _seed_campaign(
         stack, {"5722": None}, segments=(30,), budget_total="1000", budget_spent="999.50"
     )
+    await _seed_campaign(
+        stack, {"5712": None}, segments=(30,), budget_total="1000", budget_spent="900"
+    )
+    almost = await _seed_campaign(
+        stack, {"5942": None}, segments=(30,), budget_total="1000", budget_spent="899.99"
+    )
 
     uid = await _seed_user(stack, segment_id=30)
     offers = await _offers_both(client, uid)
     assert offers["5611"] == fresh_day
-    assert not {"7832", "5641", "5722"} & set(offers), offers
+    assert offers["5942"] == almost
+    assert not {"7832", "5641", "5722", "5712"} & set(offers), offers
 
 
 async def test_per_category_minimum(stack, client):

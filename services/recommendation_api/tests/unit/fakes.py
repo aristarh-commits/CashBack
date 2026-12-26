@@ -139,7 +139,7 @@ class _FakeConn:
         query = " ".join(str(sql).split())
         self.engine.statements.append(query)
         rows = list(self.engine.campaigns.values())
-        if "eligible_campaigns(" in query:
+        if "offerable_campaigns(" in query:
             self.engine.lookups.append(dict(params or {}))
             if self.engine.lookup_error is not None:
                 raise self.engine.lookup_error

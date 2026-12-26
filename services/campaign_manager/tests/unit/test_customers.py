@@ -34,6 +34,7 @@ def test_every_refusal_of_the_listener_has_words():
 
 def test_every_cause_of_the_database_has_words():
     codes = set(re.findall(r"THEN '([a-z_]+)'", MIGRATION.read_text(encoding="utf-8")))
+    codes.add("budget_reserve")  # не отказ в начислении: причину ставит сам сервис
     assert codes == set(customers.CAUSES)
 
 

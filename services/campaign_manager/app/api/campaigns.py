@@ -211,6 +211,7 @@ def _to_response(
         min_transaction_amount=c.min_transaction_amount,
         budget_total=c.budget_total,
         budget_spent=c.budget_spent,
+        offers_stopped=c.offers_stopped,
         status=str(c.status),
         start_date=c.start_date,
         end_date=c.end_date,
@@ -423,13 +424,13 @@ async def list_active_campaigns(
 # ---------------------------------------------------------------------------
 # Listing 3.10 — applicable campaigns for a user
 # ---------------------------------------------------------------------------
-# Кому положена кампания, решает только eligible_campaigns (миграция 009):
-# статус и архив, окно дат, сегмент, ПОСЛЕДНЕЕ согласие, RFM, бюджет и
-# дневной лимит. Здесь — обход всех MCC кампаний (сумма покупки ещё не
+# Кому можно предложить кампанию, решает только offerable_campaigns (миграция
+# 033): статус и архив, окно дат, сегмент, ПОСЛЕДНЕЕ согласие, RFM, бюджет без
+# запаса и дневной лимит. Здесь — обход всех MCC кампаний (сумма покупки ещё не
 # известна → NULL) и группировка строк по кампании (B26). Категории, которых
 # клиент не увидит, — от которых он отказался (R1) или которые не предлагаются
-# никому, — в обход не попадают: в eligible_campaigns им не место, по ней платят
-# и за уже принятые предложения.
+# никому, — в обход не попадают: в функции им не место, eligible_campaigns под ней
+# решает и за уже принятые предложения.
 APPLICABLE_SQL = text(
     """
     SELECT e.campaign_id::text AS campaign_id,
@@ -444,7 +445,7 @@ APPLICABLE_SQL = text(
                                  FROM user_category_exclusions x
                                 WHERE x.user_id = CAST(:user_id AS uuid)
                                   AND x.mcc_code = cc.mcc_code)) m
-     CROSS JOIN LATERAL eligible_campaigns(
+     CROSS JOIN LATERAL offerable_campaigns(
                 CAST(:user_id AS uuid), m.mcc_code, NULL::numeric, now()) e
      GROUP BY e.campaign_id, e.name, e.cashback_rate,
               e.budget_total, e.budget_spent, e.start_date

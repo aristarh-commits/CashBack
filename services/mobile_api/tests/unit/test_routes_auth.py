@@ -141,7 +141,8 @@ async def test_own_balance_and_history_query_only_own_rows(mobile):
 
     assert balance.status_code == 200, balance.text
     assert history.status_code == 200, history.text
-    assert [p["uid"] for p in mobile.db.params_of("SELECT")] == [me, me]
+    # баланс, начисления и покупки без кэшбэка
+    assert [p["uid"] for p in mobile.db.params_of("SELECT")] == [me, me, me]
 
 
 async def test_own_recommendations_are_fetched_and_stored_for_self(mobile):

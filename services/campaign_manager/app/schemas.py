@@ -218,6 +218,11 @@ class CampaignResponse(BaseModel):
     min_transaction_amount: Decimal | None = None
     budget_total: Decimal
     budget_spent: Decimal
+    offers_stopped: bool = Field(
+        default=False,
+        description="Остались последние 10 % бюджета: новых предложений нет, кампания "
+        "платит только по уже принятым.",
+    )
     start_date: datetime
     end_date: datetime
     allowed_channels: list[str] = Field(default_factory=list)
@@ -298,7 +303,7 @@ class CampaignBudget(BaseModel):
 
 
 class ApplicableCampaign(BaseModel):
-    """Кампания, положенная клиенту (``eligible_campaigns``), и MCC, по
+    """Кампания, которую клиенту можно предложить (``offerable_campaigns``), и MCC, по
     которым она ему положена."""
 
     campaign_id: uuid.UUID

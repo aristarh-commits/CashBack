@@ -111,6 +111,8 @@ section > .lead { margin-bottom: 14px; }
 }
 .offer.accepted { background: var(--tint); border-color: #bcd8c9; }
 .offer.accepted .mark { background: #fff; }
+.offer.broken { background: none; border-style: dashed; border-color: #b9c5bc; }
+.offer.broken h3, .offer.broken .rate { color: var(--muted); }
 .offer-head { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
 .offer h3, .purchase h3 { font-size: 16px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .offer h3 small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
@@ -136,6 +138,8 @@ section > .lead { margin-bottom: 14px; }
 .earned b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .purchase.pending .earned b, .purchase.paid .earned b { color: var(--green); }
 .purchase.cancelled h3, .purchase.cancelled .earned b { color: var(--muted); font-weight: 500; }
+.purchase.refused { grid-template-columns: auto 1fr; align-items: start; }
+.purchase .reason { color: var(--ink); }
 
 .switches label {
   display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center;

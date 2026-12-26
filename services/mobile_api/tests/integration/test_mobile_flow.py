@@ -66,6 +66,13 @@ async def primed(pg_dsn, redis_url):
             {"uid": user_id},
         )
         await conn.execute(
+            text(
+                "INSERT INTO user_consents (user_id, consent_type, status, document_version) "
+                "VALUES (:uid, 'personalised_cashback', 'GRANTED', 'v1')"
+            ),
+            {"uid": user_id},
+        )
+        await conn.execute(
             text("""
             INSERT INTO cashback_campaigns (
                 campaign_id, name, cashback_rate, budget_total, status,
@@ -75,6 +82,10 @@ async def primed(pg_dsn, redis_url):
                 now() - interval '1 day', now() + interval '14 days'
             )
         """),
+            {"cid": campaign_id},
+        )
+        await conn.execute(
+            text("INSERT INTO campaign_categories (campaign_id, mcc_code) VALUES (:cid, '5411')"),
             {"cid": campaign_id},
         )
     await engine.dispose()
