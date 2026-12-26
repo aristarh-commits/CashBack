@@ -279,6 +279,21 @@ def test_probe_outlasts_the_dependency_checks_of_the_service(render):
         assert probe.get("timeoutSeconds", 1) > max(checks), name
 
 
+def test_a_stopping_pod_still_answers(render):
+    """Traefik узнаёт об уходящем поде с задержкой до 2 с и всё это время шлёт ему запросы."""
+    objects = render()
+    behind_a_service = {"campaign-manager", "mobile-api", "recommendation-api", "frontend"}
+    for name in behind_a_service:
+        (container,) = pods(objects)[name]["containers"]
+        command = container["lifecycle"]["preStop"]["exec"]["command"]
+        assert command[0] == "sleep" and 5 <= int(command[1]) <= 15, name
+    # Под исчез вместе с узлом: соединение не ждут минуту, запрос уходит соседнему.
+    for (kind, name), ingress in objects.items():
+        if kind == "Ingress":
+            timeout = ingress["metadata"]["annotations"][f"{NGINX}proxy-connect-timeout"]
+            assert int(timeout) <= 5, name
+
+
 def test_auth_keys_reach_only_their_readers(render):
     readers: dict[str, set[str]] = {}
     for name, spec in pods(render()).items():

@@ -981,9 +981,26 @@ YAML
 
 # Код обязателен, как в рабочей установке: пароля мало, код настраивают при входе.
 check_login_code() {
+    local codes="$STATE/rollout.codes" requests failed
     log "вход с одноразовым кодом"
+    # Заодно: обновление сервиса снаружи незаметно, пока поды меняются, отвечает каждый запрос.
+    : >"$codes"
+    while :; do
+        web -m 5 -o /dev/null -w '%{http_code}\n' "$BASE/api/campaigns/health/live" \
+            >>"$codes" 2>/dev/null || true
+        sleep 0.05
+    done &
+    requests=$!
+    FORWARDS+=("$requests")    # остановится и при ошибке
     k set env "deploy/$FULL-campaign-manager" LOGIN_CODE_REQUIRED=true >/dev/null
     k rollout status "deploy/$FULL-campaign-manager" --timeout=180s >/dev/null
+    sleep 10    # старый под отвечает ещё 5 с и только потом исчезает
+    kill "$requests"
+    wait "$requests" 2>/dev/null || true
+    failed=$(grep -vc '^200$' "$codes") || true
+    [ "$(wc -l <"$codes")" -ge 50 ] || die "во время обновления прошло слишком мало запросов"
+    [ "$failed" = 0 ] || die "во время обновления не ответили $failed из $(wc -l <"$codes") запросов: $(sort "$codes" | uniq -c | xargs)"
+    printf '   обновление под нагрузкой: %s запросов, все с ответом\n' "$(wc -l <"$codes")"
     BASE="$BASE" HOST="$HOST" PASSWORD="$(secret auth ADMIN_BOOTSTRAP_PASSWORD)" python3 - <<'PY' ||
 import base64
 import hashlib

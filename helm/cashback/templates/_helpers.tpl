@@ -62,6 +62,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s:%s" $repo $tag -}}
 {{- end -}}
 
+{{/* For containers that answer HTTP requests. The ingress controller and
+     kube-proxy learn about a stopping pod with a delay (Traefik: up to 2 s).
+     Without the pause the pod was already gone by then, and a request sent to
+     its address waited for a connection until the client gave up. */}}
+{{- define "cashback.drain" -}}
+lifecycle:
+  preStop:
+    exec: { command: [sleep, "5"] }
+{{- end }}
+
 {{/* Settings every pod shares. enableServiceLinks is off: Kubernetes would
      add <SERVICE>_PORT=tcp://… variables of every Service in the namespace,
      and the services read their settings from the environment. */}}

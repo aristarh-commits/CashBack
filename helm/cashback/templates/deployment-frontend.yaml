@@ -39,6 +39,7 @@ spec:
               value: {{ ternary (printf "%s:%d" (include "cashback.componentName" (dict "root" . "name" "mobile-api")) (int .Values.mobileApi.service.port)) "127.0.0.1:1" .Values.mobileApi.enabled | quote }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
+          {{- include "cashback.drain" . | nindent 10 }}
           livenessProbe:
             httpGet: { path: /, port: http }
             initialDelaySeconds: 10

@@ -125,6 +125,8 @@ initContainer until the schema is not older than their release, so a rolling
 upgrade is: new schema → new pods, while the old pods keep serving. Hence
 migrations must stay compatible with the previous release.
 
+* An upgrade is not visible from outside: a stopping pod keeps answering for
+  5 s, until the ingress controller has stopped sending it requests.
 * A rollback does not downgrade the schema: the older image leaves a newer
   schema alone.
 * Database unreachable or migration failed — the Job retries

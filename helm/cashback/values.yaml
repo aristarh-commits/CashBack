@@ -374,6 +374,8 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
     # Traefik checks the size only while buffering; ingress-nginx's default.
     nginx.ingress.kubernetes.io/proxy-request-buffering: "on"
+    # A lost pod or node does not answer at all: try the next pod after 5 s, not 60.
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "5"
   # … and per object. The API and event objects cut the /api/<service> prefix.
   apiAnnotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
