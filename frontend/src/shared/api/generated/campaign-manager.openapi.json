@@ -759,6 +759,37 @@
             "title": "End Date",
             "type": "string"
           },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per customer, for purchases of one calendar month (Moscow time).",
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
+          },
           "mcc_codes": {
             "items": {
               "type": "string"
@@ -1130,6 +1161,28 @@
             "title": "End Date",
             "type": "string"
           },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
+          },
           "mcc_codes": {
             "items": {
               "type": "string"
@@ -1460,6 +1513,34 @@
               }
             ],
             "title": "End Date"
+          },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
           },
           "mcc_codes": {
             "anyOf": [

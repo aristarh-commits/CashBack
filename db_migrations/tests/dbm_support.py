@@ -175,6 +175,8 @@ class Pg:
         tiers: list | None = None,
         archived_at: datetime | None = None,
         control_share: float = 0,
+        max_purchase: float | None = None,
+        max_month: float | None = None,
         name: str = "test",
     ) -> str:
         """Кампания и её категории: ``mccs`` — MCC → минимум категории."""
@@ -209,6 +211,14 @@ class Pg:
             self.rows(
                 "UPDATE cashback_campaigns SET control_share = %s WHERE campaign_id = %s",
                 control_share,
+                campaign_id,
+            )
+        if max_purchase or max_month:  # колонок нет в схемах до 029
+            self.rows(
+                "UPDATE cashback_campaigns SET max_cashback_per_purchase = %s, "
+                "max_cashback_per_month = %s WHERE campaign_id = %s",
+                max_purchase,
+                max_month,
                 campaign_id,
             )
         for mcc, mcc_min in (mccs if mccs is not None else {"5411": None}).items():

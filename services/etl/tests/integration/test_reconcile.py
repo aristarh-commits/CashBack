@@ -59,6 +59,13 @@ class World:
             kw.get("end", NOW + timedelta(days=60)),
         )
         self.sql(
+            "UPDATE cashback_campaigns SET max_cashback_per_purchase = %s, "
+            "max_cashback_per_month = %s WHERE campaign_id = %s",
+            kw.get("max_purchase"),
+            kw.get("max_month"),
+            campaign_id,
+        )
+        self.sql(
             "INSERT INTO campaign_categories (campaign_id, mcc_code, min_transaction_amount) "
             "VALUES (%s, '5411', %s)",
             campaign_id,
@@ -417,6 +424,32 @@ def test_window_budget_and_daily_limit(world):
     w.reconcile()
 
     assert set(w.open()) == {settled, oldest, enough, own_day}
+
+
+def test_caps_limit_what_is_owed(world):
+    """Сверка сообщает ту сумму, которую заплатило бы начисление (миграция 029)."""
+    w = world
+    at = NOW - timedelta(days=2)
+
+    def _case(campaign_id: str, already: int = 0) -> str:
+        user_id = w.user()
+        if already:
+            w.pay(user_id, campaign_id, None, f"tx-{user_id}", amount=already, at=at)
+        w.offer(user_id, campaign_id, at - timedelta(minutes=5))
+        return w.purchase(user_id, at)  # 1000 ₽ по 5 % — 50 ₽
+
+    per_purchase = _case(w.campaign(max_purchase=30))
+    monthly = w.campaign(max_month=60)
+    first, rest = _case(monthly), _case(monthly, already=45)
+    _case(monthly, already=60)  # предел месяца выбран — клиенту ничего не должны
+
+    w.reconcile()
+
+    assert dict(w.sql("SELECT transaction_id, cashback FROM unpaid_purchases")) == {
+        per_purchase: 30,
+        first: 50,
+        rest: 15,
+    }
 
 
 def test_offers_are_checked_in_chunks(world, monkeypatch):

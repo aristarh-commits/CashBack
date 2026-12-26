@@ -30,6 +30,9 @@ export interface CampaignCreatePayload {
   mcc_codes: string[];
   // Поля визарда (фаза 22).
   daily_limit?: string | number | null;
+  /** Потолок кэшбэка; null — без предела. */
+  max_cashback_per_purchase?: string | number | null;
+  max_cashback_per_month?: string | number | null;
   auto_pause?: boolean;
   rfm_min?: number | null;
   rfm_max?: number | null;
@@ -55,6 +58,8 @@ export interface Campaign {
   mcc_codes: string[];
   // Поля визарда (фаза 22).
   daily_limit: string | null;
+  max_cashback_per_purchase: string | null;
+  max_cashback_per_month: string | null;
   auto_pause: boolean;
   rfm_min: number | null;
   rfm_max: number | null;

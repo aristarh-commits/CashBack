@@ -44,6 +44,7 @@ from app.config import get_settings
 from app.mcc_registry import NOT_OFFERED_MCC, OFFERED_CATEGORIES, icon_url, lookup
 from app.schemas import (
     CashbackBalance,
+    CashbackCaps,
     CashbackCategoriesResponse,
     CashbackCategory,
     CashbackHistoryItem,
@@ -80,7 +81,7 @@ async def _fetch_campaign_context(
     db_engine: Any,
     campaign_ids: list[uuid.UUID],
 ) -> dict[str, dict]:
-    """Pull campaign details (name, cashback_rate, end_date) for enrichment."""
+    """Pull campaign details (name, rate, caps, end_date) for enrichment."""
     if not campaign_ids:
         return {}
     sql = text(
@@ -88,6 +89,8 @@ async def _fetch_campaign_context(
         SELECT campaign_id::text  AS campaign_id,
                name,
                cashback_rate,
+               max_cashback_per_purchase,
+               max_cashback_per_month,
                end_date
           FROM cashback_campaigns
          WHERE campaign_id = ANY(:cids)
@@ -111,6 +114,11 @@ async def _fetch_campaign_context(
     except Exception as exc:  # noqa: BLE001
         log.warning("campaign_context_failed", error=str(exc))
     return out
+
+
+def _caps(campaign: Any) -> dict[str, Any]:
+    """Поля ``CashbackCaps`` из строки кампании (или {} — кампания неизвестна)."""
+    return {field: campaign.get(field) for field in CashbackCaps.model_fields}
 
 
 def _format_rate(value: Any) -> str:
@@ -388,6 +396,7 @@ async def get_mobile_recommendations(
                 ),
                 campaign_id=uuid.UUID(cid) if cid else None,
                 campaign_name=(ctx or {}).get("name"),
+                **_caps(ctx or {}),
             )
         )
 
@@ -408,6 +417,7 @@ async def get_mobile_recommendations(
                 ),
                 campaign_id=uuid.UUID(offer.campaign_id),
                 campaign_name=ctx.get("name"),
+                **_caps(ctx),
                 resurfaced=True,
             )
         )
@@ -972,7 +982,9 @@ _OPEN_OFFERS_SQL = text(
     SELECT r.recommendation_id,
            r.expires_at,
            c.name          AS campaign_name,
-           c.cashback_rate AS cashback_rate
+           c.cashback_rate AS cashback_rate,
+           c.max_cashback_per_purchase,
+           c.max_cashback_per_month
       FROM recommendations r
       LEFT JOIN cashback_campaigns c ON c.campaign_id = r.campaign_id
      WHERE r.user_id = :uid
@@ -1136,6 +1148,7 @@ async def notifications_inbox(
                 cashback_rate=_format_rate(row.cashback_rate),
                 campaign_id=_uuid_or_none(entry.get("campaign_id")),
                 campaign_name=row.campaign_name,
+                **_caps(row._mapping),
                 expires_at=row.expires_at,
                 delivered_at=_parse_dt(entry.get("delivered_at")),
                 deeplink=settings.deeplink_template.format(recommendation_id=str(rid)),

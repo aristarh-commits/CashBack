@@ -67,6 +67,8 @@ export interface MockCampaign {
   budget: number;
   spent: number;
   dailyLimit: number;
+  maxPerPurchase?: number;
+  maxPerMonth?: number;
   segments: string[];
   categories: string[];
   minTxAmount: number;
@@ -78,7 +80,7 @@ export interface MockCampaign {
 }
 
 export const CAMPAIGNS: MockCampaign[] = [
-  { id: 1, name: "Летний кэшбэк — Супермаркеты", status: "active",   startDate: "2026-04-01", endDate: "2026-06-30", cashbackRate: 5,  budget: 5000000, spent: 2340000, dailyLimit: 100000, segments: ["premium", "mass"],     categories: ["5411"], minTxAmount: 500,  reach: 892000,  ctr: 18.4, createdBy: 2, controlShare: 10,
+  { id: 1, name: "Летний кэшбэк — Супермаркеты", status: "active",   startDate: "2026-04-01", endDate: "2026-06-30", cashbackRate: 5,  budget: 5000000, spent: 2340000, dailyLimit: 100000, maxPerPurchase: 2000, maxPerMonth: 5000, segments: ["premium", "mass"],     categories: ["5411"], minTxAmount: 500,  reach: 892000,  ctr: 18.4, createdBy: 2, controlShare: 10,
     effect: { state: "positive", offeredClients: 892000, controlClients: 99100, offeredAvg: 6412, controlAvg: 6403, extra: 8028000, extraLow: 5100000, extraHigh: 10956000, extraPerRuble: 3.43, breakEvenPct: 29.1 } },
   { id: 2, name: "Аптечный кэшбэк — Премиум",    status: "active",   startDate: "2026-03-15", endDate: "2026-05-31", cashbackRate: 7,  budget: 2000000, spent: 1650000, dailyLimit: 50000,  segments: ["premium"],              categories: ["5912"], minTxAmount: 300,  reach: 124500,  ctr: 24.1, createdBy: 2, controlShare: 10,
     effect: { state: "unclear", offeredClients: 124500, controlClients: 13800, offeredAvg: 2140, controlAvg: 2131, extra: 1120500, extraLow: -860000, extraHigh: 3101000, extraPerRuble: null, breakEvenPct: null } },

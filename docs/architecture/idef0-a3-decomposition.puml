@@ -38,7 +38,7 @@ end note
 
 note top of A34
   **Listing 3.11 + chapter 3.2 «начисление»**
-  **C:** eligible_campaigns(user, mcc, amount, at) + calculate_cashback(campaign, mcc, amount) — SQL / PL/pgSQL (миграция 009)
+  **C:** eligible_campaigns(user, mcc, amount, at) + purchase_cashback(campaign, user, mcc, amount, at) — SQL / PL/pgSQL (миграции 009, 029)
   **M:** SELECT FOR UPDATE + ON CONFLICT (один оффер и одна покупка — одно начисление)
 end note
 

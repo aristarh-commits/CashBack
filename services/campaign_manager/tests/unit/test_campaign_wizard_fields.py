@@ -48,6 +48,21 @@ def test_create_rejects_rfm_inverted():
         CampaignCreate(**_BASE, rfm_min=5, rfm_max=2)
 
 
+@pytest.mark.parametrize("field", ["max_cashback_per_purchase", "max_cashback_per_month"])
+def test_cashback_cap_is_positive_or_absent(field):
+    assert getattr(CampaignCreate(**_BASE), field) is None
+    assert getattr(CampaignCreate(**_BASE, **{field: "0.01"}), field) == Decimal("0.01")
+    with pytest.raises(ValidationError):
+        CampaignCreate(**_BASE, **{field: "0"})
+
+
+def test_create_rejects_purchase_cap_over_the_monthly_one():
+    equal = CampaignCreate(**_BASE, max_cashback_per_purchase="500", max_cashback_per_month="500")
+    assert equal.max_cashback_per_month == 500
+    with pytest.raises(ValidationError, match="must not exceed max_cashback_per_month"):
+        CampaignCreate(**_BASE, max_cashback_per_purchase="501", max_cashback_per_month="500")
+
+
 def test_create_rejects_daily_limit_over_budget():
     with pytest.raises(ValidationError, match="daily_limit must not exceed"):
         CampaignCreate(**_BASE, daily_limit="2000000")  # > budget 1M

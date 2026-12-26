@@ -112,6 +112,8 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
         control_share=0,
         rate_tiers=None,
         daily_limit=None,
+        max_cashback_per_purchase=None,
+        max_cashback_per_month=None,
         auto_pause=True,
         rfm_min=None,
         rfm_max=None,

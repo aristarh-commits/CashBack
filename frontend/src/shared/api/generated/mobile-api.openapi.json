@@ -314,6 +314,28 @@
             ],
             "title": "Expires At"
           },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
+          },
           "mcc_code": {
             "title": "Mcc Code",
             "type": "string"
@@ -443,6 +465,28 @@
             "format": "date-time",
             "title": "Expires At",
             "type": "string"
+          },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
           },
           "mcc_code": {
             "title": "Mcc Code",

@@ -205,6 +205,10 @@ class CashbackCampaign(Base):
     control_share: Mapped[Decimal] = mapped_column(
         Numeric(3, 2), default=Decimal("0"), server_default="0"
     )
+    # Потолок кэшбэка за покупку и на клиента в месяц (миграция 029,
+    # purchase_cashback); NULL — без предела.
+    max_cashback_per_purchase: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2))
+    max_cashback_per_month: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2))
     # Миграция 009 (B24): кампанию с историей не удаляют, а архивируют —
     # архивные скрыты из списков и не участвуют в eligibility.
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

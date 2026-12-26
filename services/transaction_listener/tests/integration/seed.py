@@ -82,6 +82,8 @@ class Seed:
         min_amount: Optional[str] = "100",
         budget: str = "100000",
         daily_limit: Optional[str] = None,
+        max_purchase: Optional[str] = None,
+        max_month: Optional[str] = None,
         status: str = "ACTIVE",
         start: Optional[datetime] = None,
         end: Optional[datetime] = None,
@@ -100,10 +102,11 @@ class Seed:
                        (campaign_id, name, target_segment_ids, cashback_rate,
                         min_transaction_amount, budget_total, status, start_date,
                         end_date, allowed_channels, daily_limit, rfm_min, rfm_max,
-                        archived_at)
+                        archived_at, max_cashback_per_purchase, max_cashback_per_month)
                    VALUES (:c, :name, :segs, :rate, :min, :budget,
                            CAST(:status AS campaign_status), :start, :end,
-                           ARRAY['POS'], :daily, :rfm_min, :rfm_max, :archived)"""
+                           ARRAY['POS'], :daily, :rfm_min, :rfm_max, :archived,
+                           :max_purchase, :max_month)"""
                 ),
                 {
                     "c": campaign_id,
@@ -119,6 +122,8 @@ class Seed:
                     "rfm_min": rfm_min,
                     "rfm_max": rfm_max,
                     "archived": now if archived else None,
+                    "max_purchase": None if max_purchase is None else Decimal(max_purchase),
+                    "max_month": None if max_month is None else Decimal(max_month),
                 },
             )
             for mcc, cat_min in (mccs or {"5411": None}).items():

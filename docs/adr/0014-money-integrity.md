@@ -72,7 +72,10 @@ caller adds conditions of its own. A campaign is eligible when all hold:
   where `spent_today` sums the campaign's accruals for purchases made on the
   same Moscow day as `p_at` (migration 016). A purchase stamped in the future
   counts on the day it is booked, both as `p_at` and in the ledger
-  (`LEAST(transaction_at, accrued_at)`), so it cannot get round today's limit.
+  (`LEAST(transaction_at, accrued_at)`), so it cannot get round today's limit;
+* with a `max_cashback_per_month`, the customer has some of it left for the
+  Moscow month of `p_at` (migration 029: `client_cashback_left`, the same
+  `LEAST(transaction_at, accrued_at)`).
 
 Rows are ordered by `cashback_rate DESC, start_date DESC, campaign_id`;
 rec_api takes the first row per candidate MCC (a candidate without an
@@ -85,7 +88,14 @@ latest-consent lookup one index probe.
 `calculate_cashback(campaign, mcc, amount)` replaces the 2-argument version
 (dropped, no wrapper: a call without the MCC cannot apply the category
 minimum): 0 for an MCC outside the campaign's categories or an amount below
-the effective minimum; the `rate_tiers` scale is unchanged.
+the effective minimum; the `rate_tiers` scale is unchanged. Since migration 029
+it is also cut to `max_cashback_per_purchase`, and
+`purchase_cashback(campaign, user, mcc, amount, at)` cuts the result to what is
+left of the customer's `max_cashback_per_month`. Both caps are optional, and
+unlike the daily limit they reduce the payment instead of refusing it: the
+customer made the purchase knowing the cap, while the daily limit is the bank's.
+The monthly sum cannot be overrun by parallel purchases, because they take turns
+on the campaign row lock of step 2.
 
 `users.rfm_score` (SMALLINT 1…5, 5 = best, NULL = unknown) is filled by the
 demo seeder now — the quintile of R + F + M quintiles over
@@ -114,9 +124,10 @@ without `recommendation_id` (written before stage C) is never paid
    campaign;
 3. the campaign must be in `eligible_campaigns(user, mcc, amount,
    transaction_at)` (`not_eligible`);
-4. `calculate_cashback(...)`; 0 → `zero_cashback`;
-5. no partial payouts: `spent_today + cashback > daily_limit` →
-   `daily_limit_reached`, `cashback > budget left` → `budget_exhausted`;
+4. `purchase_cashback(...)`; 0 → `zero_cashback`;
+5. the bank's own limits allow no partial payouts: `spent_today + cashback >
+   daily_limit` → `daily_limit_reached`, `cashback > budget left` →
+   `budget_exhausted`;
 6. `INSERT … ON CONFLICT DO NOTHING` with the `recommendation_id`: the
    unique keys `(transaction_id, campaign_id)`, `recommendation_id` and
    `transaction_id` of rows with an offer (`uq_accrual_transaction`;
@@ -426,7 +437,7 @@ seeds recommendations only for (user, campaign) pairs `eligible_campaigns`
 returns now, and creates an accrual only for an ACCEPTED recommendation (its
 `recommendation_id`, at most one per offer), with the purchase between
 acceptance and expiry, and only if the accrual engine would pay it:
-`eligible_campaigns` at the purchase time, `calculate_cashback`, the daily
+`eligible_campaigns` at the purchase time, `purchase_cashback`, the daily
 limit and the budget without partial payouts; `budget_spent` grows by
 exactly the accrued sum. An accrual whose payout day has come is written as
 PAID.

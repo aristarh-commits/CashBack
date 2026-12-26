@@ -273,10 +273,12 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
     }
     assert conn.params(mod._CASHBACK_SQL) == {
         "cid": CAMPAIGN,
+        "uid": USER,
         "mcc": "5411",
         "amount": Decimal("1500.00"),
+        "at": AT,
     }
-    assert "calculate_cashback(:cid, :mcc, :amount)" in str(mod._CASHBACK_SQL)
+    assert "purchase_cashback(:cid, :uid, :mcc, :amount, :at)" in str(mod._CASHBACK_SQL)
     insert = conn.params(mod._INSERT_ACCRUAL_SQL)
     assert insert["recommendation_id"] == REC
     assert insert["cashback_amount"] == Decimal("75.00")

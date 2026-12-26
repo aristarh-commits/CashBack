@@ -143,6 +143,8 @@ CAMPAIGN_MCCS = [
 ]
 CASHBACK_RATE = Decimal("5.0")
 PURCHASE_AMOUNT = Decimal("1500.00")
+# 5 % of the purchase is 75: the campaign pays up to its cap instead.
+MAX_CASHBACK = Decimal("60.00")
 # Per-category minimum of every campaign MCC (the campaign's own is 100 ₽):
 # a purchase between the two must not be paid (B21).
 CATEGORY_MIN_AMOUNT = Decimal("1000.00")
@@ -303,6 +305,7 @@ async def test_full_cashback_cycle():
                     "target_segment_ids": [5],
                     "cashback_rate": str(CASHBACK_RATE),
                     "min_transaction_amount": "100.0",
+                    "max_cashback_per_purchase": str(MAX_CASHBACK),
                     "budget_total": "100000",
                     "start_date": (now - timedelta(hours=1)).isoformat(),
                     "end_date": (now + timedelta(days=30)).isoformat(),
@@ -457,6 +460,7 @@ async def test_full_cashback_cycle():
             rec_id, mcc = offer["recommendation_id"], offer["mcc_code"]
             assert rec_id is not None, offer
             assert offer["cashback_rate"] == "5%"
+            assert Decimal(offer["max_cashback_per_purchase"]) == MAX_CASHBACK
             assert offer["deeplink"] == f"cashback://offer/{rec_id}"
 
             # ----------------------------------------------------------
@@ -561,7 +565,7 @@ async def test_full_cashback_cycle():
             # tied to the accepted offer; the purchase below the category
             # minimum (processed before it) paid nothing
             # ----------------------------------------------------------
-            expected = (PURCHASE_AMOUNT * CASHBACK_RATE / 100).quantize(Decimal("0.01"))
+            expected = min(PURCHASE_AMOUNT * CASHBACK_RATE / 100, MAX_CASHBACK)
             acc_user, acc_mcc, acc_amount, acc_cashback, acc_status, acc_rec = accrual
             assert acc_user == user_id
             assert acc_mcc.strip() == mcc

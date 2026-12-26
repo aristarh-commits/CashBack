@@ -10,7 +10,7 @@ Redis) или потерянное сообщение — и клиент мол
 * оффер — принятый и действовавший в момент покупки, последний по времени
   принятия (как ``AccrualEngine.find_offer``); ни он, ни покупка не оплачены;
 * кампания положена клиенту на момент покупки (``eligible_campaigns``),
-  ``calculate_cashback`` > 0, дневной лимит и остаток бюджета позволяют;
+  ``purchase_cashback`` > 0, дневной лимит и остаток бюджета позволяют;
 * покупку не вернули целиком; за возвращённую частично положена часть кэшбэка;
 * на оффер — одна находка, самая ранняя такая покупка.
 
@@ -63,7 +63,8 @@ SELECT transaction_id, toString(user_id), toString(mcc_code), toString(amount),
 FINDINGS_SQL = """
 WITH candidate AS (
     SELECT p.transaction_id, o.recommendation_id, p.amount, p.transaction_at,
-           round(calculate_cashback(e.campaign_id, p.mcc_code, p.amount)
+           round(purchase_cashback(e.campaign_id, p.user_id, p.mcc_code, p.amount,
+                                   p.transaction_at)
                  * (p.amount - back.refunded) / p.amount, 2) AS cashback,
            e.budget_total - e.budget_spent AS remaining,
            e.daily_limit - e.spent_today   AS remaining_today

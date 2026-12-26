@@ -443,18 +443,23 @@ test('визард сохраняет дневной лимит; он виден
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 4: бюджет — задаём отличимый дневной лимит 80 000 (2-й number-инпут)
   await page.locator('input[type="number"]').nth(1).fill('80000');
+  await page.getByLabel('За одну покупку').fill('1500');
+  await page.getByLabel('На клиента в месяц').fill('4000');
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 5: сохраняем черновик (POST /campaigns с полями визарда)
   await expect(page.getByText('20% без предложений')).toBeVisible();
   const created = waitForCreate(page);
   await page.getByRole('button', { name: /Сохранить черновик/ }).click();
-  expect((await created).request().postDataJSON().control_share).toBe('0.2');
+  expect((await created).request().postDataJSON()).toMatchObject({
+    control_share: '0.2', max_cashback_per_purchase: '1500', max_cashback_per_month: '4000',
+  });
   await expect(page.getByText(/Кампания создана/)).toBeVisible();
   // Открываем созданную кампанию — дневной лимит вернулся из API (не 0).
   await page.getByText('Кампания-ф22').first().click();
   await expect(page.getByText('Дневной лимит', { exact: true })).toBeVisible();
   await expect(page.getByText('₽80К')).toBeVisible();
   await expect(page.getByText('20% клиентов')).toBeVisible();
+  await expect(page.getByText(/^₽1\s500 за покупку, ₽4\s000 на клиента в месяц$/)).toBeVisible();
 });
 
 // ── B46: «Запустить кампанию» реально активирует ────────────────────────────

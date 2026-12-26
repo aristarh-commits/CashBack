@@ -75,6 +75,14 @@ class CampaignCreate(BaseModel):
     # (по Москве), как только начисления кампании за них его достигли (этап C,
     # B22): статус не меняется, поэтому и авто-возобновления не нужно.
     daily_limit: Money | None = Field(default=None, gt=0)
+    # Потолок кэшбэка (миграция 029); null — без предела. Покупка сверх него
+    # оплачивается до предела, а не отклоняется.
+    max_cashback_per_purchase: Money | None = Field(default=None, gt=0)
+    max_cashback_per_month: Money | None = Field(
+        default=None,
+        gt=0,
+        description="Per customer, for purchases of one calendar month (Moscow time).",
+    )
     auto_pause: bool = Field(
         default=True,
         description=(
@@ -136,6 +144,12 @@ class CampaignCreate(BaseModel):
             raise ValueError("rfm_min must be ≤ rfm_max")
         if self.daily_limit is not None and self.daily_limit > self.budget_total:
             raise ValueError("daily_limit must not exceed budget_total")
+        if (
+            self.max_cashback_per_purchase is not None
+            and self.max_cashback_per_month is not None
+            and self.max_cashback_per_purchase > self.max_cashback_per_month
+        ):
+            raise ValueError("max_cashback_per_purchase must not exceed max_cashback_per_month")
         unknown = sorted(set(self.min_tx_amounts or {}) - set(self.mcc_codes))
         if unknown:
             raise ValueError(f"min_tx_amounts for categories not in mcc_codes: {unknown}")
@@ -162,6 +176,8 @@ class CampaignUpdate(BaseModel):
     mcc_codes: list[str] | None = None
     # Поля визарда (фаза 22).
     daily_limit: Decimal | None = None
+    max_cashback_per_purchase: Decimal | None = None
+    max_cashback_per_month: Decimal | None = None
     auto_pause: bool | None = None
     rfm_min: int | None = None
     rfm_max: int | None = None
@@ -190,6 +206,8 @@ class CampaignResponse(BaseModel):
     require_existing_behavior: bool = False
     rate_tiers: list[dict] | None = None
     daily_limit: Decimal | None = None
+    max_cashback_per_purchase: Decimal | None = None
+    max_cashback_per_month: Decimal | None = None
     auto_pause: bool = True
     rfm_min: int | None = None
     rfm_max: int | None = None
