@@ -59,6 +59,9 @@ class Settings(KafkaConnection):
     # IdP банка; в демо — scripts/mint_customer_token.py).
     mobile_jwt_secret: SecretStr
     mobile_jwt_issuer: str = Field(default="cashback-demo-idp", min_length=1)
+    # Вход на страницу клиента без банка: выбор из демо-клиентов (api/demo.py).
+    # Только для стендов.
+    demo_login: bool = False
     # SERVICE_JWT_SECRET — подпись service-токена для recommendation_api
     # (iss mobile-api). Поля обязательные, выключателя проверки нет.
     service_jwt_secret: SecretStr

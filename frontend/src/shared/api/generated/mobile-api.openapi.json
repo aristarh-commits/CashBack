@@ -204,6 +204,217 @@
         "title": "CashbackHistoryResponse",
         "type": "object"
       },
+      "CustomerOffer": {
+        "description": "Предложение, которое клиенту уже показали, со всеми условиями.",
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "campaign_id": {
+            "format": "uuid",
+            "title": "Campaign Id",
+            "type": "string"
+          },
+          "campaign_name": {
+            "title": "Campaign Name",
+            "type": "string"
+          },
+          "cashback_rate": {
+            "examples": [
+              "5%"
+            ],
+            "title": "Cashback Rate",
+            "type": "string"
+          },
+          "category_icon_url": {
+            "title": "Category Icon Url",
+            "type": "string"
+          },
+          "category_name": {
+            "title": "Category Name",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "max_cashback_per_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Month"
+          },
+          "max_cashback_per_purchase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cashback Per Purchase"
+          },
+          "mcc_code": {
+            "title": "Mcc Code",
+            "type": "string"
+          },
+          "min_purchase_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Purchase Amount"
+          },
+          "recommendation_id": {
+            "format": "uuid",
+            "title": "Recommendation Id",
+            "type": "string"
+          },
+          "terms_summary": {
+            "maxLength": 140,
+            "title": "Terms Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recommendation_id",
+          "mcc_code",
+          "category_name",
+          "category_icon_url",
+          "cashback_rate",
+          "terms_summary",
+          "campaign_id",
+          "campaign_name",
+          "expires_at"
+        ],
+        "title": "CustomerOffer",
+        "type": "object"
+      },
+      "CustomerOffersResponse": {
+        "properties": {
+          "accepted": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerOffer"
+            },
+            "title": "Accepted",
+            "type": "array"
+          },
+          "open": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerOffer"
+            },
+            "title": "Open",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "accepted",
+          "open"
+        ],
+        "title": "CustomerOffersResponse",
+        "type": "object"
+      },
+      "DemoCustomer": {
+        "properties": {
+          "external_id": {
+            "title": "External Id",
+            "type": "string"
+          },
+          "paid_amount": {
+            "title": "Paid Amount",
+            "type": "string"
+          },
+          "pending_amount": {
+            "title": "Pending Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "external_id",
+          "pending_amount",
+          "paid_amount"
+        ],
+        "title": "DemoCustomer",
+        "type": "object"
+      },
+      "DemoCustomersResponse": {
+        "properties": {
+          "customers": {
+            "items": {
+              "$ref": "#/components/schemas/DemoCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customers"
+        ],
+        "title": "DemoCustomersResponse",
+        "type": "object"
+      },
+      "DemoLoginRequest": {
+        "properties": {
+          "external_id": {
+            "examples": [
+              "demo_00000000"
+            ],
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "External Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "external_id"
+        ],
+        "title": "DemoLoginRequest",
+        "type": "object"
+      },
+      "DemoLoginResponse": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "access_token",
+          "expires_in"
+        ],
+        "title": "DemoLoginResponse",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -856,6 +1067,70 @@
         "summary": "Metrics"
       }
     },
+    "/v1/demo/customers": {
+      "get": {
+        "description": "Несколько клиентов, под которыми удобно показать страницу.",
+        "operationId": "demo_customers_v1_demo_customers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoCustomersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Demo Customers",
+        "tags": [
+          "demo"
+        ]
+      }
+    },
+    "/v1/demo/login": {
+      "post": {
+        "description": "Токен демо-клиента по его номеру — такой же, какой выпустил бы банк.",
+        "operationId": "demo_login_v1_demo_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoLoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Demo Login",
+        "tags": [
+          "demo"
+        ]
+      }
+    },
     "/v1/mobile/cashback/balance/{user_id}": {
       "get": {
         "operationId": "cashback_balance_v1_mobile_cashback_balance__user_id__get",
@@ -1192,6 +1467,55 @@
           }
         ],
         "summary": "Notifications Inbox",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/v1/mobile/offers/{user_id}": {
+      "get": {
+        "description": "Принятые клиентом предложения и те, на которые он ещё не ответил.",
+        "operationId": "customer_offers_v1_mobile_offers__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOffersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Customer Offers",
         "tags": [
           "mobile"
         ]

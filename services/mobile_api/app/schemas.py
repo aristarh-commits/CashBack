@@ -45,6 +45,33 @@ class MobileRecommendationsResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+class CustomerOffer(CashbackCaps):
+    """Предложение, которое клиенту уже показали, со всеми условиями."""
+
+    recommendation_id: uuid.UUID
+    mcc_code: str
+    category_name: str
+    category_icon_url: str
+    cashback_rate: str = Field(examples=["5%"])
+    # За покупку дешевле кэшбэка не будет; null — подойдёт любая.
+    min_purchase_amount: Decimal | None = None
+    terms_summary: str = Field(max_length=140)
+    campaign_id: uuid.UUID
+    campaign_name: str
+    expires_at: datetime
+    # Когда клиент его принял; null — ещё не ответил.
+    accepted_at: datetime | None = None
+
+
+class CustomerOffersResponse(BaseModel):
+    user_id: uuid.UUID
+    # Приняты и действуют: ждут покупку в своей категории. Каждое — за одну.
+    accepted: list[CustomerOffer]
+    # Ждут ответа: принять, отложить или отказаться.
+    open: list[CustomerOffer]
+
+
+# ---------------------------------------------------------------------------
 class CashbackCategory(BaseModel):
     mcc_code: str
     category_name: str

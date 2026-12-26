@@ -343,6 +343,38 @@ print(next(("{status} {result}".format(**r) for r in json.load(sys.stdin)["reque
     [[ $found == "DONE ${3:-}"* ]]
 }
 
+# Страница клиента: открывается, пускает придуманного клиента и показывает его
+# предложения и деньги. Настоящего (не demo_…) демонстрационный вход не знает.
+check_client_page() {
+    log "страница клиента"
+    local page asset api="$BASE/api/mobile/v1" login token user
+    page=$(web "$BASE/client/")
+    grep -q '<div id="client-root">' <<<"$page" || die "/client/ — не страница клиента"
+    grep -q 'client-root' <<<"$(web "$BASE/client/offers")" || die "/client/… открывает админку"
+    asset=$(grep -oE '/assets/client-[^"]+\.js' <<<"$page" | head -1)
+    [[ $(web -o /dev/null -w '%{content_type}' "$BASE$asset") == *javascript* ]] ||
+        die "$asset — не JavaScript"
+    [ "$(web -o /dev/null -w '%{redirect_url}' "$BASE/client")" = "$BASE/client/" ] ||
+        die "/client не ведёт на /client/"
+
+    login=$(web -f "$api/demo/customers" | python3 -c '
+import json, sys
+print(json.dumps({"external_id": json.load(sys.stdin)["customers"][0]["external_id"]}))') ||
+        die "демонстрационный вход не предлагает клиентов"
+    token=$(web -f -H 'Content-Type: application/json' -d "$login" "$api/demo/login" |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+    user=$(python3 -c '
+import base64, json, sys
+print(json.loads(base64.urlsafe_b64decode(sys.argv[1].split(".")[1] + "=="))["sub"])' "$token")
+    for path in offers cashback/balance cashback/history notifications categories; do
+        expect 200 -H "Authorization: Bearer $token" "$api/mobile/$path/$user"
+    done
+    expect 403 -H "Authorization: Bearer $token" \
+        "$api/mobile/offers/00000000-0000-4000-8000-000000000000"
+    expect 404 -H 'Content-Type: application/json' -d '{"external_id":"first_00000000"}' \
+        "$api/demo/login"
+}
+
 check_ingress() {
     log "UI и API через ingress"
     local index asset token stream seen started
@@ -1221,6 +1253,7 @@ PY
 
     forward traefik traefik 18080:80
     check_ingress
+    check_client_page
     check_network
     check_etl
     check_set_aside

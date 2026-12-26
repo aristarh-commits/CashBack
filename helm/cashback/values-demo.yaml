@@ -13,6 +13,7 @@ demoDatastores:
 
 config:
   loginCodeRequired: false   # demo accounts: the password is enough
+  demoLogin: true            # /client/ lets you pick a made-up customer
 
 ingress:
   # Browsers resolve *.localhost to 127.0.0.1 themselves.

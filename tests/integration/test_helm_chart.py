@@ -431,6 +431,7 @@ def route(objects: dict, path: str) -> tuple[str, str, str]:
         # Один Ingress с rewrite превращал /assets/*.js в index.html.
         ("/assets/index-1.js", ("", "frontend", "/assets/index-1.js")),
         ("/campaigns/new", ("", "frontend", "/campaigns/new")),
+        ("/client/", ("", "frontend", "/client/")),
         ("/api/campaigns", ("api", "campaign-manager", "/")),
         ("/api/campaigns/auth/login", ("api", "campaign-manager", "/auth/login")),
         ("/api/mobile/v1/mobile/offers", ("api", "mobile-api", "/v1/mobile/offers")),
@@ -644,12 +645,16 @@ def test_production_example_replaces_every_demo_address(render):
     assert "bank.example" in example["ingress"]["host"]
 
 
-def test_login_code_is_off_only_in_the_demo(render):
-    """Из рабочих файлов значений код не выключает ни один: по умолчанию он обязателен."""
-    assert render()["ConfigMap", "config"]["data"]["LOGIN_CODE_REQUIRED"] == "true"
-    assert _values("values-demo.yaml")["config"]["loginCodeRequired"] is False
+def test_sign_in_is_relaxed_only_in_the_demo(render):
+    """Вход без кода и страница клиента без токена банка — только в demo-значениях."""
+    installed = render()["ConfigMap", "config"]["data"]
+    assert installed["LOGIN_CODE_REQUIRED"] == "true"
+    assert installed["DEMO_LOGIN"] == "false"
+    demo = _values("values-demo.yaml")["config"]
+    assert demo["loginCodeRequired"] is False
+    assert demo["demoLogin"] is True
     for example in (PROD_EXAMPLE, "values-yandex.yaml"):
-        assert "loginCodeRequired" not in _values(example)["config"]
+        assert {"loginCodeRequired", "demoLogin"}.isdisjoint(_values(example)["config"])
 
 
 def test_production_example_has_no_typos_and_no_secrets():

@@ -16,7 +16,7 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.api import health, mobile
+from app.api import demo, health, mobile
 from app.clients.recommendation_client import (
     CircuitBreaker,
     RecommendationClient,
@@ -170,6 +170,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(mobile.router)
+    app.include_router(demo.router)
 
     @app.get("/", tags=["meta"])
     async def root(request: Request) -> dict[str, Any]:

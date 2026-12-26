@@ -645,6 +645,9 @@ services:
       # recommendation-api.
       MOBILE_JWT_SECRET: ${MOBILE_JWT_SECRET:?run make env}
       MOBILE_JWT_ISSUER: ${MOBILE_JWT_ISSUER:-cashback-demo-idp}
+      # The service's own default is false: /client/ without the bank's token,
+      # for made-up customers (external_id demo_…) only.
+      DEMO_LOGIN: ${DEMO_LOGIN:-true}
       SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:?run make env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

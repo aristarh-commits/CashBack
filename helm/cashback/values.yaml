@@ -91,6 +91,9 @@ config:
   # `iss` of the customer tokens mobile-api accepts: the bank IdP in
   # production, scripts/mint_customer_token.py in the demo (ADR-0013).
   mobileJwtIssuer: cashback-demo-idp
+  # Demo stands only: /client/ opens for any made-up customer (external_id
+  # demo_…) without the bank's token. Real customers cannot be entered this way.
+  demoLogin: false
   # Push sender; empty — pushes are only logged.
   fcmEndpoint: ""
 

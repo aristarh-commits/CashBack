@@ -53,7 +53,6 @@ declare global {
   const Link: typeof import('lucide-react').Link
   const List: typeof import('lucide-react').List
   const Loader2Icon: typeof import('lucide-react').Loader2Icon
-  const Map: typeof import('lucide-react').Map
   const Megaphone: typeof import('lucide-react').Megaphone
   const MinusIcon: typeof import('lucide-react').MinusIcon
   const MoreHorizontal: typeof import('lucide-react').MoreHorizontal

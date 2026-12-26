@@ -76,6 +76,17 @@ server {
         proxy_read_timeout 30s;
     }
 
+    # ---- Страница клиента (/client/) ----------------------------------
+    # Отдельный бандл: неизвестный путь под ней — она же, а не админка.
+    # Перенаправление — относительное: в абсолютное nginx вписал бы порт 3000.
+    absolute_redirect off;
+    location = /client {
+        return 301 /client/;
+    }
+    location /client/ {
+        try_files $uri /client/index.html;
+    }
+
     # ---- SPA fallback ------------------------------------------------
     location / {
         try_files $uri $uri/ /index.html;

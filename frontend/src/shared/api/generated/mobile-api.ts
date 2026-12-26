@@ -75,6 +75,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/demo/customers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Demo Customers
+         * @description Несколько клиентов, под которыми удобно показать страницу.
+         */
+        get: operations["demo_customers_v1_demo_customers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/demo/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Demo Login
+         * @description Токен демо-клиента по его номеру — такой же, какой выпустил бы банк.
+         */
+        post: operations["demo_login_v1_demo_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mobile/cashback/balance/{user_id}": {
         parameters: {
             query?: never;
@@ -162,6 +202,26 @@ export interface paths {
         };
         /** Notifications Inbox */
         get: operations["notifications_inbox_v1_mobile_notifications__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mobile/offers/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer Offers
+         * @description Принятые клиентом предложения и те, на которые он ещё не ответил.
+         */
+        get: operations["customer_offers_v1_mobile_offers__user_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -312,6 +372,91 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /**
+         * CustomerOffer
+         * @description Предложение, которое клиенту уже показали, со всеми условиями.
+         */
+        CustomerOffer: {
+            /** Accepted At */
+            accepted_at?: string | null;
+            /**
+             * Campaign Id
+             * Format: uuid
+             */
+            campaign_id: string;
+            /** Campaign Name */
+            campaign_name: string;
+            /**
+             * Cashback Rate
+             * @example 5%
+             */
+            cashback_rate: string;
+            /** Category Icon Url */
+            category_icon_url: string;
+            /** Category Name */
+            category_name: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Max Cashback Per Month */
+            max_cashback_per_month?: string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: string | null;
+            /** Mcc Code */
+            mcc_code: string;
+            /** Min Purchase Amount */
+            min_purchase_amount?: string | null;
+            /**
+             * Recommendation Id
+             * Format: uuid
+             */
+            recommendation_id: string;
+            /** Terms Summary */
+            terms_summary: string;
+        };
+        /** CustomerOffersResponse */
+        CustomerOffersResponse: {
+            /** Accepted */
+            accepted: components["schemas"]["CustomerOffer"][];
+            /** Open */
+            open: components["schemas"]["CustomerOffer"][];
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
+        /** DemoCustomer */
+        DemoCustomer: {
+            /** External Id */
+            external_id: string;
+            /** Paid Amount */
+            paid_amount: string;
+            /** Pending Amount */
+            pending_amount: string;
+        };
+        /** DemoCustomersResponse */
+        DemoCustomersResponse: {
+            /** Customers */
+            customers: components["schemas"]["DemoCustomer"][];
+        };
+        /** DemoLoginRequest */
+        DemoLoginRequest: {
+            /**
+             * External Id
+             * @example demo_00000000
+             */
+            external_id: string;
+        };
+        /** DemoLoginResponse */
+        DemoLoginResponse: {
+            /** Access Token */
+            access_token: string;
+            /** Expires In */
+            expires_in: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -647,6 +792,59 @@ export interface operations {
             };
         };
     };
+    demo_customers_v1_demo_customers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoCustomersResponse"];
+                };
+            };
+        };
+    };
+    demo_login_v1_demo_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DemoLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoLoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cashback_balance_v1_mobile_cashback_balance__user_id__get: {
         parameters: {
             query?: never;
@@ -822,6 +1020,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MobileNotificationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    customer_offers_v1_mobile_offers__user_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerOffersResponse"];
                 };
             };
             /** @description Validation Error */
