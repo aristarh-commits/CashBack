@@ -9,6 +9,10 @@ providers:
     ingressClass: nginx
     ingressClassByName: true
     publishService: { enabled: true }
+    # Срок ответа (proxy-read-timeout) Traefik отсчитывает и на простаивающем
+    # соединении: с обычными 60 с запрос после 30 с простоя обрывался с 504, хотя
+    # сервис его уже выполнил. Простой должен быть много короче срока ответа.
+    upstreamKeepaliveTimeout: 5
   # Этот завёл бы на те же Ingress вторые маршруты, уже без аннотаций: мимо
   # лимита размера, а запросы потока событий — с записью в лог.
   kubernetesIngress: { enabled: false }
