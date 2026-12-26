@@ -237,16 +237,17 @@ spec:
             httpGet: { path: /ping, port: http }
             periodSeconds: 5
           {{- else if eq $name "mlflow" }}
-          command: ["mlflow", "server"]
+          # The volume may hold the database of an older MLflow.
+          command: ["sh", "-c"]
           args:
-            - --host=0.0.0.0
-            - --port=5000
-            - --backend-store-uri=sqlite:////mlflow/mlflow.db
-            - --artifacts-destination=/mlflow/artifacts
-            - --serve-artifacts
-            - --workers=1
+            - >-
+              mlflow db upgrade "$MLFLOW_BACKEND_STORE_URI" &&
+              exec mlflow server --host=0.0.0.0 --port=5000 --workers=1 --serve-artifacts
           env:
             - { name: HOME, value: /tmp }
+            - { name: MLFLOW_BACKEND_STORE_URI, value: "sqlite:////mlflow/mlflow.db" }
+            - { name: MLFLOW_ARTIFACTS_DESTINATION, value: /mlflow/artifacts }
+            {{- include "cashback.mlflowServerEnv" $root | nindent 12 }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5

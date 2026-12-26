@@ -46,15 +46,15 @@
 | Технология        | ADR                                                              |
 |-------------------|------------------------------------------------------------------|
 | Python 3.11       | [`docs/adr/0001-python-as-backend-language.md`](adr/0001-python-as-backend-language.md) |
-| FastAPI 0.115     | [`docs/adr/0002-fastapi-as-web-framework.md`](adr/0002-fastapi-as-web-framework.md) |
+| FastAPI 0.168     | [`docs/adr/0002-fastapi-as-web-framework.md`](adr/0002-fastapi-as-web-framework.md) |
 | Apache Kafka 3.7  | [`docs/adr/0003-kafka-as-message-broker.md`](adr/0003-kafka-as-message-broker.md) |
 | PostgreSQL 16     | [`docs/adr/0004-postgresql-as-oltp.md`](adr/0004-postgresql-as-oltp.md) |
 | ClickHouse 24     | [`docs/adr/0005-clickhouse-as-olap.md`](adr/0005-clickhouse-as-olap.md) |
 | Redis 7.2         | [`docs/adr/0006-redis-as-cache-and-feature-store.md`](adr/0006-redis-as-cache-and-feature-store.md) |
-| LightGBM 4.3      | [`docs/adr/0007-lightgbm-as-ranker.md`](adr/0007-lightgbm-as-ranker.md) |
+| LightGBM 4.7      | [`docs/adr/0007-lightgbm-as-ranker.md`](adr/0007-lightgbm-as-ranker.md) |
 | implicit (SVD++)  | [`docs/adr/0008-svdpp-as-retrieval.md`](adr/0008-svdpp-as-retrieval.md) |
-| MLflow 2.13       | [`docs/adr/0009-mlflow-for-ml-lifecycle.md`](adr/0009-mlflow-for-ml-lifecycle.md) |
-| Airflow 2.9       | [`docs/adr/0010-airflow-for-orchestration.md`](adr/0010-airflow-for-orchestration.md) |
+| MLflow 3.19       | [`docs/adr/0009-mlflow-for-ml-lifecycle.md`](adr/0009-mlflow-for-ml-lifecycle.md) |
+| Airflow 2.11      | [`docs/adr/0010-airflow-for-orchestration.md`](adr/0010-airflow-for-orchestration.md) |
 | Docker / K8s / Helm | [`docs/adr/0011-docker-kubernetes-helm.md`](adr/0011-docker-kubernetes-helm.md) |
 | Frontend FSD      | [`docs/adr/0012-feature-sliced-design.md`](adr/0012-feature-sliced-design.md) |
 
@@ -111,6 +111,7 @@
 | NetworkPolicy / Ingress                                | [`helm/cashback/templates/{networkpolicy,ingress}.yaml`](../helm/cashback/templates/) |
 | Pre-commit hooks (ruff + prettier + shellcheck); mypy — `make typecheck` и CI | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) |
 | Dependabot — еженедельные обновления                  | [`.github/dependabot.yml`](../.github/dependabot.yml) |
+| Проверка на известные уязвимости — каждый день        | [`.github/workflows/audit.yml`](../.github/workflows/audit.yml) |
 | CODEOWNERS                                             | [`.github/CODEOWNERS`](../.github/CODEOWNERS) |
 
 ## Приложения

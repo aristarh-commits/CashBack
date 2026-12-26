@@ -285,7 +285,7 @@ class TransactionConsumer:
             return None  # named references: cannot decode without the deserializer
         writer = fastavro.parse_schema(json.loads(schema.schema_str))
         try:
-            fastavro.schemaless_reader(io.BytesIO(bytes(value[_HEADER_SIZE:])), writer)
+            fastavro.schemaless_reader(io.BytesIO(bytes(value[_HEADER_SIZE:])), writer, None)
         except Exception as decode_exc:  # noqa: BLE001 -- local decode of the bytes only
             return (
                 f"Avro payload does not decode with schema id {schema_id}: "

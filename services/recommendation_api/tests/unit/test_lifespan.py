@@ -39,8 +39,9 @@ class _Producer:
 
 @pytest.fixture()
 def env(monkeypatch, tmp_path):
-    """Настройки сервиса на файловый реестр; кэш get_settings сброшен."""
-    uri = f"file://{tmp_path}/mlruns"
+    """Настройки сервиса на реестр в SQLite; кэш get_settings сброшен."""
+    monkeypatch.chdir(tmp_path)  # артефакты без сервера MLflow пишет в ./mlruns
+    uri = f"sqlite:///{tmp_path}/mlflow.db"
     _Producer.made = []
     monkeypatch.setattr(aiokafka, "AIOKafkaProducer", _Producer)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
@@ -68,7 +69,7 @@ def _publish(uri: str) -> str:
     mlflow.set_experiment("unit")
     with mlflow.start_run():
         mlflow.lightgbm.log_model(
-            model, "model", registered_model_name=MODEL, pip_requirements=["lightgbm"]
+            model, name="model", registered_model_name=MODEL, pip_requirements=["lightgbm"]
         )
     client = MlflowClient()
     version = max(

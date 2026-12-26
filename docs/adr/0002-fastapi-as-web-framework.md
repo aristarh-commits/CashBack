@@ -15,7 +15,7 @@ mobile + frontend clients, and dependency injection for testability.
 
 | Option              | Pros | Cons |
 |---------------------|------|------|
-| **FastAPI 0.115**   | Native async; pydantic v2 validation; OpenAPI 3.1; ASGI; rich middleware ecosystem; great DX | Some startup overhead (lifespan + reflection); pydantic v2 migration cost |
+| **FastAPI 0.168**   | Native async; pydantic v2 validation; OpenAPI 3.1; ASGI; rich middleware ecosystem; great DX | Some startup overhead (lifespan + reflection); pydantic v2 migration cost |
 | Flask 3 + Marshmallow | Simple; familiar.   | Sync-by-default; OpenAPI is bolted-on; slow for async fan-out. |
 | Django REST Framework | Batteries-included; admin UI. | Heavyweight; sync ORM; bad fit for streaming integrations. |
 | Starlette (raw)     | Minimal; max throughput. | We'd reimplement validation + OpenAPI ourselves. |
@@ -25,7 +25,7 @@ throughput (10).
 
 ## Decision
 
-**FastAPI 0.115** with pydantic v2 (`pydantic==2.*`) on **uvicorn[standard]**
+**FastAPI 0.168** with pydantic v2 (`pydantic==2.*`) on **uvicorn[standard]**
 with `--proxy-headers --no-access-log`. Each service uses the same skeleton
 (see e.g. `services/recommendation_api/app/main.py`):
 

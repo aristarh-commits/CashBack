@@ -5,7 +5,7 @@
 #   pip install -r db_migrations/tests/requirements.txt
 #   MIGRATIONS_IT_POSTGRES_DSN=postgresql://cashback:cashback@127.0.0.1:5432/postgres \
 #       python -m pytest db_migrations/tests -q -rs
-pytest==8.3.3
+pytest==9.1.1
 alembic==1.20.0
 SQLAlchemy==2.1.4
 psycopg2-binary==2.9.13

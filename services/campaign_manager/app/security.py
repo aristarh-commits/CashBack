@@ -30,10 +30,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
+import jwt
 import structlog
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -202,14 +202,12 @@ def decode_token(
             audience=audience,
             issuer=ISSUER,
             options={
-                "require_exp": True,
-                "require_iat": True,
-                "require_aud": True,
-                "require_iss": True,
-                "require_sub": True,
+                "require": ["exp", "iat", "aud", "iss", "sub"],
+                # Часы пода-издателя могут чуть спешить: это не подделка.
+                "verify_iat": False,
             },
         )
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
     if payload.get("type") != expected_type:
         raise _unauthorized(f"expected {expected_type} token")

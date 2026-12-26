@@ -9,6 +9,9 @@ Settings требует сильный ``SERVICE_JWT_SECRET`` (stage B, B19): б
 
 from __future__ import annotations
 
+import base64
+import hmac
+import json
 import os
 import time
 from collections.abc import Callable
@@ -27,6 +30,19 @@ ADMIN_JWT_SECRET = "rec-api-tests-admin-secret-fedcba9876543210"
 os.environ.setdefault("JWT_SECRET", ADMIN_JWT_SECRET)
 
 
+def sign(claims: dict, key: str, algorithm: str = "HS256") -> str:
+    """Подпись по RFC 7515 вручную: PyJWT сам не выпустит то, чем подделывают
+    токены, — с пустым ключом или с ``iss`` не строкой."""
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    head = b64(json.dumps({"alg": algorithm, "typ": "JWT"}).encode())
+    body = f"{head}.{b64(json.dumps(claims).encode())}"
+    digest = {"HS256": "sha256", "HS384": "sha384", "HS512": "sha512"}[algorithm]
+    return f"{body}.{b64(hmac.new(key.encode(), body.encode(), digest).digest())}"
+
+
 @pytest.fixture()
 def mint() -> Callable[..., str]:
     """Фабрика HS256-токенов; по умолчанию — валидный service-токен mobile-api.
@@ -34,7 +50,6 @@ def mint() -> Callable[..., str]:
     ``drop`` — клеймы, которые нужно убрать; ``secret`` — ключ подписи
     (по умолчанию SERVICE_JWT_SECRET приложения)."""
     from app.config import get_settings
-    from jose import jwt
 
     def _mint(
         *,
@@ -60,7 +75,7 @@ def mint() -> Callable[..., str]:
         for name in drop:
             claims.pop(name, None)
         key = secret if secret is not None else get_settings().service_jwt_secret.get_secret_value()
-        return jwt.encode(claims, key, algorithm=algorithm)
+        return sign(claims, key, algorithm)
 
     return _mint
 

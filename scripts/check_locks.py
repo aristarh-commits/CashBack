@@ -24,8 +24,6 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 SERVICES = Path(__file__).resolve().parents[1] / "services"
-# etl ставится поверх образа Airflow и закреплён его constraints-файлом.
-WITHOUT_LOCK = {"etl"}
 
 
 def pins(lock: Path) -> dict[str, str]:
@@ -50,10 +48,13 @@ def check(service: Path) -> list[str]:
     if missing:
         return missing
     project = tomllib.loads((service / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    # `airflow` у etl: в образе он есть, а просто пакету не нужен.
+    needed = project["dependencies"] + extras.get("airflow", [])
     in_image, in_dev = pins(image), pins(dev)
     return [
-        *(f"{image.name}: {p}" for p in unmet(project["dependencies"], in_image)),
-        *(f"{dev.name}: {p}" for p in unmet(project["optional-dependencies"]["dev"], in_dev)),
+        *(f"{image.name}: {p}" for p in unmet(needed, in_image)),
+        *(f"{dev.name}: {p}" for p in unmet(extras["dev"], in_dev)),
         *(
             f"{dev.name}: {name}=={in_dev.get(name)}, а в образе {version}"
             for name, version in in_image.items()
@@ -66,8 +67,6 @@ def main() -> int:
     failed = False
     for pyproject in sorted(SERVICES.glob("*/pyproject.toml")):
         service = pyproject.parent
-        if service.name in WITHOUT_LOCK:
-            continue
         problems = check(service)
         failed |= bool(problems)
         print(f"{service.name}: {'не сходится' if problems else 'ok'}")

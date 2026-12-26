@@ -1,0 +1,46 @@
+# =====================================================================
+# Известные уязвимости в закреплённых версиях пакетов
+# (scripts/audit_dependencies.py).
+#
+# Отдельно от ci.yml: о новой уязвимости узнают не из-за правки в
+# репозитории, и чужой PR она останавливать не должна. Поэтому — каждый день
+# и когда меняются сами версии.
+# =====================================================================
+name: dependency-audit
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    paths:
+      - "services/*/requirements*.lock"
+      - "**/requirements*.txt"
+      - "frontend/package-lock.json"
+      - "scripts/audit_dependencies.py"
+      - ".github/workflows/audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Audit pinned versions
+        run: |
+          pip install "pip-audit==2.10.1"
+          python scripts/audit_dependencies.py

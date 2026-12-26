@@ -4,17 +4,24 @@ version = "0.1.0"
 description = "ETL pipeline for the CashBack personalisation system"
 requires-python = ">=3.11"
 authors = [{name = "CashBack team"}]
-# ETL library deps only — Airflow is not one of them (see the `airflow`
-# extra). The Docker image installs this package on top of
-# apache/airflow:2.9.0 WITH the official Airflow constraints
-# (constraints-airflow-2.9.0-py3.12.txt), so every lower bound here must
-# stay satisfiable under those pins: e.g. confluent-kafka==2.3.0 and
-# redis==4.6.0 (apache-airflow-providers-redis requires redis<5).
+# Exact versions of the whole tree: requirements.lock (image) and
+# requirements-dev.lock (CI). Both hold Airflow too: it comes with the
+# `airflow` extra, the unit tests stub its decorators. After editing the lists
+# regenerate them (in this directory):
+#   T="--python-version 3.12 --python-platform x86_64-unknown-linux-gnu --no-annotate --extra airflow"
+#   uv pip compile pyproject.toml $T -o requirements.lock
+#   uv pip compile pyproject.toml $T --extra dev -c requirements.lock -o requirements-dev.lock
+# A new Airflow starts from the constraints it was tested with: delete
+# requirements.lock and add to the first command
+#   -c <(curl -sSf https://raw.githubusercontent.com/apache/airflow/constraints-<version>/constraints-3.12.txt)
+# leaving out the pins scripts/audit_dependencies.py complains about, and move
+# the base image in the Dockerfile along.
 dependencies = [
     "aiokafka[zstd]>=0.11.0",
     "confluent-kafka[avro,schemaregistry]>=2.3.0",
     "pandas>=2.1.0",
-    "pyarrow>=15.0.0",
+    # 26 needs numpy 2, but does not say so in its metadata
+    "pyarrow>=15.0.0,<26",
     "clickhouse-connect>=0.7.0",
     "redis[hiredis]>=4.6.0",
     "pydantic-settings>=2.0.0",
@@ -25,14 +32,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Runtime of the DAGs. Must match the base image in the Dockerfile; install
-# it only together with Airflow's constraints for your Python, e.g.
-#   pip install "services/etl[airflow]" -c services/etl/constraints-airflow-2.9.0-py3.12.txt
-# (other Pythons: https://raw.githubusercontent.com/apache/airflow/constraints-2.9.0/constraints-3.X.txt;
-# not in one command with [dev] — the constraints pin pytest 7).
-# Unit tests do not need it: they stub airflow.decorators.
+# Runtime of the DAGs, the same version as the base image in the Dockerfile.
+# celery — for `docker compose --profile celery`.
 airflow = [
-    "apache-airflow==2.9.0",
+    "apache-airflow[celery]==2.11.2",
 ]
 dev = [
     "pytest>=8.0.0",

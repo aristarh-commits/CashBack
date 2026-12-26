@@ -100,7 +100,7 @@ class LGBMTrainer:
                 eval_metric="auc",
                 callbacks=[lgb.early_stopping(self.EARLY_STOPPING_ROUNDS, verbose=False)],
             )
-            preds = model.predict_proba(X_va)[:, 1]
+            preds = np.asarray(model.predict_proba(X_va))[:, 1]
             auc = float(roc_auc_score(y_va, preds))
             aucs.append(auc)
             log.info("cv_fold", fold=fold, roc_auc=auc)
@@ -160,7 +160,7 @@ class LGBMTrainer:
             # ---------- final fit on full set ---------------------------------
             final_model = LGBMClassifier(**params)
             final_model.fit(X, y, eval_metric="auc")
-            train_preds = final_model.predict_proba(X)[:, 1]
+            train_preds = np.asarray(final_model.predict_proba(X))[:, 1]
             train_auc = float(roc_auc_score(y, train_preds))
 
             # ---------- MLflow tracking ---------------------------------------
@@ -177,7 +177,7 @@ class LGBMTrainer:
 
             mlflow.lightgbm.log_model(
                 final_model,
-                artifact_path=ARTIFACT_PATH,
+                name=ARTIFACT_PATH,
                 registered_model_name=self.registered_model_name,
             )
 

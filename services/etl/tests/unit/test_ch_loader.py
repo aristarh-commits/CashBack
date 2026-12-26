@@ -47,7 +47,9 @@ def _stage_like_dag(tmp_path: Path, records: list[dict]) -> Path:
     """StagingWriter + validate_and_cleanse's rewrite — the DAG's file path."""
     staged = StagingWriter(tmp_path).write_batch(records)
     clean = Path(str(staged).replace(".parquet", ".clean.parquet"))
-    pd.DataFrame.from_records(pq.read_table(staged).to_pylist()).to_parquet(clean, index=False)
+    pd.DataFrame.from_records(pq.read_table(staged, partitioning=None).to_pylist()).to_parquet(
+        clean, index=False
+    )
     return clean
 
 
@@ -63,7 +65,7 @@ def _write(tmp_path: Path, table: pa.Table, name: str = "batch.parquet") -> Path
 def test_avro_metadata_field_is_dropped_and_rows_land(tmp_path):
     records = [_record() for _ in range(5)]
     path = _stage_like_dag(tmp_path, records)
-    assert "metadata" in pq.read_table(path).column_names  # the bug's trigger
+    assert "metadata" in pq.read_table(path, partitioning=None).column_names  # the bug's trigger
 
     ch = FakeClickHouse()
     with capture_logs() as logs:
@@ -81,7 +83,7 @@ def test_avro_metadata_field_is_dropped_and_rows_land(tmp_path):
 
 def test_types_are_normalised_for_clickhouse(tmp_path):
     path = _stage_like_dag(tmp_path, [_record(), _record()])
-    src = pq.read_table(path).schema
+    src = pq.read_table(path, partitioning=None).schema
     assert src.field("merchant_id").type == pa.null()  # all-None column from pandas
 
     ch = FakeClickHouse()
@@ -150,7 +152,9 @@ def test_null_and_date_columns_cast_to_timestamp(tmp_path):
 
 
 def test_missing_required_column_is_a_clear_error(tmp_path):
-    table = pq.read_table(_stage_like_dag(tmp_path, [_record()])).drop_columns(["amount"])
+    table = pq.read_table(_stage_like_dag(tmp_path, [_record()]), partitioning=None).drop_columns(
+        ["amount"]
+    )
     ch = FakeClickHouse()
     with pytest.raises(SchemaMismatchError, match=r"required columns missing: \['amount'\]"):
         ClickHouseLoader(ch).load_parquet(_write(tmp_path, table))
@@ -223,7 +227,9 @@ def test_rows_left_in_buffer_by_a_crashed_attempt_are_not_reinserted(tmp_path):
     path = _stage_like_dag(tmp_path, [_record() for _ in range(3)])
     ch = FakeClickHouse()
     # A previous attempt inserted into the buffer and died before the flush.
-    ch.buffer.extend(ClickHouseLoader(ch)._project(pq.read_table(path), path).to_pylist())
+    ch.buffer.extend(
+        ClickHouseLoader(ch)._project(pq.read_table(path, partitioning=None), path).to_pylist()
+    )
 
     assert ClickHouseLoader(ch).load_paths([path]) == 0
     assert len(ch.raw) == 3

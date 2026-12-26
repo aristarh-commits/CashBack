@@ -90,7 +90,7 @@ async def update_permissions(
     unknown = set(payload.permissions) - set(PERMISSION_KEYS)
     if unknown:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"unknown permission keys: {sorted(unknown)}",
         )
 

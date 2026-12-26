@@ -103,7 +103,7 @@ def test_train_invokes_full_mlflow_pipeline(mock_mlflow, mock_shap, tiny_dataset
     mock_mlflow.lightgbm.log_model.assert_called_once()
     kwargs = mock_mlflow.lightgbm.log_model.call_args.kwargs
     assert kwargs["registered_model_name"] == "cashback_lgbm_ranker"
-    assert kwargs["artifact_path"] == "lgbm_ranker"
+    assert kwargs["name"] == "lgbm_ranker"
 
     # SHAP top-20 logged as a JSON artefact.
     log_dict_calls = mock_mlflow.log_dict.call_args_list

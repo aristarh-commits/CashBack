@@ -105,7 +105,7 @@ async def test_consume_batch_stages_without_committing(make_consumer):
     count, path = await consumer.consume_batch()
 
     assert count == 6
-    assert pq.read_table(path).num_rows == 6
+    assert pq.read_table(path, partitioning=None).num_rows == 6
     assert kafka.commits == []  # committing here loses data if load fails
     assert consumer.pending_offsets() == {
         TopicPartition(TOPIC, 0): 105,  # offsets 100, 102, 104 -> next 105
@@ -129,7 +129,7 @@ async def test_drain_returns_manifest_of_staged_files_and_offsets(make_consumer)
     assert manifest.topic == TOPIC and manifest.group_id == GROUP
     assert manifest.offsets == {0: 3, 1: 42}
     assert manifest.records == 5
-    assert sum(pq.read_table(f).num_rows for f in manifest.files) == 5
+    assert sum(pq.read_table(f, partitioning=None).num_rows for f in manifest.files) == 5
     assert manifest.dead_letter_count == 0 and manifest.dead_letter_files == []
     assert kafka.commits == []
 
@@ -247,7 +247,10 @@ async def test_undecodable_messages_are_dead_lettered(make_consumer):
         count, path = await consumer.consume_batch()
 
     assert count == 2
-    assert pq.read_table(path).column("transaction_id").to_pylist() == ["tx-0", "tx-3"]
+    assert pq.read_table(path, partitioning=None).column("transaction_id").to_pylist() == [
+        "tx-0",
+        "tx-3",
+    ]
     assert consumer.dead_letter_count == 7
     assert consumer.pending_offsets() == {TopicPartition(TOPIC, 0): 19}  # past the bad ones
     assert kafka.commits == []
@@ -445,7 +448,7 @@ async def test_mixed_iso8601_shapes_are_staged_as_sent(make_consumer):
     count, path = await consumer.consume_batch()
 
     assert count == 5
-    assert pq.read_table(path).column("transaction_date").to_pylist() == shapes
+    assert pq.read_table(path, partitioning=None).column("transaction_date").to_pylist() == shapes
 
 
 def test_staging_writer_rejects_empty_input(tmp_path):

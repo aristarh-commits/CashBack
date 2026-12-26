@@ -246,7 +246,9 @@ class ClickHouseLoader:
             raise FileNotFoundError(path)
 
         self.ids_without_consent = set()
-        table = pq.read_table(path)
+        # One file: `dt=…` in its path is not a partition column to merge with
+        # the one inside (pyarrow 16+ refuses to).
+        table = pq.read_table(path, partitioning=None)
         if table.num_rows == 0:
             log.info("skip_empty_parquet", path=str(path))
             return 0

@@ -17,7 +17,7 @@ nightly / weekly on labelled `recommendations.response_status` data.
 
 | Option | Pros | Cons |
 |--------|------|------|
-| **LightGBM 4.3** (GBDT) | Industry-standard for tabular ranking; fast inference; handles missing values; `early_stopping`; SHAP-friendly; PyPI binary wheel | Tree-based — needs careful CV; large model size for many trees |
+| **LightGBM 4.7** (GBDT) | Industry-standard for tabular ranking; fast inference; handles missing values; `early_stopping`; SHAP-friendly; PyPI binary wheel | Tree-based — needs careful CV; large model size for many trees |
 | XGBoost | Same family; well documented. | Slower training; comparable quality. |
 | CatBoost | Native categorical handling; Russian engineering. | Slower inference; bigger memory footprint. |
 | Logistic regression | Interpretable; trivial inference. | Doesn't capture interactions of 108 features without manual feature crosses. |
@@ -25,7 +25,7 @@ nightly / weekly on labelled `recommendations.response_status` data.
 
 ## Decision
 
-**LightGBM 4.3** with the parameter set from listing 3.7 of the thesis:
+**LightGBM 4.7** with the parameter set from listing 3.7 of the thesis:
 
 ```python
 PARAMS = {

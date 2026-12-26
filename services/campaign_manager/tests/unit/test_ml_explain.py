@@ -11,10 +11,10 @@ import json
 import uuid
 
 import httpx
+import jwt
 import pytest
 from app.config import get_settings
 from app.models import RolePermission
-from jose import jwt
 
 USER = uuid.UUID("3f1c8a52-1111-4222-8333-944455556666")
 EXPLANATION = {
@@ -82,7 +82,7 @@ def test_proxies_to_read_only_explain_with_service_token(client, auth, rec_api):
     assert claims["iss"] == "campaign-manager" and claims["type"] == "service"
     assert claims["exp"] - claims["iat"] == 300
     # admin-ключом сервисный токен не подписан
-    with pytest.raises(jwt.JWTError):
+    with pytest.raises(jwt.PyJWTError):
         jwt.decode(
             token,
             get_settings().jwt_secret.get_secret_value(),

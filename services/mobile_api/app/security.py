@@ -8,8 +8,8 @@
   customer-токены сам — их выпускает IdP банка (в демо —
   ``scripts/mint_customer_token.py``);
 * ``aud = cashback-mobile``, ``iss = MOBILE_JWT_ISSUER``, ``type = customer``;
-  ``exp``, ``iat``, ``iss``, ``aud`` и ``sub`` обязательны (python-jose без
-  ``require_*`` молча пропускает токен без ``aud``/``exp``);
+  ``exp``, ``iat``, ``iss``, ``aud`` и ``sub`` обязательны (PyJWT без
+  ``require`` молча пропускает токен без ``exp``);
 * ``sub`` — UUID клиента: всё, что BFF отдаёт или меняет, принадлежит ему.
 
 Коды ответа: 401 — токена нет или он недействителен (подпись, срок, aud,
@@ -26,9 +26,10 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
+import jwt
 from fastapi import Depends, HTTPException, Path, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt.types import Options
 
 from app.config import get_settings
 
@@ -36,12 +37,10 @@ ALGORITHM = "HS256"
 AUDIENCE = "cashback-mobile"
 TOKEN_TYPE = "customer"
 
-_DECODE_OPTIONS = {
-    "require_exp": True,
-    "require_iat": True,
-    "require_iss": True,
-    "require_aud": True,
-    "require_sub": True,
+_DECODE_OPTIONS: Options = {
+    "require": ["exp", "iat", "iss", "aud", "sub"],
+    # Часы издателя могут чуть спешить: это не подделка.
+    "verify_iat": False,
 }
 
 _bearer = HTTPBearer(auto_error=False)
@@ -74,7 +73,7 @@ def decode_customer_token(token: str) -> Customer:
             issuer=settings.mobile_jwt_issuer,
             options=_DECODE_OPTIONS,
         )
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise _unauthorized("invalid or expired token") from exc
     if payload.get("type") != TOKEN_TYPE:
         raise _unauthorized("customer token required")

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import hmac
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
+import jwt
 import pytest
 from app.config import get_settings
 from app.models import AdminUser
@@ -28,7 +32,6 @@ from app.security import (
 )
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from jose import jwt
 
 from tests.unit.fakes import FakeSession
 
@@ -59,6 +62,19 @@ def _creds(token: str) -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
+def _sign(claims: dict, key: str, algorithm: str = "HS256") -> str:
+    """Подпись по RFC 7515 вручную: PyJWT сам не выпустит то, чем подделывают
+    токены, — с пустым ключом или с ``iss`` не строкой."""
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    head = b64(json.dumps({"alg": algorithm, "typ": "JWT"}).encode())
+    body = f"{head}.{b64(json.dumps(claims).encode())}"
+    digest = {"HS256": "sha256", "HS384": "sha384", "HS512": "sha512"}[algorithm]
+    return f"{body}.{b64(hmac.new(key.encode(), body.encode(), digest).digest())}"
+
+
 def _forge(key: str, **overrides) -> str:
     """Admin-токен «как настоящий», подписанный произвольным ключом."""
     now = datetime.now(UTC)
@@ -77,7 +93,7 @@ def _forge(key: str, **overrides) -> str:
         **overrides,
     }
     claims = {k: v for k, v in claims.items() if v is not None}
-    return jwt.encode(claims, key, algorithm="HS256")
+    return _sign(claims, key)
 
 
 def _status(exc: pytest.ExceptionInfo[HTTPException]) -> int:
@@ -147,7 +163,7 @@ def test_refresh_token_rejected_as_access():
 
 
 def test_token_signed_with_empty_key_is_rejected():
-    """B19: python-jose подписывает HS256 пустым ключом — такой токен не
+    """B19: подпись HS256 пустым ключом подделает кто угодно — такой токен не
     должен проходить (раньше пустой JWT_SECRET в helm делал его валидным)."""
     with pytest.raises(HTTPException) as exc:
         decode_token(_forge(""), expected_type="access")

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 from app.security import require_campaign_manager, require_mobile_api
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 from tests.conftest import ADMIN_JWT_SECRET
 from tests.unit.fakes import USER_ID
@@ -43,9 +43,9 @@ def _calls(dependant) -> set:
 
 def test_every_route_is_public_or_has_exactly_its_issuer_check(rec_app):
     seen = set()
-    for route in rec_app.app.routes:
+    for route in iter_route_contexts(rec_app.app.routes):
         path = route.path
-        if not isinstance(route, APIRoute):
+        if not isinstance(route.route, APIRoute):
             assert path in PUBLIC, f"unexpected non-API route {path}"
             continue
         auth = _calls(route.dependant) & _AUTH_DEPENDENCIES

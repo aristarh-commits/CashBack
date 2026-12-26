@@ -402,8 +402,8 @@ def test_refresh_store_failure_after_rotation_is_503(client, db, redis):
 
 @pytest.mark.parametrize("missing", ["jti", "fam"])
 def test_refresh_and_logout_need_jti_and_family(client, db, redis, missing):
+    import jwt
     from app.config import get_settings
-    from jose import jwt
 
     db.put(_user())
     pair = _login(client).json()

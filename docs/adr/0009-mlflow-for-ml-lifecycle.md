@@ -14,15 +14,15 @@ zero-downtime swap, and audit which model produced which decisions.
 
 | Option | Pros | Cons |
 |--------|------|------|
-| **MLflow 2.13** | Open-source, single-binary tracking + registry, native LightGBM flavour, sklearn-flavour for SVD++ when needed, REST API | UX of the Production tag transitions feels dated. |
+| **MLflow 3.19** | Open-source, single-binary tracking + registry, native LightGBM flavour, sklearn-flavour for SVD++ when needed, REST API | UX of the Production tag transitions feels dated. |
 | Weights & Biases | Polished UX. | Hosted-only / paid; not deployable on-prem easily. |
 | Custom Postgres table | Full control. | We'd reimplement everything; no UI. |
 | ClearML / Neptune | Comparable to W&B. | Same lock-in / cost concerns. |
 
 ## Decision
 
-**MLflow 2.13** as a single tracking + registry server. Local stack runs
-`ghcr.io/mlflow/mlflow:v2.13.0` with sqlite backend on a named volume.
+**MLflow 3.19** as a single tracking + registry server. Local stack runs
+`ghcr.io/mlflow/mlflow:v3.19.0` with sqlite backend on a named volume.
 In production the Helm chart runs the server (`mlflow.enabled`) with a
 Postgres backend + S3 artefact store, or points at one you already have.
 

@@ -150,7 +150,6 @@ def create_app() -> FastAPI:
             "Backend-for-Frontend for the mobile client. "
             "Wraps Recommendation API + Postgres + Redis."
         ),
-        openapi_version="3.1.0",
         lifespan=lifespan,
     )
 

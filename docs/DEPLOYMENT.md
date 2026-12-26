@@ -39,7 +39,7 @@
 | Prometheus и Alertmanager | иначе о потерянных покупках и вставших выплатах никто не узнает |
 
 Реестр моделей MLflow ставит сам чарт: ему нужны корзина S3 и база в Postgres. Если у вас уже есть
-MLflow 2.13 с `--serve-artifacts`, вместо блока `mlflow` в настройках задайте `config.mlflowTrackingUri`;
+MLflow 3.19 с `--serve-artifacts`, вместо блока `mlflow` в настройках задайте `config.mlflowTrackingUri`;
 корзина и база `mlflow` тогда не нужны.
 
 **Решите до запуска:**

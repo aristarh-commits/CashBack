@@ -45,7 +45,8 @@ ENV PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
     LOG_LEVEL=INFO \
-    MLFLOW_TRACKING_URI=http://mlflow:5000
+    MLFLOW_TRACKING_URI=http://mlflow:5000 \
+    MLFLOW_DISABLE_TELEMETRY=true
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgomp1 \

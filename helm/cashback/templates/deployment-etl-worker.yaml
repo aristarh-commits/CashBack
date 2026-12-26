@@ -48,7 +48,9 @@ spec:
         {{- toYaml $svc.podSecurityContext | nindent 8 }}
       initContainers:
         # Metadata DB: schema (idempotent, Airflow takes its own DB lock) and
-        # the UI admin; reset-password applies a password changed later.
+        # the UI admin; reset-password applies a password changed later. In
+        # Airflow 2.11 it fails with the default session backend, and with this
+        # one it leaves open sessions alone — db clean ends them.
         - name: airflow-migrate
           image: {{ include "cashback.image" (dict "root" . "name" "etl" "image" $svc.image) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
@@ -61,7 +63,10 @@ spec:
               airflow users create --role Admin --username admin \
                 --password "$AIRFLOW_ADMIN_PASSWORD" \
                 --email admin@cashback.local --firstname Admin --lastname User
-              airflow users reset-password --username admin --password "$AIRFLOW_ADMIN_PASSWORD"
+              AIRFLOW__WEBSERVER__SESSION_BACKEND=securecookie \
+                airflow users reset-password --username admin --password "$AIRFLOW_ADMIN_PASSWORD"
+              airflow db clean --tables session --clean-before-timestamp 2100-01-01 \
+                --skip-archive --yes
           {{- include "cashback.airflowEnv" . | nindent 10 }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}

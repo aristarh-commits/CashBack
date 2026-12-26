@@ -68,7 +68,7 @@ def airflow(monkeypatch, tmp_path):
         "airflow.configuration": {
             "conf": types.SimpleNamespace(get=lambda section, key: str(tmp_path))
         },
-        "airflow.utils": {},
+        "airflow.utils": {"timezone": types.SimpleNamespace(coerce_datetime=lambda v: v)},
         "airflow.utils.db_cleanup": {"run_cleanup": lambda **kw: world.cleaned.append(kw)},
         "airflow.utils.session": {"create_session": create_session},
         "sqlalchemy": {"text": lambda sql: sql},

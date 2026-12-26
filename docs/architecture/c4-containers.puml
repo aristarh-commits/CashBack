@@ -31,7 +31,7 @@ System_Boundary(cashback, "CashBack") {
         "Слушает transactions.raw, начисляет кэшбэк, публикует cashback.accrued. Listings 3.11 + 3.12.")
 
     Container(etl, "ETL service (Airflow)",
-        "Airflow 2.9 + Python",
+        "Airflow 2.11 + Python",
         "DAGs cashback_daily_etl + ml_retrain_pipeline (Listings 3.2 / 3.3 / 3.4 / 3.6).")
 
     Container(ml_training, "ML training (CronJob)",
@@ -54,7 +54,7 @@ System_Boundary(cashback, "CashBack") {
     ContainerQueue(kafka, "Kafka", "3.7 KRaft",
         "Topics: transactions.raw, transactions.refunds, recommendations.created, cashback.accrued, offer.accepted.")
 
-    Container(mlflow, "MLflow", "2.13",
+    Container(mlflow, "MLflow", "3.19",
         "Tracking + Model Registry. ModelWatcher polls каждые 60 с.")
 
 }
