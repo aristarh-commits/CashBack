@@ -17,29 +17,59 @@ export interface AdminUser {
   // Этап B: пароль выдан при установке/сброшен — до смены работает только
   // экран «Смена пароля».
   must_change_password?: boolean;
+  /** Одноразовый код входа настроен. */
+  login_code_set?: boolean;
+  /** Код обязателен, но ещё не настроен — работает только экран настройки. */
+  must_set_login_code?: boolean;
   // Фаза 26: живые права роли (для гейтов меню/страниц).
   permissions?: Record<string, boolean>;
 }
 
-/** Ответ /auth/login, /auth/refresh и /auth/change-password. */
+/** Ответ /auth/login, /auth/refresh, /auth/change-password и /auth/code/confirm. */
 interface TokenPair {
   access_token: string;
   refresh_token: string;
   token_type: string;
   must_change_password?: boolean;
+  must_set_login_code?: boolean;
 }
+
+/** detail 401-ответа /auth/login: пароль верен, нужен код из приложения. */
+export const LOGIN_CODE_REQUIRED = 'one-time code required';
+export const LOGIN_CODE_INVALID = 'invalid one-time code';
 
 /** Матрица прав всех ролей (uppercase-ключи), фаза 26. */
 export type RolePermissionsMatrix = Record<AdminRole, Record<string, boolean>>;
 
 export const authApi = {
   /** Ошибки (401/429/сеть) показывает форма входа — без toast. */
-  login: async (email: string, password: string): Promise<{ mustChangePassword: boolean }> => {
+  login: async (email: string, password: string, code?: string): Promise<void> => {
     const { data } = await campaignClient.post<TokenPair>(
-      '/auth/login', { email, password }, { silent: true },
+      '/auth/login', { email, password, ...(code ? { code } : {}) }, { silent: true },
     );
     setTokens(data.access_token, data.refresh_token);
-    return { mustChangePassword: !!data.must_change_password };
+  },
+
+  /** Ключ для приложения-аутентификатора; каждый вызов выдаёт новый. */
+  startLoginCode: async (): Promise<{ secret: string; uri: string }> => {
+    const { data } = await campaignClient.post<{ secret: string; uri: string }>(
+      '/auth/code/setup', undefined, { silent: true },
+    );
+    return data;
+  },
+
+  /** Первый код из приложения. Прежние токены гаснут, работаем с новой парой. */
+  confirmLoginCode: async (code: string): Promise<void> => {
+    const { data } = await campaignClient.post<TokenPair>(
+      '/auth/code/confirm', { code }, { silent: true },
+    );
+    setTokens(data.access_token, data.refresh_token);
+  },
+
+  /** Сотрудник потерял телефон: новый код он настроит при входе. */
+  resetLoginCode: async (userId: string): Promise<AdminUser> => {
+    const { data } = await campaignClient.delete<AdminUser>(`/auth/users/${userId}/code`);
+    return data;
   },
 
   /**

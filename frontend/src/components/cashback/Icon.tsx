@@ -5,7 +5,7 @@ import {
   ShoppingCart, Pill, Fuel, Utensils, Store, Hotel, Bus, Laptop, Shirt,
   Clapperboard, Hammer, Sparkles, Sandwich, BookOpen, Megaphone, Users, Banknote, Target,
   CircleCheck, CreditCard, Wallet, Trophy, TrendingUp, TriangleAlert,
-  ShieldCheck, ChartColumn, Zap, Hourglass, Rocket, Tag, Inbox,
+  ShieldCheck, ChartColumn, Zap, Hourglass, Rocket, Tag, Inbox, Smartphone,
   type LucideIcon,
 } from "lucide-react";
 
@@ -21,6 +21,7 @@ const REGISTRY: Record<string, LucideIcon> = {
   "trophy": Trophy, "trending-up": TrendingUp, "triangle-alert": TriangleAlert,
   "shield-check": ShieldCheck, "chart-column": ChartColumn, "zap": Zap,
   "hourglass": Hourglass, "rocket": Rocket, "inbox": Inbox,
+  "smartphone": Smartphone,
 };
 
 interface IconProps {

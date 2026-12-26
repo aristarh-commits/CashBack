@@ -189,6 +189,21 @@ export function useCampaignOps() {
       campaignApi.updateStatus(id, action),
     onSuccess: invalidate,
   });
+  // Обновляем список и при отказе: 409 значит, что на экране старый черновик.
+  const submit = useMutation({
+    mutationFn: (id: string) => campaignApi.submit(id),
+    onSettled: invalidate,
+  });
+  const approve = useMutation({
+    mutationFn: ({ id, submittedAt }: { id: string; submittedAt: string }) =>
+      campaignApi.approve(id, submittedAt),
+    onSettled: invalidate,
+  });
+  const sendBack = useMutation({
+    mutationFn: ({ id, submittedAt, reason }: { id: string; submittedAt: string; reason: string }) =>
+      campaignApi.sendBack(id, submittedAt, reason),
+    onSettled: invalidate,
+  });
   const remove = useMutation({
     mutationFn: (id: string) => campaignApi.remove(id),
     onSuccess: invalidate,
@@ -197,7 +212,7 @@ export function useCampaignOps() {
     mutationFn: (id: string) => campaignApi.archive(id),
     onSuccess: invalidate,
   });
-  return { create, update, setStatus, remove, archive, invalidate };
+  return { create, update, setStatus, submit, approve, sendBack, remove, archive, invalidate };
 }
 
 /** UI-статус → FSM-действие бэкенда. */
@@ -589,6 +604,7 @@ export interface UiAdminUser {
   avatar: string;
   lastLogin: string;
   isActive: boolean;
+  loginCodeSet: boolean;
 }
 
 function adminUserToUi(u: AdminUser): UiAdminUser {
@@ -605,6 +621,7 @@ function adminUserToUi(u: AdminUser): UiAdminUser {
         })
       : 'Ещё не входил',
     isActive: u.is_active,
+    loginCodeSet: !!u.login_code_set,
   };
 }
 
@@ -629,7 +646,11 @@ export function useAdminUsers(enabled: boolean) {
       authApi.updateUser(id, patch),
     onSuccess: invalidate,
   });
-  return { query, create, update };
+  const resetCode = useMutation({
+    mutationFn: (id: string) => authApi.resetLoginCode(id),
+    onSuccess: invalidate,
+  });
+  return { query, create, update, resetCode };
 }
 
 // ── Матрица прав ролей (фаза 26) ────────────────────────────────────────────

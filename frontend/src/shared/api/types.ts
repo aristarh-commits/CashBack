@@ -41,6 +41,17 @@ export interface CampaignCreatePayload {
   min_tx_amounts?: Record<string, string | number> | null;
 }
 
+/** Кто готовил запуск кампании и кто его подтвердил. */
+export interface CampaignLaunch {
+  author: string | null;
+  submitted_by: string | null;
+  submitted_by_name: string | null;
+  submitted_at: string | null;
+  approved_by_name: string | null;
+  approved_at: string | null;
+  return_reason: string | null;
+}
+
 export interface Campaign {
   campaign_id: string;
   name: string;
@@ -68,6 +79,7 @@ export interface Campaign {
   min_tx_amounts?: Record<string, string>;
   /** Этап C (B24): когда кампанию отправили в архив; null — не в архиве. */
   archived_at?: string | null;
+  launch: CampaignLaunch;
 }
 
 export interface CampaignSummary {

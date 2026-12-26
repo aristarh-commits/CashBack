@@ -125,6 +125,8 @@ initContainer until the schema is not older than their release, so a rolling
 upgrade is: new schema → new pods, while the old pods keep serving. Hence
 migrations must stay compatible with the previous release.
 
+* An upgrade is not visible from outside: a stopping pod keeps answering for
+  5 s, until the ingress controller has stopped sending it requests.
 * A rollback does not downgrade the schema: the older image leaves a newer
   schema alone.
 * Database unreachable or migration failed — the Job retries
@@ -339,6 +341,19 @@ required while `ingress.enabled=true` (rendering fails without it and on
 `*`); uvicorn then takes the client from that controller's
 `X-Forwarded-For`. Nothing wider: any pod in a trusted range can forge the
 client IP.
+
+With `config.loginCodeRequired` (`LOGIN_CODE_REQUIRED`, on by default) the
+password is not enough: at the first sign-in every employee, `admin@bank.ru`
+included, links an authenticator app and from then on enters its code. The
+keys are stored encrypted with a key derived from `JWT_SECRET`, so a new
+`JWT_SECRET` makes everybody link the app again. A lost phone: another
+employee resets the code on the «Пользователи» page; if there is nobody,
+
+```bash
+kubectl -n cashback exec deploy/cashback-campaign-manager -- python -m app.login_code reset admin@bank.ru
+```
+
+`values-demo.yaml` turns the codes off.
 
 `config.corsOrigins` (`CORS_ORIGINS`, comma-separated) is empty by default:
 the UI is same-origin through the ingress; `*` is refused by the services.

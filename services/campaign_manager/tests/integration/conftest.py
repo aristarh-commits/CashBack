@@ -19,8 +19,11 @@ import pytest
 # импорте; CI экспортирует свои случайные ключи на прогон.
 os.environ.setdefault("JWT_SECRET", "integration-test-jwt-secret-0123456789abcdef")
 os.environ.setdefault("SERVICE_JWT_SECRET", "integration-test-service-secret-0123456789abcdef")
+# Одноразовый код при входе проверяет test_login_code.
+os.environ.setdefault("LOGIN_CODE_REQUIRED", "false")
 
 BOOTSTRAP_PASSWORD = "Bootstrap-chosen-42"
+EMPLOYEE_PASSWORD = "Employee-chosen-42"
 
 
 @pytest.fixture(scope="module")
@@ -84,3 +87,54 @@ async def stack(db_dsn):
             yield SimpleNamespace(client=client, engine=engine, app=app)
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+def employee(stack):
+    """``await employee("m@bank.ru", "MARKETER")`` → заголовок нового сотрудника,
+    который уже сменил временный пароль."""
+
+    async def _employee(email: str = "second@bank.ru", role: str = "MARKETER") -> dict[str, str]:
+        temporary = "Temporary-pass-42"
+        r = await stack.client.post(
+            "/auth/users",
+            json={
+                "email": email,
+                "password": temporary,
+                "full_name": f"{role} {email}",
+                "role": role,
+            },
+        )
+        assert r.status_code == 201, r.text
+        r = await stack.client.post("/auth/login", json={"email": email, "password": temporary})
+        r = await stack.client.post(
+            "/auth/change-password",
+            headers={"Authorization": f"Bearer {r.json()['access_token']}"},
+            json={"current_password": temporary, "new_password": EMPLOYEE_PASSWORD},
+        )
+        assert r.status_code == 200, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    return _employee
+
+
+@pytest.fixture
+def launch(stack, employee):
+    """``await launch(cid)`` — черновик администратора запускает второй сотрудник;
+    возвращает ответ ``POST …/approve``."""
+    approver: dict[str, str] = {}
+
+    async def _launch(campaign_id) -> dict:
+        if not approver:
+            approver.update(await employee("approver@bank.ru"))
+        r = await stack.client.post(f"/campaigns/{campaign_id}/submit")
+        assert r.status_code == 200, r.text
+        r = await stack.client.post(
+            f"/campaigns/{campaign_id}/approve",
+            headers=approver,
+            json={"submitted_at": r.json()["launch"]["submitted_at"]},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    return _launch

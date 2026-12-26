@@ -12,6 +12,7 @@ const REFRESH_KEY = "cashback.refresh_token";
 let accessToken: string | null = null;
 const listeners = new Set<() => void>();
 const passwordChangeListeners = new Set<() => void>();
+const loginCodeListeners = new Set<() => void>();
 
 export function getAccessToken(): string | null {
   return accessToken;
@@ -60,4 +61,14 @@ export function requirePasswordChange(): void {
 export function onPasswordChangeRequired(fn: () => void): () => void {
   passwordChangeListeners.add(fn);
   return () => passwordChangeListeners.delete(fn);
+}
+
+/** То же для 403 «one-time code setup required» — экран настройки кода входа. */
+export function requireLoginCodeSetup(): void {
+  loginCodeListeners.forEach(fn => fn());
+}
+
+export function onLoginCodeSetupRequired(fn: () => void): () => void {
+  loginCodeListeners.add(fn);
+  return () => loginCodeListeners.delete(fn);
 }

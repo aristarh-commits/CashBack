@@ -118,6 +118,11 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
         rfm_min=None,
         rfm_max=None,
         created_by=None,
+        submitted_by=None,
+        submitted_at=None,
+        approved_by=None,
+        approved_at=None,
+        return_reason=None,
         archived_at="2026-01-15T00:00:00Z",
     )
     session = ScriptedSession((cid,), [("5411", None)], rows={cid: row})

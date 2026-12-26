@@ -317,6 +317,22 @@ ledger mutable and lacks `transaction_at`.
   is allowed (`starts_in_future: true` in the response, the UI shows
   "запустится {start_date}") — eligibility starts at `start_date`.
 
+### Two people launch a campaign (migration 032)
+
+* A campaign spends the bank's money, and one person could set any budget and
+  start it. Now `POST /campaigns/{id}/submit` hands a DRAFT over and
+  `POST …/approve` (permission `campaigns_approve`) makes it ACTIVE; `activate`
+  on a DRAFT is 409. `created_by` and `submitted_by` cannot approve — the role
+  does not matter; `ck_campaign_two_people` holds the same in the database.
+* What is launched is what was reviewed: an edit withdraws the submission, and
+  approve / return carry the `submitted_at` the reviewer saw (409 if it is
+  stale). The row is locked `FOR UPDATE`, so two approvals launch once.
+* Pause, resume and complete need one person: a launched campaign's terms do
+  not change, and stopping the spending must not wait for a colleague.
+* Not covered: an administrator can create a second account and approve with it.
+  The log names both (`user_created … by`, `campaign_approved … by`); preventing
+  it needs accounts issued outside this system.
+
 ### Budget is spent only by accruals (B23)
 
 `POST /campaigns/{id}/budget/check` and its Redis holds are gone. Read-only
@@ -614,7 +630,7 @@ PAID.
 * `db_migrations/migrations/versions/009_money_integrity.py`, `db_migrations/tests/`.
 * `db_migrations/migrations/versions/012_late_purchases_and_outbox.py`,
   `013_unpaid_purchases.py`, `014_dead_letters_closed.py`, `023_operations.py`,
-  `030_customer_card.py`;
+  `030_customer_card.py`, `032_launch_approval_and_login_code.py`;
   `services/etl/app/reconcile.py`, `services/etl/app/quarantine.py`,
   `services/transaction_listener/app/unpaid.py`, `app/dlq.py`, `app/operations.py`;
   `services/campaign_manager/app/api/operations.py`, `app/api/customers.py`,

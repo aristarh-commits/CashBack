@@ -8,7 +8,7 @@ import { useAudienceEstimate } from "@/shared/api/live";
 import type { AudienceEstimate } from "@/shared/api/types";
 import {
   useReferenceData, type CampaignOps, type CurrentUser, type MccOption,
-  type Permissions, type SegmentOption, type ToastMessage,
+  type SegmentOption, type ToastMessage,
 } from "@/shared/model";
 
 // «2026-07-01» → «01.07.2026» (даты кампаний в UI — дни, без часового пояса).
@@ -25,6 +25,11 @@ const fmtRubShort = (n: number) =>
 const fmtRub = (n: number) => "₽" + n.toLocaleString("ru");
 const fmtRubSigned = (n: number, exact = false) =>
   (n < 0 ? "−" : "") + (Math.abs(n) >= 1000 && !exact ? fmtRubShort(Math.abs(n)) : fmtRub(Math.round(Math.abs(n))));
+const fmtMoment = (iso: string) => new Date(iso).toLocaleString("ru", {
+  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+});
+/** Черновик отправлен на запуск и ждёт подтверждения другого сотрудника. */
+const awaitsLaunch = (c: UiCampaign) => c.status === "draft" && !!c.launch?.submittedAt;
 /** Доля бюджета, %: у кампании без бюджета — 0, а не NaN. */
 const spentPct = (c: UiCampaign) => (c.budget > 0 ? Math.round(c.spent / c.budget * 100) : 0);
 
@@ -38,7 +43,9 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
   const { segments, mccCategories } = useReferenceData();
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<UiCampaign | null>(null);
+  // Карточка — всегда из свежего списка: запускают то, что на экране.
+  const [selectedId, setSelectedId] = useState<UiCampaign["id"] | null>(null);
+  const selected = campaigns.find(c => c.id === selectedId) ?? null;
   const [showWizard, setShowWizard] = useState(false);
   const [editCampaign, setEditCampaign] = useState<UiCampaign | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -50,41 +57,37 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
     { id: "active", label: "Активные" },
     { id: "paused", label: "Приостановленные" },
     { id: "draft", label: "Черновики" },
+    { id: "waiting", label: "Ждут запуска" },
     { id: "completed", label: "Завершённые" },
   ];
+  const inTab = (c: UiCampaign, tab: string) =>
+    tab === "all" || (awaitsLaunch(c) ? "waiting" : c.status) === tab;
 
   const filtered = campaigns.filter(c => {
-    const matchStatus = filter === "all" || c.status === filter;
+    const matchStatus = inTab(c, filter);
     const matchSearch = !search || c.name.toLowerCase().includes(search.toLowerCase());
     return matchStatus && matchSearch;
   });
 
   // Возвращает true, если кампания записана (визард закрывается).
-  async function handleSaveCampaign(data: CampaignForm) {
+  async function handleSaveCampaign(data: CampaignForm, submit: boolean) {
     const isEdit = !!editCampaign;
-    const res = await ops.save(data, isEdit);
+    const res = await ops.save(data, isEdit, submit);
     if (!res.saved) return false; // ошибка уже показана toast-интерцептором API-клиента
-    const launch = data.status === "active";
-    if (res.activationFailed) {
-      // Кампания записана, но запуск отклонён: она черновик (запустить можно из
-      // карточки). Визард всё равно закрываем — повторный «Запуск» создал бы дубль.
+    if (res.submitFailed) {
+      // Черновик записан — отправить его можно из карточки. Визард всё равно
+      // закрываем: повторная «Отправка» создала бы дубль.
       setToast({
         msg: isEdit
-          ? "Изменения сохранены, но запустить кампанию не удалось — она осталась черновиком"
-          : "Кампания сохранена как черновик — запустить её не удалось",
+          ? "Изменения сохранены, но отправить кампанию на запуск не удалось"
+          : "Кампания сохранена как черновик — отправить её на запуск не удалось",
         type: "error",
-      });
-    } else if (launch && res.startsInFuture) {
-      // B25: активна, но платить начнёт только со start_date.
-      setToast({
-        msg: `${isEdit ? "Кампания обновлена" : "Кампания создана"} и активирована — запустится ${fmtDay(data.startDate)}`,
-        type: "success",
       });
     } else {
       setToast({
         msg: isEdit
-          ? (launch ? "Кампания обновлена и запущена" : "Кампания обновлена")
-          : (launch ? "Кампания создана и запущена" : "Кампания создана и добавлена в список"),
+          ? (submit ? "Кампания обновлена и отправлена на запуск" : "Кампания обновлена")
+          : (submit ? "Кампания создана и отправлена на запуск" : "Кампания создана и добавлена в список"),
         type: "success",
       });
     }
@@ -97,33 +100,42 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
     const res = await ops.changeStatus(id, newStatus);
     if (!res.changed) return;
     const labels = { active: "запущена", paused: "приостановлена", completed: "завершена", draft: "обновлена" };
-    const startDate = (campaigns.find(c => c.id === id) || selected)?.startDate;
+    announceLaunch(res.startsInFuture, campaigns.find(c => c.id === id), `Кампания ${labels[newStatus]}`);
+  }
+
+  // B25: активна, но платить начнёт только со start_date.
+  function announceLaunch(startsInFuture: boolean | undefined, c: UiCampaign | undefined, otherwise: string) {
     setToast({
-      msg: res.startsInFuture
-        ? `Кампания активирована — запустится ${fmtDay(startDate)}`
-        : `Кампания ${labels[newStatus]}`,
+      msg: startsInFuture ? `Кампания активирована — запустится ${fmtDay(c?.startDate)}` : otherwise,
       type: "success",
     });
-    if (selected?.id === id) setSelected(s => s && { ...s, status: newStatus });
+  }
+
+  async function handleSubmit(id: UiCampaign["id"]) {
+    if (await ops.submit(id)) setToast({ msg: "Кампания отправлена на запуск", type: "success" });
+  }
+
+  async function handleApprove(c: UiCampaign) {
+    const res = await ops.approve(c);
+    if (res.changed) announceLaunch(res.startsInFuture, c, "Кампания запущена");
+  }
+
+  async function handleSendBack(c: UiCampaign, reason: string) {
+    if (await ops.sendBack(c, reason)) setToast({ msg: "Кампания возвращена на доработку", type: "info" });
   }
 
   async function handleDelete(id: UiCampaign["id"]) {
     const ok = await ops.remove(id);
     if (!ok) return;
-    setSelected(null);
+    setSelectedId(null);
     setToast({ msg: "Кампания удалена", type: "info" });
   }
 
   async function handleArchive(id: UiCampaign["id"]) {
     const ok = await ops.archive(id);
     if (!ok) return;
-    setSelected(null);
+    setSelectedId(null);
     setToast({ msg: "Кампания отправлена в архив", type: "info" });
-  }
-
-  function toggleArchived(show: boolean) {
-    ops.setShowArchived(show);
-    if (!show && selected?.archivedAt) setSelected(null);
   }
 
   const segName = (id: string) => segments.find(s => s.id === id)?.name || id;
@@ -152,7 +164,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
             color: "#64748b", cursor: "pointer", whiteSpace: "nowrap", userSelect: "none",
           }}>
             <input type="checkbox" checked={!!ops.showArchived}
-              onChange={e => toggleArchived(e.target.checked)}
+              onChange={e => ops.setShowArchived(e.target.checked)}
               style={{ accentColor: "oklch(0.55 0.18 230)", margin: 0 }} />
             Показать архив
           </label>
@@ -171,7 +183,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
               border: "none", cursor: "pointer", transition: "all 0.15s",
               background: filter === f.id ? "oklch(0.55 0.18 230)" : "transparent",
               color: filter === f.id ? "white" : "#64748b",
-            }}>{f.label} <span style={{ opacity: 0.7 }}>({campaigns.filter(c => f.id === "all" || c.status === f.id).length})</span>
+            }}>{f.label} <span style={{ opacity: 0.7 }}>({campaigns.filter(c => inTab(c, f.id)).length})</span>
             </button>
           ))}
         </div>
@@ -183,7 +195,7 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
           )}
           {filtered.map(c => (
             <CampaignCard key={c.id} campaign={c} selected={selected?.id === c.id}
-              onClick={() => setSelected(c)} />
+              onClick={() => setSelectedId(c.id)} />
           ))}
         </div>
       </div>
@@ -193,15 +205,17 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
         <CampaignDetail
           key={selected.id} // подтверждение удаления/архива — только для этой кампании
           campaign={selected}
-          onClose={() => setSelected(null)}
+          onClose={() => setSelectedId(null)}
           onEdit={() => { setEditCampaign(selected); setShowWizard(true); }}
           onStatusChange={handleStatusChange}
+          onSubmit={handleSubmit}
+          onApprove={handleApprove}
+          onSendBack={handleSendBack}
           onDelete={handleDelete}
           onArchive={handleArchive}
-          perms={perms}
+          currentUser={currentUser}
           segName={segName}
           mccName={mccName}
-          isLive={isLive}
         />
       ) : (
         <div style={{
@@ -233,13 +247,24 @@ function Campaigns({ currentUser, wizardVariant, campaigns, ops }: {
   );
 }
 
-// ── Archived Badge (B24) ──────────────────────────────────────────────────────
-function ArchivedBadge() {
+// ── Badges ────────────────────────────────────────────────────────────────────
+function Badge({ background, color, children }: { background: string; color: string; children: ReactNode }) {
   return (
     <span style={{
       display: "inline-flex", alignItems: "center", padding: "3px 10px", borderRadius: 20,
-      fontSize: 12, fontWeight: 600, background: "#e2e8f0", color: "#475569",
-    }}>В архиве</span>
+      fontSize: 12, fontWeight: 600, background, color,
+    }}>{children}</span>
+  );
+}
+
+/** Статус кампании и то, чего в нём не видно: архив (B24), ожидание запуска. */
+function CampaignBadges({ campaign: c }: { campaign: UiCampaign }) {
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <StatusBadge status={c.status} />
+      {awaitsLaunch(c) && <Badge background="#ffedd5" color="#c2410c">Ждёт запуска</Badge>}
+      {c.archivedAt && <Badge background="#e2e8f0" color="#475569">В архиве</Badge>}
+    </div>
   );
 }
 
@@ -259,10 +284,7 @@ function CampaignCard({ campaign: c, selected, onClick }: {
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 10 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, color: "#0d1929", marginBottom: 4, textWrap: "balance" }}>{c.name}</div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <StatusBadge status={c.status} />
-            {c.archivedAt && <ArchivedBadge />}
-          </div>
+          <CampaignBadges campaign={c} />
         </div>
         <div style={{ textAlign: "right", flexShrink: 0, marginLeft: 12 }}>
           <div style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, fontSize: 18, color: "oklch(0.45 0.18 160)" }}>{c.cashbackRate}%</div>
@@ -332,25 +354,95 @@ function CampaignEffectBlock({ campaign: c }: { campaign: UiCampaign }) {
   );
 }
 
+/** Черновик запускают вдвоём: кто отправил, чего он ждёт или почему вернули. */
+function LaunchNote({ campaign: c, own, canApprove }: {
+  campaign: UiCampaign; own: boolean; canApprove: boolean;
+}) {
+  const l = c.launch;
+  const waiting = awaitsLaunch(c);
+  if (!waiting && !(c.status === "draft" && l?.returnReason)) return null;
+  return (
+    <div data-testid="campaign-launch" style={{
+      margin: "14px 0 4px", padding: "12px 14px", borderRadius: 10, fontSize: 13, lineHeight: 1.5,
+      background: "#fff7ed", border: "1px solid #fed7aa", color: "#7c2d12",
+    }}>
+      {waiting ? <>
+        <strong>Ждёт запуска.</strong> На запуск отправлено {fmtMoment(l!.submittedAt!)}
+        {l!.submittedByName && <> — {l!.submittedByName}</>}.{" "}
+        {own ? "Подтвердить запуск должен другой сотрудник."
+          : canApprove ? "Проверьте условия и запустите или верните на доработку."
+          : "Подтвердит сотрудник с правом запуска."}
+      </> : <><strong>Вернули на доработку:</strong> {l!.returnReason}</>}
+    </div>
+  );
+}
+
+/** Подтверждение чужого черновика. */
+function LaunchDecision({ onApprove, onSendBack }: {
+  onApprove: () => Promise<void>; onSendBack: (reason: string) => Promise<void>;
+}) {
+  const [returning, setReturning] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    try { await action(); } finally { setBusy(false); }
+  }
+
+  if (!returning) {
+    return (
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="success" style={{ flex: 1 }} disabled={busy} onClick={() => run(onApprove)}>Запустить</Button>
+        <Button variant="secondary" style={{ flex: 1 }} disabled={busy} onClick={() => setReturning(true)}>Вернуть</Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <textarea value={reason} aria-label="Что исправить" placeholder="Что исправить" maxLength={500} rows={3}
+        autoFocus onChange={e => setReason(e.target.value)} style={{
+          width: "100%", boxSizing: "border-box", padding: "9px 12px", resize: "vertical",
+          border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13, fontFamily: "inherit",
+          outline: "none", color: "#0d1929", background: "white",
+        }} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="danger" style={{ flex: 1 }} disabled={busy || !reason.trim()}
+          onClick={() => run(() => onSendBack(reason.trim()))}>Вернуть на доработку</Button>
+        <Button variant="ghost" onClick={() => setReturning(false)}>Отмена</Button>
+      </div>
+    </>
+  );
+}
+
 interface CampaignDetailProps {
   campaign: UiCampaign;
   onClose: () => void;
   onEdit: () => void;
   onStatusChange: (id: UiCampaign["id"], newStatus: UiCampaign["status"]) => void;
+  onSubmit: (id: UiCampaign["id"]) => void;
+  onApprove: (campaign: UiCampaign) => Promise<void>;
+  onSendBack: (campaign: UiCampaign, reason: string) => Promise<void>;
   onDelete: (id: UiCampaign["id"]) => void;
   onArchive: (id: UiCampaign["id"]) => void;
-  perms: Permissions;
+  currentUser: CurrentUser;
   segName: (id: string) => string;
   mccName: (code: string) => string;
-  isLive: boolean;
 }
 
-function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete, onArchive, perms, segName, mccName, isLive }: CampaignDetailProps) {
+function CampaignDetail({
+  campaign: c, onClose, onEdit, onStatusChange, onSubmit, onApprove, onSendBack, onDelete, onArchive,
+  currentUser, segName, mccName,
+}: CampaignDetailProps) {
   const [confirm, setConfirm] = useState<"delete" | "archive" | null>(null);
+  const { perms } = currentUser;
   const archived = !!c.archivedAt;
-  // В live-режиме бэкенд разрешает править поля только у черновиков (FSM);
-  // архивная кампания не меняется вовсе.
-  const canEditFields = !archived && (!isLive || c.status === "draft");
+  // Условия запущенной кампании не меняются; архивная не меняется вовсе.
+  const canEditFields = !archived && c.status === "draft";
+  // Свою кампанию — созданную или отправленную — запускает другой, даже если
+  // это администратор.
+  const own = c.createdBy === currentUser.id || c.launch?.submittedBy === currentUser.id;
+  const canApprove = perms.campaigns_approve && !own;
   // B24 (право campaigns_delete): удалить можно только черновик без истории;
   // журнал начислений не удаляется — приостановленную или завершённую
   // кампанию отправляют в архив. ACTIVE — сначала пауза.
@@ -369,10 +461,7 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 15, fontWeight: 700, color: "#0d1929", marginBottom: 8, textWrap: "balance" }}>{c.name}</div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <StatusBadge status={c.status} />
-              {archived && <ArchivedBadge />}
-            </div>
+            <CampaignBadges campaign={c} />
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: "#94a3b8", fontSize: 18, padding: "0 0 0 8px" }}>×</button>
         </div>
@@ -380,6 +469,7 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
 
       {/* Body */}
       <div style={{ flex: 1, overflowY: "auto", padding: "0 20px" }}>
+        {!archived && <LaunchNote campaign={c} own={own} canApprove={canApprove} />}
         <DetailRow label="Ставка кэшбэка" value={<span style={{ color: "oklch(0.45 0.18 160)", fontFamily: "'JetBrains Mono', monospace", fontSize: 16 }}>{c.cashbackRate}%</span>} />
         <DetailRow label="Период" value={`${c.startDate} — ${c.endDate}`} />
         <DetailRow label="Охват" value={fmt(c.reach) + " клиентов"} />
@@ -391,6 +481,10 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
         <DetailRow label="CTR" value={c.ctr > 0 ? c.ctr + "%" : "—"} />
         <DetailRow label="Сегменты" value={c.segments.map(segName).join(", ")} />
         <DetailRow label="Категории MCC" value={c.categories.map(mccName).join(", ")} />
+        {c.launch?.author && <DetailRow label="Автор" value={c.launch.author} />}
+        {c.launch?.approvedAt && (
+          <DetailRow label="Запуск подтверждён" value={[c.launch.approvedByName, fmtMoment(c.launch.approvedAt)].filter(Boolean).join(", ")} />
+        )}
         {c.archivedAt && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
 
         <CampaignEffectBlock campaign={c} />
@@ -406,19 +500,23 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
       </div>
 
       {/* Actions — у архивной кампании их нет (статус больше не меняется) */}
-      {!archived && (perms.campaigns_edit || perms.campaigns_delete) && (
+      {!archived && (perms.campaigns_edit || perms.campaigns_delete || (canApprove && awaitsLaunch(c))) && (
         <div style={{ padding: "14px 20px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: 8 }}>
+          {canApprove && awaitsLaunch(c) && (
+            <LaunchDecision onApprove={() => onApprove(c)} onSendBack={reason => onSendBack(c, reason)} />
+          )}
           {perms.campaigns_edit && (
             <div style={{ display: "flex", gap: 8 }}>
               <Button
                 variant="primary" style={{ flex: 1 }}
                 disabled={!canEditFields}
-                title={canEditFields ? undefined : "В live-режиме редактируются только черновики — активные кампании неизменяемы для аудита"}
+                title={!canEditFields ? "Редактируются только черновики — условия запущенной кампании не меняются"
+                  : awaitsLaunch(c) ? "После правки черновик нужно будет отправить на запуск снова" : undefined}
                 onClick={() => { if (canEditFields) onEdit(); }}
               >Редактировать</Button>
               {c.status === "active" && <Button variant="secondary" onClick={() => onStatusChange(c.id, "paused")}>⏸</Button>}
               {c.status === "paused" && <Button variant="success" onClick={() => onStatusChange(c.id, "active")}>▶</Button>}
-              {c.status === "draft" && <Button variant="success" style={{ flex: 1 }} onClick={() => onStatusChange(c.id, "active")}>Запустить</Button>}
+              {c.status === "draft" && !awaitsLaunch(c) && <Button variant="success" style={{ flex: 1 }} onClick={() => onSubmit(c.id)}>На запуск</Button>}
             </div>
           )}
           {(canDelete || canArchive) && (
@@ -504,7 +602,7 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
   variant: "steps" | "vertical";
   initial: UiCampaign | null;
   isLive: boolean;
-  onSave: (data: CampaignForm) => Promise<boolean>;
+  onSave: (data: CampaignForm, submit: boolean) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [step, setStep] = useState(0);
@@ -564,10 +662,7 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
     true,
   ][step];
 
-  // overrides (статус) накладываются явно: setField асинхронен, и сохранение
-  // из того же обработчика увидело бы старый form — вместо запуска уходил
-  // черновик, а активация не запрашивалась.
-  async function handleSave(overrides: Pick<CampaignForm, "status">) {
+  async function handleSave(submit: boolean) {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
@@ -577,10 +672,9 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
       saved = await onSave({
         ...(initial || {}),
         ...form,
-        ...overrides,
         reach: reach.clients ?? 0,
         minTxAmount: minTx,
-      });
+      }, submit);
     } finally {
       // После успеха визард закрывается; после ошибки — даём повторить.
       if (!saved) {
@@ -666,16 +760,16 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
             {stepError && (
               <span style={{ fontSize: 12, fontWeight: 600, color: "#dc2626" }}>{stepError}</span>
             )}
-            {form.status === "draft" && step === 4 && (
-              <Button variant="secondary" disabled={saving} onClick={() => handleSave({ status: "draft" })}>Сохранить черновик</Button>
+            {step === 4 && (
+              <Button variant="secondary" disabled={saving} onClick={() => handleSave(false)}>Сохранить черновик</Button>
             )}
             {step < 4 ? (
               <Button variant="primary" disabled={!canNext} onClick={() => setStep(s => s + 1)}>
                 Далее →
               </Button>
             ) : (
-              <Button variant="success" disabled={saving} onClick={() => handleSave({ status: "active" })}>
-                <Icon name="rocket" size={15} color="white" /> Запустить кампанию
+              <Button variant="success" disabled={saving} onClick={() => handleSave(true)}>
+                <Icon name="rocket" size={15} color="white" /> Отправить на запуск
               </Button>
             )}
           </div>
@@ -1042,7 +1136,7 @@ function StepReview({ form, segments, categories, reach, onJump }: {
       </ReviewSection>
       <div style={{ background: "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))", borderRadius: 12, padding: "16px 20px", border: "1px solid oklch(0.85 0.08 230)" }}>
         <div style={{ fontSize: 13, fontWeight: 700, color: "#0d1929", marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}><Icon name="rocket" size={15} color="#0d1929" /> Готово к запуску</div>
-        <div style={{ fontSize: 13, color: "#64748b" }}>После нажатия «Запустить» кампания станет активной и предложения начнут рассылаться клиентам.</div>
+        <div style={{ fontSize: 13, color: "#64748b" }}>Запуск подтверждает другой сотрудник: он проверит условия и запустит кампанию или вернёт её с причиной. До этого клиенты ничего не увидят.</div>
       </div>
     </div>
   );

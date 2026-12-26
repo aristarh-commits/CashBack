@@ -50,6 +50,28 @@ export const campaignApi = {
     return data;
   },
 
+  /** Черновик — на запуск. Подтверждает другой сотрудник: `approve`. */
+  submit: async (id: string): Promise<Campaign> => {
+    const { data } = await campaignClient.post<Campaign>(`/campaigns/${id}/submit`);
+    return data;
+  },
+
+  /** `submittedAt` — отправка, которую видел сотрудник: если черновик с тех
+   *  пор изменили, сервер ответит 409. */
+  approve: async (id: string, submittedAt: string): Promise<StatusActionResponse> => {
+    const { data } = await campaignClient.post<StatusActionResponse>(
+      `/campaigns/${id}/approve`, { submitted_at: submittedAt },
+    );
+    return data;
+  },
+
+  sendBack: async (id: string, submittedAt: string, reason: string): Promise<Campaign> => {
+    const { data } = await campaignClient.post<Campaign>(
+      `/campaigns/${id}/return`, { submitted_at: submittedAt, reason },
+    );
+    return data;
+  },
+
   get: async (id: string): Promise<Campaign> => {
     const { data } = await campaignClient.get<Campaign>(`/campaigns/${id}`);
     return data;

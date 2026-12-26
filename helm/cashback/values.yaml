@@ -85,6 +85,9 @@ config:
   corsOrigins: ""
   # Cashback is paid on the 1st of the month after the purchase, in this zone.
   cashbackPayoutTimezone: Europe/Moscow
+  # Employees sign in to the admin UI with a password and a one-time code from
+  # an authenticator app (README → Secrets). false — password only: demo stands.
+  loginCodeRequired: true
   # `iss` of the customer tokens mobile-api accepts: the bank IdP in
   # production, scripts/mint_customer_token.py in the demo (ADR-0013).
   mobileJwtIssuer: cashback-demo-idp
@@ -371,6 +374,8 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-body-size: "8m"
     # Traefik checks the size only while buffering; ingress-nginx's default.
     nginx.ingress.kubernetes.io/proxy-request-buffering: "on"
+    # A lost pod or node does not answer at all: try the next pod after 5 s, not 60.
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "5"
   # … and per object. The API and event objects cut the /api/<service> prefix.
   apiAnnotations:
     nginx.ingress.kubernetes.io/use-regex: "true"

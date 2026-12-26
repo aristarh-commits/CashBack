@@ -74,9 +74,9 @@ for (const [key, label] of SIDEBAR_PAGES) {
   });
 }
 
-test('кампании приходят из API (4 из стаба, архивная скрыта), карточка открывается', async () => {
+test('кампании приходят из API (5 из стаба, архивная скрыта), карточка открывается', async () => {
   await page.locator('aside >> text=Кампании').first().click();
-  await expect(page.getByText(/^Все \(4\)/)).toBeVisible();
+  await expect(page.getByText(/^Все \(5\)/)).toBeVisible();
   await page.getByText(/Супермаркеты 5% \(live\)/).first().click();
   await expect(page.getByText('Освоение бюджета')).toBeVisible();
 });
@@ -462,7 +462,7 @@ test('визард сохраняет дневной лимит; он виден
   await expect(page.getByText(/^₽1\s500 за покупку, ₽4\s000 на клиента в месяц$/)).toBeVisible();
 });
 
-// ── B46: «Запустить кампанию» реально активирует ────────────────────────────
+// ── B46: мастер сохраняет и отправляет на запуск; запускает другой сотрудник ─
 const CAMPAIGNS_PATH = '/api/campaigns/campaigns';
 
 /** Записывает мутации кампаний (всё, кроме GET) как «METHOD path?query». */
@@ -490,36 +490,118 @@ function waitForCreate(p: Page): Promise<Response> {
  */
 async function waitSaveToastGone(p: Page): Promise<void> {
   await expect(p.getByText(
-    /Кампания (создана|обновлена|сохранена|отправлена|активирована|запущена|удалена)|Изменения сохранены/,
+    /Кампания (создана|обновлена|сохранена|отправлена|активирована|запущена|возвращена|удалена)|Изменения сохранены/,
   )).toHaveCount(0);
 }
 
 const wizardOpen = (p: Page) => p.getByText(/Шаг \d из 5/);
+const sendBtn = (p: Page) => p.getByRole('button', { name: 'Отправить на запуск' });
+const launchBtn = (p: Page) => p.getByRole('button', { name: 'Запустить', exact: true });
+const launchNote = (p: Page) => p.getByTestId('campaign-launch');
 
-test('«Запустить кампанию»: POST /campaigns → PATCH /status?action=activate, в списке активна (B46)', async () => {
+/** Второй сотрудник работает в своём браузере — здесь прямо через API. */
+type StubCampaign = { campaign_id: string; launch: { return_reason: string | null } };
+async function asMarketer() {
+  const json = { 'Content-Type': 'application/json' };
+  const login = await (await stubApi('/auth/login', {
+    method: 'POST', headers: json, body: JSON.stringify(STUB_USERS.marketer),
+  })).json();
+  return async (method: string, path: string, body?: unknown): Promise<StubCampaign> => {
+    const r = await stubApi(path, {
+      method, headers: { ...json, Authorization: `Bearer ${login.access_token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    expect(r.ok, `${method} ${path}: ${r.status}`).toBe(true);
+    return r.json();
+  };
+}
+
+/** Черновик маркетолога, уже отправленный на запуск; список на странице свежий. */
+async function submittedByMarketer(name: string, startInDays = 0) {
+  const api = await asMarketer();
+  const { campaign_id: id } = await api('POST', '/campaigns', {
+    name, target_segment_ids: [9, 10], mcc_codes: ['5942'], cashback_rate: '5',
+    budget_total: '100000', allowed_channels: ['ONLINE'],
+    start_date: `${isoDay(startInDays)}T00:00:00Z`, end_date: `${isoDay(startInDays + 30)}T00:00:00Z`,
+  });
+  await api('POST', `/campaigns/${id}/submit`);
+  await page.reload();
+  await page.locator('aside >> text=Кампании').first().click();
+  await page.getByText(name).first().click();
+  return { id, api };
+}
+
+test('«Отправить на запуск»: POST /campaigns → POST …/submit, кампания ждёт другого сотрудника (B46)', async () => {
   await waitSaveToastGone(page);
   await openNewCampaignWizard(page);
   await fillWizardToReview(page, 'Запуск-B46');
+  await expect(page.getByText(/Запуск подтверждает другой сотрудник/)).toBeVisible();
   const rec = recordCampaignMutations(page);
   const createdResp = waitForCreate(page);
   try {
-    await page.getByRole('button', { name: /Запустить кампанию/ }).click();
+    await sendBtn(page).click();
     const created = await (await createdResp).json();
-    // Активируется именно созданная кампания и строго после создания.
+    // Отправляется именно созданная кампания и строго после создания.
     await expect.poll(() => rec.calls).toEqual([
       `POST ${CAMPAIGNS_PATH}`,
-      `PATCH ${CAMPAIGNS_PATH}/${created.campaign_id}/status?action=activate`,
+      `POST ${CAMPAIGNS_PATH}/${created.campaign_id}/submit`,
     ]);
   } finally {
     rec.stop();
   }
-  await expect(page.getByText('Кампания создана и запущена')).toBeVisible();
-  // Список перечитан из стаба: кампания в «Активных», т.е. там она ACTIVE.
+  await expect(page.getByText('Кампания создана и отправлена на запуск')).toBeVisible();
+  // Список перечитан из стаба: кампания ждёт запуска, а не работает.
   await page.getByText(/^Активные \(/).click();
-  await expect(page.getByText('Запуск-B46')).toBeVisible();
+  await expect(page.getByText('Запуск-B46')).toHaveCount(0);
+  await page.getByText(/^Черновики \(/).click();
+  await expect(page.getByText('Запуск-B46')).toHaveCount(0);
+  await page.getByText(/^Ждут запуска \(/).click();
+  await page.getByText('Запуск-B46').first().click();
+  // Свою кампанию не запускает даже администратор.
+  await expect(launchNote(page)).toContainText('Подтвердить запуск должен другой сотрудник');
+  await expect(launchBtn(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Вернуть', exact: true })).toHaveCount(0);
+  await page.getByText(/^Все \(/).click();
 });
 
-test('двойной клик по «Запустить кампанию» → ровно один POST (B46)', async () => {
+test('чужой черновик: видно, кто отправил; «Запустить» → POST …/approve, кампания активна', async () => {
+  await waitSaveToastGone(page);
+  await page.getByText('Электроника 4% (ждёт запуска)').first().click();
+  await expect(launchNote(page)).toContainText('Мария Соколова');
+  const approved = page.waitForRequest(r => /\/approve$/.test(r.url()));
+  await launchBtn(page).click();
+  // Запускают ту отправку, которую видели.
+  expect((await approved).postDataJSON().submitted_at).toBeTruthy();
+  await expect(page.getByText('Кампания запущена')).toBeVisible();
+  await expect(launchNote(page)).toHaveCount(0);
+  await expect(page.getByText(/^Аристарх Панин, \d\d\.\d\d\.\d{4}/)).toBeVisible();
+  await page.getByText(/^Активные \(/).click();
+  await expect(page.getByText('Электроника 4% (ждёт запуска)').first()).toBeVisible();
+  await page.getByText(/^Все \(/).click();
+});
+
+test('черновик изменили, пока его смотрели → 409, на экране новый; «Вернуть» — с причиной', async () => {
+  await waitSaveToastGone(page);
+  const { id, api } = await submittedByMarketer('Книги-на-проверку');
+  await expect(page.getByText('₽100К')).toBeVisible();
+  await api('PATCH', `/campaigns/${id}`, { budget_total: '900000' });
+  await api('POST', `/campaigns/${id}/submit`);
+  await launchBtn(page).click();
+  await expect(page.getByText(/campaign changed after you opened it/)).toBeVisible();
+  await expect(page.getByText('₽900К')).toBeVisible();     // карточка — уже новая версия
+  await expect(page.getByText('Кампания запущена')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Вернуть', exact: true }).click();
+  const sendBack = page.getByRole('button', { name: 'Вернуть на доработку' });
+  await expect(sendBack).toBeDisabled();
+  await page.getByLabel('Что исправить').fill('Бюджет больше согласованного');
+  await sendBack.click();
+  await expect(page.getByText('Кампания возвращена на доработку')).toBeVisible();
+  await expect(launchNote(page)).toHaveText('Вернули на доработку: Бюджет больше согласованного');
+  expect((await api('GET', `/campaigns/${id}`)).launch.return_reason).toBe('Бюджет больше согласованного');
+});
+
+test('двойной клик по «Отправить на запуск» → одна кампания и одна отправка (B46)', async () => {
   // Медленная сеть: ответ на создание задерживаем, чтобы второй клик
   // гарантированно пришёлся на ещё открытый визард.
   const slowCreate = (u: URL) => u.pathname === CAMPAIGNS_PATH;
@@ -532,13 +614,13 @@ test('двойной клик по «Запустить кампанию» → �
   await fillWizardToReview(page, 'Дабл-клик-B46');
   const rec = recordCampaignMutations(page);
   try {
-    await page.getByRole('button', { name: /Запустить кампанию/ }).dblclick();
+    await sendBtn(page).dblclick();
     // Визард закрывается не раньше ответа на (задержанный) первый POST, а
     // второй клик обработан сразу — второй POST, если бы был, уже записан.
     await expect(wizardOpen(page)).toBeHidden();
-    expect(rec.calls.filter(c => c.startsWith('POST '))).toEqual([`POST ${CAMPAIGNS_PATH}`]);
-    expect(rec.calls.filter(c => c.startsWith('PATCH '))).toHaveLength(1);
-    await expect(page.getByText('Кампания создана и запущена')).toBeVisible();
+    expect(rec.calls.filter(c => c === `POST ${CAMPAIGNS_PATH}`)).toHaveLength(1);
+    expect(rec.calls.filter(c => c.endsWith('/submit'))).toHaveLength(1);
+    await expect(page.getByText('Кампания создана и отправлена на запуск')).toBeVisible();
   } finally {
     rec.stop();
     await page.unroute(slowCreate);
@@ -546,12 +628,12 @@ test('двойной клик по «Запустить кампанию» → �
   await expect(page.getByText('Дабл-клик-B46')).toHaveCount(1);
 });
 
-test('активация отклонена после создания → «сохранена как черновик», без ложного успеха (B46)', async () => {
-  const statusUrl = (u: URL) => /^\/api\/campaigns\/campaigns\/[0-9a-f-]{36}\/status$/.test(u.pathname);
-  await page.route(statusUrl, route => route.fulfill({
+test('отправка отклонена после создания → «сохранена как черновик», без ложного успеха (B46)', async () => {
+  const submitUrl = (u: URL) => /^\/api\/campaigns\/campaigns\/[0-9a-f-]{36}\/submit$/.test(u.pathname);
+  await page.route(submitUrl, route => route.fulfill({
     status: 409,
     contentType: 'application/json',
-    body: JSON.stringify({ detail: 'activation rejected (e2e)' }),
+    body: JSON.stringify({ detail: 'submission rejected (e2e)' }),
   }));
   await waitSaveToastGone(page);
   await openNewCampaignWizard(page);
@@ -559,25 +641,25 @@ test('активация отклонена после создания → «с
   const rec = recordCampaignMutations(page);
   const createdResp = waitForCreate(page);
   try {
-    await page.getByRole('button', { name: /Запустить кампанию/ }).click();
+    await sendBtn(page).click();
     const created = await (await createdResp).json();
     await expect.poll(() => rec.calls).toEqual([
       `POST ${CAMPAIGNS_PATH}`,
-      `PATCH ${CAMPAIGNS_PATH}/${created.campaign_id}/status?action=activate`,
+      `POST ${CAMPAIGNS_PATH}/${created.campaign_id}/submit`,
     ]);
     await expect(page.getByText(/Кампания сохранена как черновик/)).toBeVisible();
     await expect(page.getByText(/Кампания создана/)).toHaveCount(0);
-    // Визард закрыт: повторное «Запустить» создало бы дубль.
+    // Визард закрыт: повторная отправка создала бы дубль.
     await expect(wizardOpen(page)).toBeHidden();
   } finally {
     rec.stop();
-    await page.unroute(statusUrl);
+    await page.unroute(submitUrl);
   }
   await page.getByText(/^Черновики \(/).click();
   await expect(page.getByText('Сбой-запуска-B46')).toBeVisible();
 });
 
-test('«Сохранить черновик» → только POST, без активации; кампания в черновиках (B46)', async () => {
+test('«Сохранить черновик» → только POST, без отправки; кампания в черновиках (B46)', async () => {
   await waitSaveToastGone(page);
   await openNewCampaignWizard(page);
   await fillWizardToReview(page, 'Черновик-B46');
@@ -594,7 +676,7 @@ test('«Сохранить черновик» → только POST, без ак
   await expect(page.getByText('Черновик-B46')).toBeVisible();
 });
 
-test('черновик → «Редактировать» → «Запустить кампанию»: PATCH полей, затем PATCH /status (B46)', async () => {
+test('черновик → «Редактировать» → «Отправить на запуск»: PATCH полей, затем POST …/submit (B46)', async () => {
   await waitSaveToastGone(page);
   await page.locator('aside >> text=Дашборд').first().click();
   await page.locator('aside >> text=Кампании').first().click();
@@ -605,20 +687,20 @@ test('черновик → «Редактировать» → «Запустит
   await expect(page.getByText(/Шаг 5 из 5/)).toBeVisible();
   const rec = recordCampaignMutations(page);
   try {
-    await page.getByRole('button', { name: /Запустить кампанию/ }).click();
+    await sendBtn(page).click();
     await expect(wizardOpen(page)).toBeHidden();
     const id = /^PATCH \/api\/campaigns\/campaigns\/([0-9a-f-]{36})$/.exec(rec.calls[0] ?? '')?.[1];
     expect(id, `первый вызов: ${rec.calls[0]}`).toBeTruthy();
-    // Сначала правка полей черновика, затем запуск именно этой кампании.
+    // Сначала правка полей черновика, затем отправка именно этой кампании.
     expect(rec.calls).toEqual([
       `PATCH ${CAMPAIGNS_PATH}/${id}`,
-      `PATCH ${CAMPAIGNS_PATH}/${id}/status?action=activate`,
+      `POST ${CAMPAIGNS_PATH}/${id}/submit`,
     ]);
-    await expect(page.getByText('Кампания обновлена и запущена')).toBeVisible();
+    await expect(page.getByText('Кампания обновлена и отправлена на запуск')).toBeVisible();
   } finally {
     rec.stop();
   }
-  await page.getByText(/^Активные \(/).click();
+  await page.getByText(/^Ждут запуска \(/).click();
   await expect(page.getByText('Черновик-B46').first()).toBeVisible();
   await page.getByText(/^Все \(/).click(); // следующие тесты ждут нефильтрованный список
 });
@@ -655,7 +737,7 @@ test('архивные кампании скрыты; «Показать арх�
 
 test('с историей — «В архив» вместо «Удалить» → POST …/archive; активная — ни то ни другое (B24)', async () => {
   await waitSaveToastGone(page);
-  await page.getByText('Запуск-B46').first().click();                 // ACTIVE
+  await page.getByText('Электроника 4% (ждёт запуска)').first().click();   // уже ACTIVE
   await expect(deleteBtn(page)).toHaveCount(0);
   await expect(archiveBtn(page)).toHaveCount(0);
   await expect(page.getByText('Отправить в архив можно после паузы или завершения')).toBeVisible();
@@ -685,25 +767,12 @@ test('с историей — «В архив» вместо «Удалить» 
 
 test('запуск с будущим стартом: starts_in_future → «запустится ДД.ММ.ГГГГ» (B25)', async () => {
   await waitSaveToastGone(page);
-  await openNewCampaignWizard(page);
-  await fillWizardToReview(page, 'Будущий-старт-B25', { startInDays: 10 });
-  const activated = page.waitForResponse(r => /\/status\?action=activate$/.test(r.url()));
-  await page.getByRole('button', { name: /Запустить кампанию/ }).click();
-  expect((await (await activated).json()).starts_in_future).toBe(true);
-  await expect(page.getByText(`Кампания создана и активирована — запустится ${ruDay(isoDay(10))}`))
-    .toBeVisible();
-  await expect(page.getByText('Кампания создана и запущена')).toHaveCount(0);
-
-  // Черновик с будущим стартом, запуск из карточки.
-  await waitSaveToastGone(page);
-  await openNewCampaignWizard(page);
-  await fillWizardToReview(page, 'Черновик-будущий-B25', { startInDays: 7 });
-  await page.getByRole('button', { name: /Сохранить черновик/ }).click();
-  await expect(wizardOpen(page)).toBeHidden();
-  await waitSaveToastGone(page);
-  await page.getByText('Черновик-будущий-B25').first().click();
-  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await submittedByMarketer('Будущий-старт-B25', 7);
+  const approved = page.waitForResponse(r => /\/approve$/.test(r.url()));
+  await launchBtn(page).click();
+  expect((await (await approved).json()).starts_in_future).toBe(true);
   await expect(page.getByText(`Кампания активирована — запустится ${ruDay(isoDay(7))}`)).toBeVisible();
+  await expect(page.getByText('Кампания запущена')).toHaveCount(0);
 });
 
 test('запуск после end_date → 409, кампания остаётся черновиком (B25)', async () => {
@@ -714,11 +783,11 @@ test('запуск после end_date → 409, кампания остаётс�
   await expect(wizardOpen(page)).toBeHidden();
   await waitSaveToastGone(page);
   await page.getByText('Закончилась-B25').first().click();
-  const activated = page.waitForResponse(r => /\/status\?action=activate$/.test(r.url()));
-  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
-  expect((await activated).status()).toBe(409);
+  const submitted = page.waitForResponse(r => /\/submit$/.test(r.url()));
+  await page.getByRole('button', { name: 'На запуск', exact: true }).click();
+  expect((await submitted).status()).toBe(409);
   await expect(page.getByText('campaign has already ended (end_date has passed)')).toBeVisible();
-  await expect(page.getByText(/Кампания (запущена|активирована)/)).toHaveCount(0);
+  await expect(page.getByText(/Кампания отправлена/)).toHaveCount(0);
   await page.getByText(/^Черновики \(/).click();
   await expect(page.getByText('Закончилась-B25').first()).toBeVisible();
   await page.getByText(/^Все \(/).click();

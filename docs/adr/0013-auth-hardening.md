@@ -122,6 +122,21 @@ endpoint mints customer tokens.
 * A generated password must be changed first: such an access token carries
   `pwd_change` and gets 403 `password change required` everywhere except
   `GET /auth/me` and `POST /auth/change-password`.
+* One-time code (migration 032): TOTP by RFC 6238 — SHA-1, 6 digits, 30 s, the
+  neighbouring step accepted — because every authenticator app reads exactly
+  these parameters. `POST /auth/login` checks the password first and answers
+  401 `one-time code required` only then, so the code tells nothing about
+  somebody else's password. Without a code set up the access token gets 403
+  `one-time code setup required` everywhere except `GET /auth/me` and
+  `POST /auth/code/setup|confirm`; a temporary password is changed before that,
+  or whoever set it could link their own phone. `totp_last_step` is moved by a
+  conditional UPDATE: of two logins with one code one succeeds. Codes are
+  throttled per account (10 per 15 min), not per address: there are only 10^6.
+  The key is stored encrypted (Fernet, key = HMAC of `JWT_SECRET`): a database
+  copy alone yields no codes. A lost phone is reset by another employee
+  (`DELETE /auth/users/{id}/code`, never one's own — a stolen session must not
+  be able to drop the code) or by `python -m app.login_code reset <email>`.
+  `LOGIN_CODE_REQUIRED` is true by default, false on the demo stands.
 * Refresh rotation: every refresh `jti` is single-use (`GETDEL` of
   `auth:refresh:{jti}`); presenting a used one revokes the whole family;
   `POST /auth/logout` revokes it explicitly; Redis down → 503 (fail closed).
@@ -250,6 +265,8 @@ endpoint mints customer tokens.
   never sees `MOBILE_JWT_SECRET` (nor mobile_api `JWT_SECRET`), so neither can
   refuse them being equal; `make env` warns about an existing `.env` and Helm
   checks only the values it renders itself (not `externalSecrets`).
+* **One-time codes can be phished** together with the password: a look-alike
+  page can relay both within 30 s. Hardware keys (WebAuthn) would close it.
 * **Throttle fail-open**: with Redis down, login has no brute-force limit
   (logged as an error).
 * **Symmetric service key.** mobile_api and campaign_manager share

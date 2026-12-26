@@ -279,6 +279,21 @@ def test_probe_outlasts_the_dependency_checks_of_the_service(render):
         assert probe.get("timeoutSeconds", 1) > max(checks), name
 
 
+def test_a_stopping_pod_still_answers(render):
+    """Traefik узнаёт об уходящем поде с задержкой до 2 с и всё это время шлёт ему запросы."""
+    objects = render()
+    behind_a_service = {"campaign-manager", "mobile-api", "recommendation-api", "frontend"}
+    for name in behind_a_service:
+        (container,) = pods(objects)[name]["containers"]
+        command = container["lifecycle"]["preStop"]["exec"]["command"]
+        assert command[0] == "sleep" and 5 <= int(command[1]) <= 15, name
+    # Под исчез вместе с узлом: соединение не ждут минуту, запрос уходит соседнему.
+    for (kind, name), ingress in objects.items():
+        if kind == "Ingress":
+            timeout = ingress["metadata"]["annotations"][f"{NGINX}proxy-connect-timeout"]
+            assert int(timeout) <= 5, name
+
+
 def test_auth_keys_reach_only_their_readers(render):
     readers: dict[str, set[str]] = {}
     for name, spec in pods(render()).items():
@@ -627,6 +642,14 @@ def test_production_example_replaces_every_demo_address(render):
         assert "bank.example" in example["config"][key]
     assert "bank.example" in example["mlflow"]["s3"]["endpointUrl"]
     assert "bank.example" in example["ingress"]["host"]
+
+
+def test_login_code_is_off_only_in_the_demo(render):
+    """Из рабочих файлов значений код не выключает ни один: по умолчанию он обязателен."""
+    assert render()["ConfigMap", "config"]["data"]["LOGIN_CODE_REQUIRED"] == "true"
+    assert _values("values-demo.yaml")["config"]["loginCodeRequired"] is False
+    for example in (PROD_EXAMPLE, "values-yandex.yaml"):
+        assert "loginCodeRequired" not in _values(example)["config"]
 
 
 def test_production_example_has_no_typos_and_no_secrets():

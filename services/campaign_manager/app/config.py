@@ -81,6 +81,11 @@ class Settings(KafkaConnection):
     login_throttle_window_seconds: int = Field(default=900, ge=1)
     login_max_failures_per_email_ip: int = Field(default=5, ge=1)
     login_max_attempts_per_ip: int = Field(default=30, ge=1)
+    # Одноразовый код при входе (app/login_code.py): без него сотрудник не
+    # пройдёт дальше страницы настройки. Неверных кодов — столько на учётку за
+    # то же окно, с любых адресов.
+    login_code_required: bool = True
+    login_max_codes_per_user: int = Field(default=10, ge=1)
 
     # recommendation_api — объяснения ML без побочных эффектов (B27).
     recommendation_api_url: str = "http://recommendation-api:8001"

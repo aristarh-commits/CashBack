@@ -140,6 +140,18 @@ function effectFromApi(e: CampaignEffect): UiEffect {
 }
 
 /** Форма кампании, которую рендерят страницы (расширение MockCampaign). */
+/** Кто готовил запуск и кто его подтвердил. id: число в демо, UUID в live. */
+export interface UiLaunch {
+  author?: string | null;
+  submittedBy?: string | number | null;
+  submittedByName?: string | null;
+  /** Есть — черновик ждёт подтверждения. */
+  submittedAt?: string | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  returnReason?: string | null;
+}
+
 export interface UiCampaign {
   id: string | number;
   name: string;
@@ -162,7 +174,8 @@ export interface UiCampaign {
   effect?: UiEffect;
   /** Контрольная группа, % подходящих клиентов. */
   controlShare?: number;
-  createdBy: number;
+  createdBy: string | number | null;
+  launch?: UiLaunch;
   /** UUID-кампания, пришедшая из API (не локальный мок). */
   live?: boolean;
   /** Сырые децили — нужны для round-trip при редактировании черновика. */
@@ -222,7 +235,16 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     ctr: stats ? Math.round(stats.ctr * 1000) / 10 : 0,
     effect: stats && c.status !== 'DRAFT' ? effectFromApi(stats.effect) : undefined,
     controlShare: Math.round(num(c.control_share) * 100),
-    createdBy: 0,
+    createdBy: c.created_by,
+    launch: {
+      author: c.launch.author,
+      submittedBy: c.launch.submitted_by,
+      submittedByName: c.launch.submitted_by_name,
+      submittedAt: c.launch.submitted_at,
+      approvedByName: c.launch.approved_by_name,
+      approvedAt: c.launch.approved_at,
+      returnReason: c.launch.return_reason,
+    },
     live: true,
     targetSegmentIds: c.target_segment_ids,
     allowedChannels: c.allowed_channels ?? null,

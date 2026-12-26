@@ -57,6 +57,7 @@ spec:
             {{- end }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
+          {{- include "cashback.drain" . | nindent 10 }}
           livenessProbe:
             httpGet:
               path: {{ $svc.probes.livenessPath }}

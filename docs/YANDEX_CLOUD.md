@@ -214,7 +214,8 @@ helm upgrade --install cashback helm/cashback -n cashback -f helm/cashback/value
 yc lockbox payload get cashback/admin-bootstrap
 ```
 
-Проверки после установки — в [шаге 4](DEPLOYMENT.md#4-установка).
+При первом входе понадобится телефон с приложением-аутентификатором. Проверки после установки — в
+[шаге 4](DEPLOYMENT.md#4-установка).
 
 ## 5. Клиенты и покупки
 

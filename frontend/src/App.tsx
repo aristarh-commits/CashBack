@@ -20,6 +20,7 @@ import MlLimits from "./components/cashback/pages/MlLimits";
 import Users from "./components/cashback/pages/Users";
 import Login from "./components/cashback/pages/Login";
 import ChangePassword from "./components/cashback/pages/ChangePassword";
+import LoginCode from "./components/cashback/pages/LoginCode";
 
 import {
   USERS, CAMPAIGNS as INITIAL_CAMPAIGNS, PERMISSIONS,
@@ -31,7 +32,7 @@ import {
 } from "./shared/api/live";
 import { authApi, toUiRole, initialsOf, type AdminRole, type AdminUser } from "./features/auth/api/authApi";
 import {
-  isAuthenticated, onAuthChange, onPasswordChangeRequired,
+  isAuthenticated, onAuthChange, onLoginCodeSetupRequired, onPasswordChangeRequired,
 } from "./shared/api/tokenStore";
 
 // ── Error Boundary ─────────────────────────────────────────────────────────────
@@ -157,6 +158,8 @@ function AppContent() {
   const [authChecked, setAuthChecked] = useState(false);
   // 403 «password change required» с любого эндпоинта (этап B).
   const [pwdChangeForced, setPwdChangeForced] = useState(false);
+  // То же для «one-time code setup required»: код сбросили или сделали обязательным.
+  const [codeSetupForced, setCodeSetupForced] = useState(false);
   const qc = useQueryClient();
 
   const health = useApiHealth();
@@ -179,23 +182,25 @@ function AppContent() {
     if (isAuthenticated()) return;
     setAuthUser(null);
     setPwdChangeForced(false);
+    setCodeSetupForced(false);
     qc.removeQueries({ predicate: q => q.queryKey[0] !== "api-health" });
   }), [qc]);
 
   useEffect(() => onPasswordChangeRequired(() => setPwdChangeForced(true)), []);
+  useEffect(() => onLoginCodeSetupRequired(() => setCodeSetupForced(true)), []);
 
-  async function handleLogin(email: string, password: string) {
-    const login = await authApi.login(email, password);
-    const me = await authApi.me();      // me доступен и до смены пароля
-    setPwdChangeForced(login.mustChangePassword);
-    setAuthUser(me);
+  async function handleLogin(email: string, password: string, code?: string) {
+    await authApi.login(email, password, code);
+    setAuthUser(await authApi.me());    // доступен и до смены пароля, и до настройки кода
   }
 
-  async function handlePasswordChanged() {
+  /** Пароль сменён или код настроен: токены уже новые. */
+  async function handleAccountReady() {
     setAuthUser(await authApi.me());
     setPwdChangeForced(false);
-    // Ответы, полученные с 403 «password change required» (часть хуков
-    // гасит ошибку в пустой список), не должны дожить до staleTime.
+    setCodeSetupForced(false);
+    // Ответы, полученные с 403 «… required» (часть хуков гасит ошибку в
+    // пустой список), не должны дожить до staleTime.
     qc.invalidateQueries({ predicate: q => q.queryKey[0] !== "api-health" });
   }
 
@@ -206,9 +211,10 @@ function AppContent() {
 
   const authed = authUser != null;
   const mustChangePassword = authed && (!!authUser.must_change_password || pwdChangeForced);
-  // Запросы к API — только с полноценной сессией: токен до смены пароля
-  // сервер принимает лишь на /auth/me и /auth/change-password.
-  const session = health.campaigns && authed && !mustChangePassword;
+  const mustSetLoginCode = authed && (!!authUser.must_set_login_code || codeSetupForced);
+  // Запросы к API — только с полноценной сессией: до смены пароля и настройки
+  // кода сервер принимает токен лишь на сами эти действия и на /auth/me.
+  const session = health.campaigns && authed && !mustChangePassword && !mustSetLoginCode;
   const livePerms: Permissions = authUser?.permissions ?? {};
   const canManageUsers = session && !!livePerms.users;
   const liveQ = useLiveCampaigns(session && !!livePerms.campaigns_view, showArchived);
@@ -257,22 +263,35 @@ function AppContent() {
     : { ...demoUser, perms: PERMISSIONS[demoUser.role] };
 
   // ── Мутации кампаний: live → API + refetch, demo → локальный стейт ───────────
+  // Черновик запускают вдвоём: один отправляет, другой подтверждает. Демо
+  // повторяет это правило — «другого» выбирают в меню пользователя.
+  const demoSubmission = () => ({
+    submittedBy: demoUser.id, submittedByName: demoUser.name,
+    submittedAt: new Date().toISOString(), returnReason: null,
+  });
+  const patchDemo = (id: UiCampaign["id"], change: (c: UiCampaign) => Partial<UiCampaign>) =>
+    setLocalCampaigns(cs => cs.map(c => (c.id === id ? { ...c, ...change(c) } : c)));
+
   // saved=false — ничего не записано (ошибка уже показана интерцептором axios).
-  // activationFailed — кампания записана, но запуск (PATCH /status) отклонён:
-  // она осталась черновиком, и UI не должен рапортовать об успешном запуске.
-  // startsInFuture — активна, но платить начнёт со start_date (B25).
+  // submitFailed — черновик записан, но на запуск не отправлен: UI не должен
+  // рапортовать об отправке.
   async function saveCampaign(
-    data: CampaignForm, isEdit: boolean,
+    data: CampaignForm, isEdit: boolean, submit: boolean,
   ): ReturnType<CampaignOps["save"]> {
     if (!isLive) {
-      if (isEdit) {
-        setLocalCampaigns(cs => cs.map(c => (c.id === data.id ? { ...c, ...data } : c)));
+      const sent = submit ? demoSubmission() : {};
+      if (isEdit && data.id !== undefined) {
+        patchDemo(data.id, c => ({
+          ...data,
+          launch: { author: c.launch?.author, returnReason: c.launch?.returnReason, ...sent },
+        }));
       } else {
         setLocalCampaigns(cs => [...cs, {
           ...data, id: Date.now(), spent: 0, ctr: 0, createdBy: demoUser.id,
+          launch: { author: demoUser.name, ...sent },
         }]);
       }
-      return { saved: true, startsInFuture: data.status === "active" && startsInFuture(data) };
+      return { saved: true };
     }
     let id: string;
     try {
@@ -285,15 +304,55 @@ function AppContent() {
     } catch {
       return { saved: false };
     }
-    if (data.status === "active") {
-      try {
-        const res = await ops.setStatus.mutateAsync({ id, action: "activate" });
-        return { saved: true, startsInFuture: !!res.starts_in_future };
-      } catch {
-        return { saved: true, activationFailed: true };
-      }
+    return submit && !(await submitCampaign(id))
+      ? { saved: true, submitFailed: true } : { saved: true };
+  }
+
+  async function submitCampaign(id: UiCampaign["id"]): Promise<boolean> {
+    if (!isLive) {
+      patchDemo(id, c => ({ launch: { author: c.launch?.author, ...demoSubmission() } }));
+      return true;
     }
-    return { saved: true };
+    try {
+      await ops.submit.mutateAsync(String(id));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // startsInFuture — активна, но платить начнёт со start_date (B25).
+  async function approveCampaign(c: UiCampaign): ReturnType<CampaignOps["approve"]> {
+    if (!isLive) {
+      patchDemo(c.id, x => ({
+        status: "active",
+        launch: { ...x.launch, approvedByName: demoUser.name, approvedAt: new Date().toISOString() },
+      }));
+      return { changed: true, startsInFuture: startsInFuture(c) };
+    }
+    try {
+      const res = await ops.approve.mutateAsync({
+        id: String(c.id), submittedAt: c.launch?.submittedAt ?? "",
+      });
+      return { changed: true, startsInFuture: !!res.starts_in_future };
+    } catch {
+      return { changed: false };
+    }
+  }
+
+  async function sendBackCampaign(c: UiCampaign, reason: string): Promise<boolean> {
+    if (!isLive) {
+      patchDemo(c.id, x => ({ launch: { author: x.launch?.author, returnReason: reason } }));
+      return true;
+    }
+    try {
+      await ops.sendBack.mutateAsync({
+        id: String(c.id), submittedAt: c.launch?.submittedAt ?? "", reason,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function changeStatus(
@@ -301,7 +360,7 @@ function AppContent() {
   ): ReturnType<CampaignOps["changeStatus"]> {
     if (!isLive) {
       const c = localCampaigns.find(x => x.id === id);
-      setLocalCampaigns(cs => cs.map(x => (x.id === id ? { ...x, status: newStatus } : x)));
+      patchDemo(id, () => ({ status: newStatus }));
       return { changed: true, startsInFuture: newStatus === "active" && !!c && startsInFuture(c) };
     }
     const action = statusToAction(newStatus);
@@ -330,8 +389,7 @@ function AppContent() {
 
   async function archiveCampaign(id: UiCampaign["id"]): Promise<boolean> {
     if (!isLive) {
-      setLocalCampaigns(cs => cs.map(c => (
-        c.id === id ? { ...c, archivedAt: c.archivedAt ?? new Date().toISOString() } : c)));
+      patchDemo(id, c => ({ archivedAt: c.archivedAt ?? new Date().toISOString() }));
       return true;
     }
     try {
@@ -345,6 +403,9 @@ function AppContent() {
   const campaignOps: CampaignOps = {
     isLive,
     save: saveCampaign,
+    submit: submitCampaign,
+    approve: approveCampaign,
+    sendBack: sendBackCampaign,
     changeStatus,
     remove: deleteCampaign,
     archive: archiveCampaign,
@@ -398,6 +459,12 @@ function AppContent() {
             return true;
           } catch { return false; }
         },
+        resetCode: async (id) => {
+          try {
+            await adminUsers.resetCode.mutateAsync(String(id));
+            return true;
+          } catch { return false; }
+        },
         // Фаза 26: матрица прав из /roles/permissions (uppercase → lowercase).
         perms: {
           matrix: rolePerms.query.data ? {
@@ -435,10 +502,13 @@ function AppContent() {
     return (
       <ChangePassword
         email={authUser.email}
-        onChanged={handlePasswordChanged}
+        onChanged={handleAccountReady}
         onLogout={handleLogout}
       />
     );
+  }
+  if (health.campaigns && mustSetLoginCode) {
+    return <LoginCode email={authUser.email} onDone={handleAccountReady} onLogout={handleLogout} />;
   }
 
   const liveLimits: LiveMlLimits | null = isLive ? {
