@@ -512,7 +512,11 @@ const launchBtn = (p: Page) => p.getByRole('button', { name: 'Запустить
 const launchNote = (p: Page) => p.getByTestId('campaign-launch');
 
 /** Второй сотрудник работает в своём браузере — здесь прямо через API. */
-type StubCampaign = { campaign_id: string; launch: { return_reason: string | null } };
+type StubCampaign = {
+  campaign_id: string; budget_total: string;
+  launch: { return_reason: string | null };
+  changes: Array<{ change_id: string }>;
+};
 async function asMarketer() {
   const json = { 'Content-Type': 'application/json' };
   const login = await (await stubApi('/auth/login', {
@@ -537,10 +541,15 @@ async function submittedByMarketer(name: string, startInDays = 0) {
     start_date: `${isoDay(startInDays)}T00:00:00Z`, end_date: `${isoDay(startInDays + 30)}T00:00:00Z`,
   });
   await api('POST', `/campaigns/${id}/submit`);
+  await openCampaign(name);
+  return { id, api };
+}
+
+/** Карточка кампании из свежего списка: правки шли мимо этой страницы. */
+async function openCampaign(name: string) {
   await page.reload();
   await page.locator('aside >> text=Кампании').first().click();
   await page.getByText(name).first().click();
-  return { id, api };
 }
 
 test('«Отправить на запуск»: POST /campaigns → POST …/submit, кампания ждёт другого сотрудника (B46)', async () => {
@@ -567,7 +576,7 @@ test('«Отправить на запуск»: POST /campaigns → POST …/sub
   await expect(page.getByText('Запуск-B46')).toHaveCount(0);
   await page.getByText(/^Черновики \(/).click();
   await expect(page.getByText('Запуск-B46')).toHaveCount(0);
-  await page.getByText(/^Ждут запуска \(/).click();
+  await page.getByText(/^Ждут решения \(/).click();
   await page.getByText('Запуск-B46').first().click();
   // Свою кампанию не запускает даже администратор.
   await expect(launchNote(page)).toContainText('Подтвердить запуск должен другой сотрудник');
@@ -611,6 +620,77 @@ test('черновик изменили, пока его смотрели → 40
   await expect(page.getByText('Кампания возвращена на доработку')).toBeVisible();
   await expect(launchNote(page)).toHaveText('Вернули на доработку: Бюджет больше согласованного');
   expect((await api('GET', `/campaigns/${id}`)).launch.return_reason).toBe('Бюджет больше согласованного');
+});
+
+test('запущенной кампании добавляют денег и дней: просит один, подтверждает другой', async () => {
+  await waitSaveToastGone(page);
+  const { id, api } = await submittedByMarketer('Книги-пополнение');
+  await launchBtn(page).click();
+  await expect(page.getByText('Кампания запущена')).toBeVisible();
+  const note = page.getByTestId('campaign-change');
+  const form = page.getByTestId('campaign-change-form');
+  const send = form.getByRole('button', { name: 'На подтверждение' });
+  const approve = page.getByRole('button', { name: 'Подтвердить', exact: true });
+  await expect(page.getByRole('button', { name: 'Редактировать', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Бюджет и срок' }).click();
+  await expect(send).toBeDisabled();                       // ничего не изменили
+  await form.locator('input[type="number"]').fill('90000');
+  await expect(form).toContainText('Бюджет можно только увеличить');
+  await expect(send).toBeDisabled();
+  await form.locator('input[type="number"]').fill('250000');
+  await form.locator('input[type="date"]').fill(isoDay(-1));
+  await expect(form).toContainText('Срок можно только продлить');
+  await form.locator('input[type="date"]').fill(isoDay(45));
+  const asked = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith(`/${id}/changes`));
+  await send.click();
+  expect((await asked).postDataJSON()).toEqual({
+    budget_total: '250000', end_date: `${isoDay(45)}T23:59:59Z`,
+  });
+  await expect(page.getByText('Изменение отправлено на подтверждение')).toBeVisible();
+  await expect(note).toContainText(/бюджет ₽100\s000 → ₽250\s000, окончание/);
+  // Свой запрос не подтверждает даже администратор; кампания пока прежняя.
+  await expect(note).toContainText('Подтвердить должен другой сотрудник');
+  await expect(approve).toHaveCount(0);
+  await expect(page.getByText('₽100К')).toBeVisible();
+  for (const tab of [/^Ждут решения \(/, /^Активные \(/]) {
+    await page.getByText(tab).click();
+    await expect(page.getByText('Книги-пополнение').first()).toBeVisible();
+  }
+
+  const [first] = (await api('GET', `/campaigns/${id}`)).changes;
+  await api('POST', `/campaigns/${id}/changes/${first.change_id}/approve`);
+  await api('POST', `/campaigns/${id}/changes`, { budget_total: '400000' });
+  await openCampaign('Книги-пополнение');
+  await expect(page.getByText('₽250К')).toBeVisible();
+  await expect(page.getByText(/^Изменено /)).toHaveCount(1);
+
+  // Запрос маркетолога: отказ — с причиной, следующий — подтверждён.
+  await expect(note).toContainText('Мария Соколова');
+  await page.getByRole('button', { name: 'Отклонить', exact: true }).click();
+  await page.getByLabel('Почему отклоняете').fill('Денег нет до конца месяца.');
+  await page.getByRole('button', { name: 'Отклонить изменение' }).click();
+  await expect(note).toContainText('Изменение отклонено: Денег нет до конца месяца.');
+  expect((await api('GET', `/campaigns/${id}`)).budget_total).toBe('250000');
+  await api('POST', `/campaigns/${id}/changes`, { budget_total: '300000' });
+  await openCampaign('Книги-пополнение');
+  await approve.click();
+  await expect(page.getByText('Изменение подтверждено и уже действует')).toBeVisible();
+  await expect(page.getByText('₽300К')).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await expect(page.getByText(/^Изменено /)).toHaveCount(2);
+});
+
+test('свой запрос на пополнение можно отозвать', async () => {
+  await page.getByRole('button', { name: 'Бюджет и срок' }).click();
+  const form = page.getByTestId('campaign-change-form');
+  await form.locator('input[type="number"]').fill('350000');
+  await form.getByRole('button', { name: 'На подтверждение' }).click();
+  await page.getByRole('button', { name: 'Отозвать запрос' }).click();
+  await expect(page.getByText('Запрос отозван')).toBeVisible();
+  await expect(page.getByTestId('campaign-change')).toHaveCount(0);
+  await expect(page.getByText('₽300К')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Бюджет и срок' })).toBeVisible();
 });
 
 test('двойной клик по «Отправить на запуск» → одна кампания и одна отправка (B46)', async () => {
@@ -712,7 +792,7 @@ test('черновик → «Редактировать» → «Отправит
   } finally {
     rec.stop();
   }
-  await page.getByText(/^Ждут запуска \(/).click();
+  await page.getByText(/^Ждут решения \(/).click();
   await expect(page.getByText('Черновик-B46').first()).toBeVisible();
   await page.getByText(/^Все \(/).click(); // следующие тесты ждут нефильтрованный список
 });

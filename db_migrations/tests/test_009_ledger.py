@@ -258,6 +258,8 @@ def test_campaign_foreign_keys_delete_rules(pg):
         "user_category_exclusions.user_id": "c",
         # 028: измеренный эффект без кампании не нужен
         "campaign_effects.campaign_id": "c",
+        # 034: кто и когда менял бюджет запущенной кампании
+        "campaign_changes.campaign_id": "r",
     }
 
 

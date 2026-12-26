@@ -72,6 +72,31 @@ export const campaignApi = {
     return data;
   },
 
+  /** Больше бюджета и/или позже конец. Подтверждает другой сотрудник. */
+  requestChange: async (
+    id: string, change: { budget_total?: string; end_date?: string },
+  ): Promise<Campaign> => {
+    const { data } = await campaignClient.post<Campaign>(`/campaigns/${id}/changes`, change);
+    return data;
+  },
+
+  approveChange: async (id: string, changeId: string): Promise<Campaign> => {
+    const { data } = await campaignClient.post<Campaign>(
+      `/campaigns/${id}/changes/${changeId}/approve`);
+    return data;
+  },
+
+  rejectChange: async (id: string, changeId: string, reason: string): Promise<Campaign> => {
+    const { data } = await campaignClient.post<Campaign>(
+      `/campaigns/${id}/changes/${changeId}/reject`, { reason });
+    return data;
+  },
+
+  withdrawChange: async (id: string, changeId: string): Promise<Campaign> => {
+    const { data } = await campaignClient.delete<Campaign>(`/campaigns/${id}/changes/${changeId}`);
+    return data;
+  },
+
   get: async (id: string): Promise<Campaign> => {
     const { data } = await campaignClient.get<Campaign>(`/campaigns/${id}`);
     return data;

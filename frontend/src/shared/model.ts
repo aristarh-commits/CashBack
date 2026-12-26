@@ -5,7 +5,7 @@
 import { createContext, useContext } from 'react';
 
 import { MCC_CATEGORIES, SEGMENTS, type UserRecord } from '@/data/mockData';
-import type { CampaignForm, UiCampaign, UiMlLimits } from '@/shared/api/adapters';
+import type { CampaignForm, UiCampaign, UiChange, UiChangeRequest, UiMlLimits } from '@/shared/api/adapters';
 import type { PanelState } from '@/shared/api/live';
 
 export type Role = UserRecord['role'];
@@ -41,6 +41,10 @@ export interface ToastMessage {
   type: 'success' | 'error' | 'warning' | 'info';
 }
 
+/** Решение по запросу изменить запущенную кампанию. */
+export type ChangeDecision =
+  { kind: 'approve' } | { kind: 'withdraw' } | { kind: 'reject'; reason: string };
+
 /** Операции страницы «Кампании»: live — API, демо — локальный стейт. */
 export interface CampaignOps {
   isLive: boolean;
@@ -52,6 +56,9 @@ export interface CampaignOps {
   /** Запуск чужого черновика — того, что на экране. */
   approve: (campaign: UiCampaign) => Promise<{ changed: boolean; startsInFuture?: boolean }>;
   sendBack: (campaign: UiCampaign, reason: string) => Promise<boolean>;
+  /** Пополнить бюджет или продлить запущенную кампанию. */
+  requestChange: (campaign: UiCampaign, change: UiChangeRequest) => Promise<boolean>;
+  decideChange: (campaign: UiCampaign, change: UiChange, decision: ChangeDecision) => Promise<boolean>;
   changeStatus: (id: UiCampaign['id'], newStatus: UiCampaign['status']) => Promise<{
     changed: boolean; startsInFuture?: boolean;
   }>;

@@ -76,6 +76,10 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("POST", "/campaigns/{campaign_id}/submit"): PERM("campaigns_edit"),
     ("POST", "/campaigns/{campaign_id}/approve"): PERM("campaigns_approve"),
     ("POST", "/campaigns/{campaign_id}/return"): PERM("campaigns_approve"),
+    ("POST", "/campaigns/{campaign_id}/changes"): PERM("campaigns_edit"),
+    ("DELETE", "/campaigns/{campaign_id}/changes/{change_id}"): PERM("campaigns_edit"),
+    ("POST", "/campaigns/{campaign_id}/changes/{change_id}/approve"): PERM("campaigns_approve"),
+    ("POST", "/campaigns/{campaign_id}/changes/{change_id}/reject"): PERM("campaigns_approve"),
     ("DELETE", "/campaigns/{campaign_id}"): PERM("campaigns_delete"),
     ("POST", "/campaigns/{campaign_id}/archive"): PERM("campaigns_delete"),
     ("GET", "/analytics/*"): PERM("analytics"),
@@ -235,6 +239,7 @@ def test_route_with_weaker_requirement_breaks_the_check():
 # ── поведение тех же маршрутов ────────────────────────────────────────────────
 _PATH_VALUES = {
     "campaign_id": str(uuid.uuid4()),
+    "change_id": str(uuid.uuid4()),
     "experiment_id": str(uuid.uuid4()),
     "user_id": str(uuid.uuid4()),
     "role": "ANALYST",

@@ -9,6 +9,7 @@ import type {
   AudienceFilters,
   CampaignEffect,
   Campaign,
+  CampaignChange,
   CampaignCreatePayload,
   CampaignStats,
   FunnelResponse,
@@ -152,6 +153,26 @@ export interface UiLaunch {
   returnReason?: string | null;
 }
 
+/** Пополнение бюджета или продление срока после запуска; `*To` null — не меняется. */
+export interface UiChange {
+  id: string;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  budgetFrom: number;
+  budgetTo: number | null;
+  endFrom: string;
+  endTo: string | null;
+  requestedBy: string | number | null;
+  requestedByName: string | null;
+  requestedAt: string;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  /** Почему отклонили. */
+  reason: string | null;
+}
+
+/** Что просят изменить: только новое. */
+export interface UiChangeRequest { budget?: number; endDate?: string }
+
 export interface UiCampaign {
   id: string | number;
   name: string;
@@ -178,6 +199,8 @@ export interface UiCampaign {
   controlShare?: number;
   createdBy: string | number | null;
   launch?: UiLaunch;
+  /** Последнее — первым. */
+  changes?: UiChange[];
   /** UUID-кампания, пришедшая из API (не локальный мок). */
   live?: boolean;
   /** Сырые децили — нужны для round-trip при редактировании черновика. */
@@ -217,6 +240,34 @@ export type UiMlLimits = Record<string, {
   riskLevel: 'low' | 'medium' | 'high';
 }>;
 
+const day = (iso: string) => iso.slice(0, 10);
+/** Последний день кампании включается целиком. */
+const endOfDay = (d: string) => `${d}T23:59:59Z`;
+
+function changeFromApi(c: CampaignChange): UiChange {
+  return {
+    id: c.change_id,
+    status: c.status.toLowerCase() as UiChange['status'],
+    budgetFrom: num(c.budget_from),
+    budgetTo: c.budget_to === null ? null : num(c.budget_to),
+    endFrom: day(c.end_from),
+    endTo: c.end_to === null ? null : day(c.end_to),
+    requestedBy: c.requested_by,
+    requestedByName: c.requested_by_name,
+    requestedAt: c.requested_at,
+    decidedByName: c.decided_by_name,
+    decidedAt: c.decided_at,
+    reason: c.reason,
+  };
+}
+
+export function changeToPayload(change: UiChangeRequest) {
+  return {
+    ...(change.budget !== undefined ? { budget_total: String(change.budget) } : {}),
+    ...(change.endDate !== undefined ? { end_date: endOfDay(change.endDate) } : {}),
+  };
+}
+
 export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCampaign {
   return {
     id: c.campaign_id,
@@ -248,6 +299,7 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
       approvedAt: c.launch.approved_at,
       returnReason: c.launch.return_reason,
     },
+    changes: c.changes.map(changeFromApi),
     live: true,
     targetSegmentIds: c.target_segment_ids,
     allowedChannels: c.allowed_channels ?? null,
@@ -313,7 +365,7 @@ export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
     min_transaction_amount: minTx != null ? String(minTx) : null,
     budget_total: String(form.budget),
     start_date: `${form.startDate}T00:00:00Z`,
-    end_date: `${form.endDate}T23:59:59Z`,
+    end_date: endOfDay(form.endDate),
     // B51: мастер этих полей не показывает — у новой кампании значения по
     // умолчанию, у редактируемой — как были (раньше правка их затирала).
     allowed_channels: form.allowedChannels ?? ['ONLINE', 'POS', 'MOBILE'],

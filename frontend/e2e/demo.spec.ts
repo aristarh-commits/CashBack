@@ -67,7 +67,7 @@ test('«Отправить на запуск»: свою кампанию зап
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
   await expect(page.getByText('Кампания создана и отправлена на запуск')).toBeVisible();
   await expect(page.getByText(/^Активные \(2\)/)).toBeVisible();
-  await page.getByText(/^Ждут запуска \(2\)/).click();      // вторая — черновик Ольги Новиковой
+  await page.getByText(/^Ждут решения \(2\)/).click();      // вторая — черновик Ольги Новиковой
   await page.getByText('Демо-запуск B46').first().click();
   await expect(page.getByTestId('campaign-launch')).toContainText('должен другой сотрудник');
   await expect(page.getByRole('button', { name: 'Запустить', exact: true })).toHaveCount(0);
@@ -78,6 +78,20 @@ test('«Отправить на запуск»: свою кампанию зап
   await page.getByText(/^Активные \(3\)/).click();
   await expect(page.getByText('Демо-запуск B46').first()).toBeVisible();
   await page.getByText(/^Все \(/).click();
+  await switchUser(page, 'Аристарх Панин');
+});
+
+test('пополнение бюджета в демо: просит один, подтверждает другой', async () => {
+  await page.getByText('Аптечный кэшбэк — Премиум').first().click();
+  await page.getByRole('button', { name: 'Бюджет и срок' }).click();
+  const form = page.getByTestId('campaign-change-form');
+  await form.locator('input[type="number"]').fill('3000000');
+  await form.getByRole('button', { name: 'На подтверждение' }).click();
+  await expect(page.getByTestId('campaign-change')).toContainText('Подтвердить должен другой сотрудник');
+  await switchUser(page, 'Мария Соколова');
+  await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+  await expect(page.getByText('Изменение подтверждено и уже действует')).toBeVisible();
+  await expect(page.getByText('₽3.0М')).toBeVisible();
   await switchUser(page, 'Аристарх Панин');
 });
 

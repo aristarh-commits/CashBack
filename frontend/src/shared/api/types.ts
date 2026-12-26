@@ -52,6 +52,22 @@ export interface CampaignLaunch {
   return_reason: string | null;
 }
 
+/** Пополнение бюджета или продление срока после запуска; `*_to` null — не меняется. */
+export interface CampaignChange {
+  change_id: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+  budget_from: string;
+  budget_to: string | null;
+  end_from: string;
+  end_to: string | null;
+  requested_by: string | null;
+  requested_by_name: string | null;
+  requested_at: string;
+  decided_by_name: string | null;
+  decided_at: string | null;
+  reason: string | null;
+}
+
 export interface Campaign {
   campaign_id: string;
   name: string;
@@ -82,6 +98,8 @@ export interface Campaign {
   /** Этап C (B24): когда кампанию отправили в архив; null — не в архиве. */
   archived_at?: string | null;
   launch: CampaignLaunch;
+  /** Последнее — первым. */
+  changes: CampaignChange[];
 }
 
 export interface CampaignSummary {
