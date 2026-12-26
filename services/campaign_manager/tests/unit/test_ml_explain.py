@@ -24,7 +24,6 @@ EXPLANATION = {
     "serving_group": "prod",
     "base_value": 0.18,
     "confidence": 0.7,
-    "expected_roi": None,
     "rationale": "",
     "alt_recs": ["5812"],
     "feature_interpretations": {},

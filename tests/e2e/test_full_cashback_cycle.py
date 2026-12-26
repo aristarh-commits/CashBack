@@ -309,6 +309,8 @@ async def test_full_cashback_cycle():
                     "allowed_channels": ["POS", "ONLINE", "MOBILE"],
                     "mcc_codes": CAMPAIGN_MCCS,
                     "min_tx_amounts": {mcc: str(CATEGORY_MIN_AMOUNT) for mcc in CAMPAIGN_MCCS},
+                    # The control group gets no offers, and the customer may be in it.
+                    "control_share": "0",
                 },
             )
             assert resp.status_code == 201, resp.text

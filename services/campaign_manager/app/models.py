@@ -200,6 +200,11 @@ class CashbackCampaign(Base):
         ForeignKey("admin_users.user_id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Доля подходящих клиентов, которым кампанию не предлагают: с их тратами
+    # сравнивают траты остальных (миграция 028, eligible_campaigns).
+    control_share: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), default=Decimal("0"), server_default="0"
+    )
     # Миграция 009 (B24): кампанию с историей не удаляют, а архивируют —
     # архивные скрыты из списков и не участвуют в eligibility.
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -6,6 +6,7 @@
 * ``load`` — покупки в ClickHouse, offset'ы зафиксированы;
 * ``features`` — RFM-признаки и ``users.rfm_score``;
 * ``popularity`` — порядок категорий для новых клиентов;
+* ``effect`` — сколько покупок добавили кампании;
 * ``reconcile`` — ночная сверка;
 * ``quarantine`` — число отложенных записей для алерта;
 * ``cleanup`` — старые файлы staging;
@@ -16,8 +17,17 @@ from __future__ import annotations
 
 from app.rfm_score import libpq_dsn
 
-# Строки таблицы создают миграции 018, 026 и 027: новому этапу нужна новая миграция.
-STAGES = ("load", "features", "popularity", "reconcile", "quarantine", "cleanup", "history")
+# Строки таблицы создают миграции 018, 026–028: новому этапу нужна новая миграция.
+STAGES = (
+    "load",
+    "features",
+    "popularity",
+    "effect",
+    "reconcile",
+    "quarantine",
+    "cleanup",
+    "history",
+)
 
 SUCCEEDED_SQL = """
 INSERT INTO etl_stage_success (stage) VALUES (%s)

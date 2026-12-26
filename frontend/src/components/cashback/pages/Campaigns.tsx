@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Input, ProgressBar, StatusBadge, Toast } from "../UI";
 import { Icon } from "../Icon";
+import { effectSummary } from "../uiFormat";
 import type { CampaignForm, UiCampaign } from "@/shared/api/adapters";
 import { useAudienceEstimate } from "@/shared/api/live";
 import type { AudienceEstimate } from "@/shared/api/types";
@@ -22,6 +23,8 @@ const fmt = (n: number) =>
 const fmtRubShort = (n: number) =>
   n >= 1000000 ? "₽" + (n/1000000).toFixed(1) + "М" : "₽" + (n/1000).toFixed(0) + "К";
 const fmtRub = (n: number) => "₽" + n.toLocaleString("ru");
+const fmtRubSigned = (n: number, exact = false) =>
+  (n < 0 ? "−" : "") + (Math.abs(n) >= 1000 && !exact ? fmtRubShort(Math.abs(n)) : fmtRub(Math.round(Math.abs(n))));
 /** Доля бюджета, %: у кампании без бюджета — 0, а не NaN. */
 const spentPct = (c: UiCampaign) => (c.budget > 0 ? Math.round(c.spent / c.budget * 100) : 0);
 
@@ -244,6 +247,7 @@ function ArchivedBadge() {
 function CampaignCard({ campaign: c, selected, onClick }: {
   campaign: UiCampaign; selected: boolean; onClick: () => void;
 }) {
+  const effect = effectSummary(c.effect);
   return (
     <div onClick={onClick} style={{
       background: "white", borderRadius: 10, padding: "16px 18px",
@@ -275,8 +279,8 @@ function CampaignCard({ campaign: c, selected, onClick }: {
           <div style={{ fontWeight: 600, color: "#374151" }}>{fmtRubShort(c.spent)}</div>
         </div>
         <div>
-          <div style={{ color: "#94a3b8", marginBottom: 1 }}>ROI</div>
-          <div style={{ fontWeight: 600, color: c.roi >= 3 ? "oklch(0.45 0.18 160)" : "#374151" }}>{c.roi > 0 ? c.roi.toFixed(1) + "×" : "—"}</div>
+          <div style={{ color: "#94a3b8", marginBottom: 1 }}>Эффект</div>
+          <div title={effect.hint} style={{ fontWeight: 600, color: effect.proven ? "oklch(0.45 0.18 160)" : "#374151" }}>{effect.text}</div>
         </div>
       </div>
       {c.status === "active" && (
@@ -294,6 +298,36 @@ function DetailRow({ label, value }: { label: string; value: ReactNode }) {
     <div style={{ display: "flex", justifyContent: "space-between", padding: "10px 0", borderBottom: "1px solid #f8fafc" }}>
       <span style={{ fontSize: 13, color: "#8896a8" }}>{label}</span>
       <span style={{ fontSize: 13, fontWeight: 600, color: "#0d1929", textAlign: "right", maxWidth: "60%" }}>{value}</span>
+    </div>
+  );
+}
+
+/** Сколько покупок добавил кэшбэк: клиенты с предложениями против контрольной группы. */
+function CampaignEffectBlock({ campaign: c }: { campaign: UiCampaign }) {
+  const e = c.effect;
+  const share = c.controlShare ?? 0;
+  if (c.status === "draft") {
+    return <DetailRow label="Контрольная группа" value={share > 0 ? `${share}% клиентов` : "нет — эффект не измеряется"} />;
+  }
+  const { text, hint, proven } = effectSummary(e);
+  const measured = e != null && e.extra !== null && e.extraLow !== null && e.extraHigh !== null;
+  return (
+    <div data-testid="campaign-effect" style={{ padding: "14px 0", borderBottom: "1px solid #f8fafc" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 6 }}>
+        <span style={{ color: "#8896a8" }}>Эффект кэшбэка</span>
+        <span style={{ fontWeight: 700, color: proven ? "oklch(0.45 0.18 160)" : "#0d1929" }}>{text}</span>
+      </div>
+      <div style={{ fontSize: 12, color: "#64748b", lineHeight: 1.5 }}>
+        {!measured ? <>{hint}.</> : <>
+          Дополнительных покупок на {fmtRubSigned(e.extra!)} (с вероятностью 95% — от {fmtRubSigned(e.extraLow!)} до {fmtRubSigned(e.extraHigh!)}).
+          {" "}В среднем клиент с предложениями потратил {fmtRubSigned(e.offeredAvg ?? 0, true)}, без них — {fmtRubSigned(e.controlAvg ?? 0, true)}.
+          {e.breakEvenPct !== null && (e.breakEvenPct <= 100
+            ? <> Кэшбэк окупается, если банк зарабатывает на покупке больше {e.breakEvenPct.toLocaleString("ru")}%.</>
+            : <> Кэшбэка выплачено больше, чем добавилось покупок: кампания не окупается.</>)}
+          {e.state === "unclear" && <> Это в пределах погрешности: добавил ли кэшбэк покупки, пока не ясно.</>}
+        </>}
+        {share > 0 && <> Контрольная группа — {share}% клиентов.</>}
+      </div>
     </div>
   );
 }
@@ -354,10 +388,11 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
         <DetailRow label="Дневной лимит" value={fmtRubShort(c.dailyLimit)} />
         <DetailRow label="Мин. сумма транзакции" value={`₽${c.minTxAmount.toLocaleString("ru")}`} />
         <DetailRow label="CTR" value={c.ctr > 0 ? c.ctr + "%" : "—"} />
-        <DetailRow label="ROI" value={c.roi > 0 ? <span style={{ color: "oklch(0.45 0.18 160)", fontWeight: 700 }}>{c.roi.toFixed(1)}×</span> : "—"} />
         <DetailRow label="Сегменты" value={c.segments.map(segName).join(", ")} />
         <DetailRow label="Категории MCC" value={c.categories.map(mccName).join(", ")} />
         {c.archivedAt && <DetailRow label="В архиве с" value={new Date(c.archivedAt).toLocaleDateString("ru")} />}
+
+        <CampaignEffectBlock campaign={c} />
 
         {/* Budget progress */}
         <div style={{ padding: "14px 0", borderBottom: "1px solid #f8fafc" }}>
@@ -435,16 +470,17 @@ function reachLosses(e: AudienceEstimate): string {
     e.without_consent > 0 && `нет согласия — ${count(e.without_consent)}`,
     e.outside_rfm > 0 && `вне RFM-фильтра — ${count(e.outside_rfm)}`,
     e.opted_out > 0 && `отказались от этих категорий — ${count(e.opted_out)}`,
+    e.in_control > 0 && `контрольная группа — ${count(e.in_control)}`,
   ].filter(Boolean).join(", ");
 }
 
 /** Стейт мастера: форма кампании с обязательными полями визарда. */
 type WizardForm = CampaignForm
-  & Required<Pick<CampaignForm, "rfmMin" | "rfmMax" | "minTxAmounts" | "autoPause">>;
+  & Required<Pick<CampaignForm, "rfmMin" | "rfmMax" | "minTxAmounts" | "autoPause" | "controlShare">>;
 
 const EMPTY_FORM: WizardForm = {
   name: "", startDate: "", endDate: "", cashbackRate: 5,
-  segments: [], rfmMin: 1, rfmMax: 5,
+  segments: [], rfmMin: 1, rfmMax: 5, controlShare: 10,
   categories: [], minTxAmounts: {},
   budget: 1000000, dailyLimit: 50000, autoPause: true,
   status: "draft", reach: 0, minTxAmount: 500,
@@ -467,6 +503,7 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
     ...EMPTY_FORM, ...initial,
     rfmMin: initial.rfmMin ?? EMPTY_FORM.rfmMin,
     rfmMax: initial.rfmMax ?? EMPTY_FORM.rfmMax,
+    controlShare: initial.controlShare ?? 0,
     // Фаза 22: предпочитаем per-категорийные суммы из API; фолбэк — плоское
     // значение на каждую категорию (демо/легаси-кампании).
     minTxAmounts: Object.fromEntries(initial.categories.map(
@@ -487,7 +524,8 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
     .reduce((sum, s) => sum + s.count, 0);
   const noSegments = form.segments.length === 0;
   const reach: Reach = {
-    clients: noSegments ? 0 : isLive ? audience.estimate?.estimated_users ?? null : demoReach,
+    clients: noSegments ? 0 : isLive ? audience.estimate?.estimated_users ?? null
+      : Math.round(demoReach * (1 - form.controlShare / 100)),
     estimate: isLive && !noSegments ? audience.estimate : null,
     counting: isLive && !noSegments && audience.counting,
     failed: isLive && !noSegments && audience.failed,
@@ -734,6 +772,21 @@ function StepAudience({ form, setField, segments, reach }: StepProps & {
         </div>
       </div>
 
+      {/* Control group */}
+      <div style={{ background: "#f8fafc", borderRadius: 10, padding: 16 }}>
+        <label htmlFor="control-share" style={{ fontSize: 13, fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>
+          Контрольная группа: {form.controlShare}%
+        </label>
+        <div style={{ fontSize: 12, color: "#8896a8", marginBottom: 12 }}>
+          {form.controlShare > 0
+            ? "Эти клиенты, выбранные случайно, не получат предложений. Сравнив их траты с остальными, узнаем, сколько покупок добавил кэшбэк. После запуска долю не изменить"
+            : "Предложения получат все подходящие клиенты — узнать, сколько покупок добавил кэшбэк, будет нельзя"}
+        </div>
+        <input id="control-share" type="range" min={0} max={50} step={5} value={form.controlShare}
+          onChange={e => setField("controlShare", parseInt(e.target.value))}
+          style={{ width: "100%", accentColor: "oklch(0.55 0.18 230)" }} />
+      </div>
+
       {/* Reach preview */}
       <div style={{
         background: hasReach ? "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))" : "#f8fafc",
@@ -929,6 +982,7 @@ function StepReview({ form, segments, categories, reach, onJump }: {
       <ReviewSection title="Аудитория" onEdit={() => onJump(1)}>
         <ReviewRow label="Сегменты" value={form.segments.length > 0 ? form.segments.map(segName).join(", ") : "—"} />
         <ReviewRow label="RFM-квантили" value={`${form.rfmMin} — ${form.rfmMax}`} />
+        <ReviewRow label="Контрольная группа" value={form.controlShare > 0 ? `${form.controlShare}% без предложений` : "нет — эффект не измеряется"} />
         <ReviewRow label="Охват" value={<span style={{ color: "oklch(0.45 0.18 230)", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700 }}>{reachValue(reach)} клиентов</span>} />
       </ReviewSection>
       <ReviewSection title="Категории MCC" onEdit={() => onJump(2)}>

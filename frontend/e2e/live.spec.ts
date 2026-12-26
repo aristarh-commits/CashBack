@@ -81,6 +81,26 @@ test('кампании приходят из API (4 из стаба, архив�
   await expect(page.getByText('Освоение бюджета')).toBeVisible();
 });
 
+test('эффект кампании: доказанный прирост, погрешность и дашборд', async () => {
+  const effect = page.getByTestId('campaign-effect');
+  await expect(effect.getByText('+3,6 ₽ на 1 ₽')).toBeVisible();
+  await expect(effect).toContainText('Дополнительных покупок на ₽134К (с вероятностью 95% — от ₽61К до ₽207К)');
+  await expect(effect).toContainText('окупается, если банк зарабатывает на покупке больше 27,8%');
+  await expect(effect).toContainText('Контрольная группа — 10% клиентов');
+  // Разница меньше погрешности — не выдаётся за успех.
+  await page.getByText(/Аптеки/).first().click();
+  await expect(effect.getByText('не доказан')).toBeVisible();
+  await expect(effect).toContainText('от −₽21К до ₽36К');
+  await expect(effect).not.toContainText('окупается');
+
+  await page.locator('aside >> text=Дашборд').first().click();
+  await expect(page.getByText('Топ-5 активных кампаний по эффекту')).toBeVisible();
+  await expect(page.getByText('+3,6 ₽ на 1 ₽')).toBeVisible();
+  await expect(page.getByText(/ROI/)).toHaveCount(0);
+  await page.locator('aside >> text=Кампании').first().click();
+  await page.getByText(/Супермаркеты 5% \(live\)/).first().click();
+});
+
 test('пауза кампании проходит через PATCH /status', async () => {
   const pauseBtn = page.getByText('⏸').first();
   await expect(pauseBtn).toBeVisible();
@@ -94,9 +114,10 @@ test('ML-объяснения: ростер из /ml/customers + force plot (ф�
   await expect(page.getByText('u-10293').first()).toBeVisible();
   // Первый клиент выбран автоматически → SHAP force plot из rec_api.
   await expect(page.getByText('Force plot — вклад факторов')).toBeVisible();
-  // Расширенный контракт (фаза 25): expected_roi с сервера (3.4×).
-  await expect(page.getByText('Ожидаемый ROI')).toBeVisible();
-  await expect(page.getByText('3.4×')).toBeVisible();
+  // Расширенный контракт (фаза 25): уверенность модели с сервера.
+  await expect(page.getByText('Уверенность модели')).toBeVisible();
+  // «Ожидаемый ROI» был выдуман по ставке кэшбэка — его больше нет.
+  await expect(page.getByText(/ROI/)).toHaveCount(0);
   // B51: SHAP из API — log-odds; на экране — п.п. вероятности (0.21 · Δp/Δlogit
   // при базе 18% и предсказании 78%), хвост вне топ-5 — отдельной строкой.
   await expect(page.getByText('+4.5 п.п.').first()).toBeVisible();
@@ -368,13 +389,17 @@ test('визард: охват считает сервер, с учётом RFM,
   await expect(reach).toHaveText('0');
 
   // Нетронутые ползунки — «без фильтра»: rfm_min и rfm_max не уходят.
+  // Контрольная группа 10% включена сразу и из охвата вычтена.
   const estimate = (r: Response) => r.url().includes('/audience/estimate');
   const first = page.waitForResponse(estimate);
   await page.getByText('Бизнес', { exact: true }).click();        // 87 000 клиентов
-  expect(new URL((await first).url()).search).toBe('?segment_ids=1');
-  await expect(reach).toHaveText('78К');
+  expect(new URL((await first).url()).search).toBe('?segment_ids=1&control_share=0.1');
+  await expect(reach).toHaveText('70К');
   await expect(page.getByText(/из 87\s000 в выбранных сегментах/)).toBeVisible();
-  await expect(page.getByText(/Не получат: нет согласия — 8\s?700$/)).toBeVisible();
+  await expect(page.getByText(/Не получат: нет согласия — 8\s?700, контрольная группа — 7\s?830$/)).toBeVisible();
+  await page.getByLabel(/Контрольная группа/).fill('0');
+  await expect(reach).toHaveText('78К');
+  await expect(page.getByText(/узнать, сколько покупок добавил кэшбэк, будет нельзя/)).toBeVisible();
   await expect(page.getByText(/без фильтра: участвуют и новые клиенты/)).toBeVisible();
 
   // Фильтр сужает охват.
@@ -411,6 +436,7 @@ test('визард сохраняет дневной лимит; он виден
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 2: аудитория
   await page.getByText('Премиум').first().click();
+  await page.getByLabel(/Контрольная группа/).fill('20');
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 3: категория
   await page.getByText('Книги').first().click();
@@ -419,12 +445,16 @@ test('визард сохраняет дневной лимит; он виден
   await page.locator('input[type="number"]').nth(1).fill('80000');
   await page.getByRole('button', { name: /Далее/ }).click();
   // Шаг 5: сохраняем черновик (POST /campaigns с полями визарда)
+  await expect(page.getByText('20% без предложений')).toBeVisible();
+  const created = waitForCreate(page);
   await page.getByRole('button', { name: /Сохранить черновик/ }).click();
+  expect((await created).request().postDataJSON().control_share).toBe('0.2');
   await expect(page.getByText(/Кампания создана/)).toBeVisible();
   // Открываем созданную кампанию — дневной лимит вернулся из API (не 0).
   await page.getByText('Кампания-ф22').first().click();
   await expect(page.getByText('Дневной лимит', { exact: true })).toBeVisible();
   await expect(page.getByText('₽80К')).toBeVisible();
+  await expect(page.getByText('20% клиентов')).toBeVisible();
 });
 
 // ── B46: «Запустить кампанию» реально активирует ────────────────────────────

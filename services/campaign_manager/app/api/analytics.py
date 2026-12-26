@@ -11,6 +11,7 @@ from sqlalchemy import false, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session_dep
+from app.effects import load_effects
 from app.models import (
     CampaignCategory,
     CashbackAccrual,
@@ -449,10 +450,26 @@ async def cohort_retention(
 # ---------------------------------------------------------------------------
 @router.get("/top-campaigns", response_model=list[TopCampaignItem])
 async def top_campaigns(
-    metric: str = Query(default="roi", pattern="^(roi|ctr|conversion_rate|cashback_paid)$"),
+    metric: str = Query(
+        default="extra_per_ruble",
+        pattern="^(extra_per_ruble|ctr|conversion_rate|cashback_paid)$",
+        description="extra_per_ruble — только кампании с доказанным приростом покупок",
+    ),
     limit: int = Query(default=5, ge=1, le=50),
     session: AsyncSession = Depends(get_session_dep),
 ) -> list[TopCampaignItem]:
+    if metric == "extra_per_ruble":
+        measured = [
+            (m, m.effect.extra_per_ruble)
+            for m in await load_effects(session)
+            if m.effect.extra_per_ruble is not None
+        ]
+        measured.sort(key=lambda pair: pair[1], reverse=True)
+        return [
+            TopCampaignItem(campaign_id=m.campaign_id, name=m.name, metric=value)
+            for m, value in measured[:limit]
+        ]
+
     # Aggregate per-campaign accruals + recommendations into a single query.
     sql = text(
         """
@@ -469,7 +486,6 @@ async def top_campaigns(
                    -- оплаченные предложения: начисление с recommendation_id
                    -- (UNIQUE — не больше одного на предложение, этап C)
                    COUNT(recommendation_id) AS converted,
-                   SUM(transaction_amount - refunded_amount) AS revenue,
                    SUM(cashback_amount)    AS cashback_paid
               FROM cashback_accruals
              WHERE refunded_amount < transaction_amount  -- не возвращена целиком
@@ -481,7 +497,6 @@ async def top_campaigns(
                COALESCE(r.accepted,    0)   AS accepted,
                COALESCE(a.transactions, 0)  AS transactions,
                COALESCE(a.converted,    0)  AS converted,
-               COALESCE(a.revenue,      0)  AS revenue,
                COALESCE(a.cashback_paid, 0) AS cashback_paid
           FROM cashback_campaigns c
      LEFT JOIN recs     r USING (campaign_id)
@@ -495,17 +510,14 @@ async def top_campaigns(
         accepted = int(r["accepted"])
         converted = int(r["converted"])
         cashback_paid = Decimal(r["cashback_paid"] or 0)
-        revenue = Decimal(r["revenue"] or 0)
         if metric == "ctr":
             value = (float(accepted) / impressions) if impressions else 0.0
         elif metric == "conversion_rate":
             # Доля принятых предложений, по которым прошла покупка с
             # кэшбэком (B33: была копия формулы ctr).
             value = (float(converted) / accepted) if accepted else 0.0
-        elif metric == "cashback_paid":
+        else:
             value = float(cashback_paid)
-        else:  # roi
-            value = float((revenue - cashback_paid) / cashback_paid) if cashback_paid > 0 else 0.0
         items.append((r["campaign_id"], r["name"], value))
     items.sort(key=lambda kv: kv[2], reverse=True)
     return [

@@ -595,6 +595,11 @@
             "title": "Estimated Users",
             "type": "integer"
           },
+          "in_control": {
+            "default": 0,
+            "title": "In Control",
+            "type": "integer"
+          },
           "in_segments": {
             "title": "In Segments",
             "type": "integer"
@@ -719,6 +724,20 @@
               }
             ],
             "title": "Cashback Rate"
+          },
+          "control_share": {
+            "anyOf": [
+              {
+                "maximum": 0.5,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "0.10",
+            "title": "Control Share"
           },
           "daily_limit": {
             "anyOf": [
@@ -864,6 +883,176 @@
         "title": "CampaignCreate",
         "type": "object"
       },
+      "CampaignEffect": {
+        "description": "Что добавил кэшбэк: траты клиентов с предложениями против контрольной группы.\n\n``state``: ``no_control`` — группы нет, сравнивать не с кем; ``collecting`` —\nещё не считали или покупателей мало; ``unclear`` — разница в пределах\nпогрешности; ``positive`` / ``negative`` — покупок стало больше / меньше.",
+        "properties": {
+          "break_even_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Break Even Pct"
+          },
+          "cashback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashback"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At"
+          },
+          "control_avg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Avg"
+          },
+          "control_buyers": {
+            "default": 0,
+            "title": "Control Buyers",
+            "type": "integer"
+          },
+          "control_clients": {
+            "default": 0,
+            "title": "Control Clients",
+            "type": "integer"
+          },
+          "control_share": {
+            "default": "0",
+            "title": "Control Share",
+            "type": "string"
+          },
+          "extra_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Amount"
+          },
+          "extra_high": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra High"
+          },
+          "extra_low": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Low"
+          },
+          "extra_per_ruble": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Per Ruble"
+          },
+          "offered_avg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offered Avg"
+          },
+          "offered_buyers": {
+            "default": 0,
+            "title": "Offered Buyers",
+            "type": "integer"
+          },
+          "offered_clients": {
+            "default": 0,
+            "title": "Offered Clients",
+            "type": "integer"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "state": {
+            "enum": [
+              "no_control",
+              "collecting",
+              "unclear",
+              "positive",
+              "negative"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "CampaignEffect",
+        "type": "object"
+      },
       "CampaignResponse": {
         "description": "Без правил ``CampaignCreate``: строка, которая им не отвечает (старые\nданные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).",
         "properties": {
@@ -906,6 +1095,11 @@
           },
           "cashback_rate": {
             "title": "Cashback Rate",
+            "type": "string"
+          },
+          "control_share": {
+            "default": "0",
+            "title": "Control Share",
             "type": "string"
           },
           "created_by": {
@@ -1070,6 +1264,9 @@
             "title": "Ctr",
             "type": "number"
           },
+          "effect": {
+            "$ref": "#/components/schemas/CampaignEffect"
+          },
           "impressions": {
             "default": 0,
             "title": "Impressions",
@@ -1085,11 +1282,6 @@
             "title": "Revenue",
             "type": "string"
           },
-          "roi": {
-            "default": 0.0,
-            "title": "Roi",
-            "type": "number"
-          },
           "transactions": {
             "default": 0,
             "title": "Transactions",
@@ -1097,7 +1289,8 @@
           }
         },
         "required": [
-          "campaign_id"
+          "campaign_id",
+          "effect"
         ],
         "title": "CampaignStats",
         "type": "object"
@@ -1227,6 +1420,20 @@
               }
             ],
             "title": "Cashback Rate"
+          },
+          "control_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Share"
           },
           "daily_limit": {
             "anyOf": [
@@ -3397,12 +3604,14 @@
         "operationId": "top_campaigns_analytics_top_campaigns_get",
         "parameters": [
           {
+            "description": "extra_per_ruble — только кампании с доказанным приростом покупок",
             "in": "query",
             "name": "metric",
             "required": false,
             "schema": {
-              "default": "roi",
-              "pattern": "^(roi|ctr|conversion_rate|cashback_paid)$",
+              "default": "extra_per_ruble",
+              "description": "extra_per_ruble — только кампании с доказанным приростом покупок",
+              "pattern": "^(extra_per_ruble|ctr|conversion_rate|cashback_paid)$",
               "title": "Metric",
               "type": "string"
             }
@@ -4088,6 +4297,25 @@
               },
               "title": "Mcc Codes",
               "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "control_share",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 0.5,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "default": "0",
+              "title": "Control Share"
             }
           }
         ],

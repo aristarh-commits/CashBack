@@ -1074,6 +1074,11 @@ export interface components {
         AudienceEstimateResponse: {
             /** Estimated Users */
             estimated_users: number;
+            /**
+             * In Control
+             * @default 0
+             */
+            in_control: number;
             /** In Segments */
             in_segments: number;
             /** Opted Out */
@@ -1127,6 +1132,11 @@ export interface components {
             budget_total: number | string;
             /** Cashback Rate */
             cashback_rate: number | string;
+            /**
+             * Control Share
+             * @default 0.10
+             */
+            control_share: number | string;
             /** Daily Limit */
             daily_limit?: number | string | null;
             /**
@@ -1164,6 +1174,68 @@ export interface components {
             target_segment_ids: number[];
         };
         /**
+         * CampaignEffect
+         * @description Что добавил кэшбэк: траты клиентов с предложениями против контрольной группы.
+         *
+         *     ``state``: ``no_control`` — группы нет, сравнивать не с кем; ``collecting`` —
+         *     ещё не считали или покупателей мало; ``unclear`` — разница в пределах
+         *     погрешности; ``positive`` / ``negative`` — покупок стало больше / меньше.
+         */
+        CampaignEffect: {
+            /** Break Even Pct */
+            break_even_pct?: number | null;
+            /** Cashback */
+            cashback?: string | null;
+            /** Computed At */
+            computed_at?: string | null;
+            /** Control Avg */
+            control_avg?: string | null;
+            /**
+             * Control Buyers
+             * @default 0
+             */
+            control_buyers: number;
+            /**
+             * Control Clients
+             * @default 0
+             */
+            control_clients: number;
+            /**
+             * Control Share
+             * @default 0
+             */
+            control_share: string;
+            /** Extra Amount */
+            extra_amount?: string | null;
+            /** Extra High */
+            extra_high?: string | null;
+            /** Extra Low */
+            extra_low?: string | null;
+            /** Extra Per Ruble */
+            extra_per_ruble?: number | null;
+            /** Offered Avg */
+            offered_avg?: string | null;
+            /**
+             * Offered Buyers
+             * @default 0
+             */
+            offered_buyers: number;
+            /**
+             * Offered Clients
+             * @default 0
+             */
+            offered_clients: number;
+            /** Since */
+            since?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "no_control" | "collecting" | "unclear" | "positive" | "negative";
+            /** Until */
+            until?: string | null;
+        };
+        /**
          * CampaignResponse
          * @description Без правил ``CampaignCreate``: строка, которая им не отвечает (старые
          *     данные, ручная правка БД), роняла в 500 весь ``GET /campaigns`` (B37).
@@ -1189,6 +1261,11 @@ export interface components {
             campaign_id: string;
             /** Cashback Rate */
             cashback_rate: string;
+            /**
+             * Control Share
+             * @default 0
+             */
+            control_share: string;
             /** Created By */
             created_by?: string | null;
             /** Daily Limit */
@@ -1263,6 +1340,7 @@ export interface components {
              * @default 0
              */
             ctr: number;
+            effect: components["schemas"]["CampaignEffect"];
             /**
              * Impressions
              * @default 0
@@ -1278,11 +1356,6 @@ export interface components {
              * @default 0
              */
             revenue: string;
-            /**
-             * Roi
-             * @default 0
-             */
-            roi: number;
             /**
              * Transactions
              * @default 0
@@ -1337,6 +1410,8 @@ export interface components {
             budget_total?: number | string | null;
             /** Cashback Rate */
             cashback_rate?: number | string | null;
+            /** Control Share */
+            control_share?: number | string | null;
             /** Daily Limit */
             daily_limit?: number | string | null;
             /** End Date */
@@ -2184,6 +2259,7 @@ export interface operations {
     top_campaigns_analytics_top_campaigns_get: {
         parameters: {
             query?: {
+                /** @description extra_per_ruble — только кампании с доказанным приростом покупок */
                 metric?: string;
                 limit?: number;
             };
@@ -2590,6 +2666,7 @@ export interface operations {
                 rfm_max?: number | null;
                 /** @description категории кампании */
                 mcc_codes?: string[];
+                control_share?: number | string;
             };
             header?: never;
             path?: never;

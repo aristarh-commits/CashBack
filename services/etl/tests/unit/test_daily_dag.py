@@ -18,6 +18,7 @@ import pytest
 from aiokafka import TopicPartition
 from app import (
     airflow_history,
+    effect,
     feature_eng,
     kafka_consumer,
     popularity,
@@ -70,6 +71,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
     monkeypatch.setattr(popularity, "update", lambda ch, dsn, *, window_days: 0)
+    monkeypatch.setattr(effect, "measure", lambda ch, dsn: 0)
     monkeypatch.setattr(reconcile, "find_unpaid_purchases", lambda ch, dsn, **_kw: {"found": 0})
     monkeypatch.setattr(
         quarantine,
@@ -199,7 +201,7 @@ def test_rfm_failure_does_not_block_the_commit(nodes, env, monkeypatch):
 
 def test_features_wait_for_the_refunds(nodes, env, monkeypatch):
     """Without them returned purchases would be back in the features for a day."""
-    for task_id in ("compute_rfm_features", "rank_categories"):
+    for task_id in ("compute_rfm_features", "rank_categories", "measure_campaign_effect"):
         assert nodes[task_id].upstream() == {"load_to_clickhouse", "load_refunds"}
     env.kafka.batches = [_batch(_records(2))]
 
@@ -213,8 +215,9 @@ def test_features_wait_for_the_refunds(nodes, env, monkeypatch):
         "compute_rfm_features",
         "update_rfm_scores",
         "rank_categories",
+        "measure_campaign_effect",
     }
-    assert set(env.stages) == set(stages.STAGES) - {"features", "popularity"}
+    assert set(env.stages) == set(stages.STAGES) - {"features", "popularity", "effect"}
     assert env.kafka.group_committed == {TopicPartition(TOPIC, 0): 1, TopicPartition(TOPIC, 1): 1}
 
 
@@ -238,6 +241,24 @@ def test_categories_are_ranked_over_the_feature_window(nodes, env, monkeypatch):
     _results, failed = _run(nodes, LAG)
     assert failed == {"rank_categories"}
     assert set(env.stages) == set(stages.STAGES) - {"popularity"}
+
+
+def test_campaign_effect_failure_blocks_nothing_else(nodes, env, monkeypatch):
+    env.kafka.batches = [_batch(_records(2))]
+    calls = []
+    monkeypatch.setattr(effect, "measure", lambda ch, dsn: calls.append((ch, dsn)) or 3)
+    results, failed = _run(nodes, LAG)
+    assert failed == set() and results["measure_campaign_effect"] == 3
+    assert calls == [(env.ch, env.cfg.postgres_dsn)]
+
+    def boom(*_a):  # e.g. migration 028 is not there yet
+        raise RuntimeError("no table")
+
+    env.stages.clear()
+    monkeypatch.setattr(effect, "measure", boom)
+    _results, failed = _run(nodes, LAG)
+    assert failed == {"measure_campaign_effect"}
+    assert set(env.stages) == set(stages.STAGES) - {"effect"}
 
 
 def test_reconciliation_runs_after_the_load_even_when_nothing_was_loaded(nodes, env, monkeypatch):
@@ -416,7 +437,7 @@ def test_failed_report_or_cleanup_is_not_noted(nodes, env, monkeypatch):
     monkeypatch.setattr(airflow_history, "clean", boom)
     _results, failed = _run(nodes, LAG)
     assert failed == {"report_quarantine", "clean_staging", "clean_airflow_history"}
-    assert set(env.stages) == {"load", "features", "popularity", "reconcile"}
+    assert set(env.stages) == {"load", "features", "popularity", "effect", "reconcile"}
 
 
 def test_postgres_outage_does_not_stop_the_load(nodes, env, monkeypatch):

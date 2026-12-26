@@ -40,7 +40,6 @@ def _items(body: dict) -> list[tuple]:
 _EXPLANATION = {
     "base_value": 0.0,
     "confidence": 0.0,
-    "expected_roi": None,
     "rationale": "",
     "alt_recs": [],
     "feature_interpretations": {},

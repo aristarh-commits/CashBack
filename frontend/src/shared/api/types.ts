@@ -33,6 +33,8 @@ export interface CampaignCreatePayload {
   auto_pause?: boolean;
   rfm_min?: number | null;
   rfm_max?: number | null;
+  /** Контрольная группа: доля 0…0.5 подходящих клиентов без предложений. */
+  control_share?: string | number;
   min_tx_amounts?: Record<string, string | number> | null;
 }
 
@@ -56,6 +58,7 @@ export interface Campaign {
   auto_pause: boolean;
   rfm_min: number | null;
   rfm_max: number | null;
+  control_share: string;
   created_by: string | null;
   min_tx_amounts?: Record<string, string>;
   /** Этап C (B24): когда кампанию отправили в архив; null — не в архиве. */
@@ -84,6 +87,30 @@ export interface StatusActionResponse {
   starts_in_future?: boolean;
 }
 
+/** Что добавил кэшбэк: клиенты с предложениями против контрольной группы. */
+export interface CampaignEffect {
+  /** no_control — сравнивать не с кем; collecting — данных мало;
+   *  unclear — разница в пределах погрешности. */
+  state: 'no_control' | 'collecting' | 'unclear' | 'positive' | 'negative';
+  control_share: string;
+  computed_at: string | null;
+  since: string | null;
+  until: string | null;
+  offered_clients: number;
+  offered_buyers: number;
+  offered_avg: string | null;
+  control_clients: number;
+  control_buyers: number;
+  control_avg: string | null;
+  /** Покупки, которых без кэшбэка не было бы: оценка и границы 95 %. */
+  extra_amount: string | null;
+  extra_low: string | null;
+  extra_high: string | null;
+  cashback: string | null;
+  extra_per_ruble: number | null;
+  break_even_pct: number | null;
+}
+
 export interface CampaignStats {
   campaign_id: string;
   /** Показы: одному клиенту предлагают не раз. */
@@ -97,7 +124,7 @@ export interface CampaignStats {
   cashback_paid: string;
   ctr: number;
   conversion_rate: number;
-  roi: number;
+  effect: CampaignEffect;
 }
 
 /** Охват: кто сможет получить предложение и почему не все из сегментов. */
@@ -107,6 +134,7 @@ export interface AudienceEstimate {
   without_consent: number;
   outside_rfm: number;
   opted_out: number;
+  in_control: number;
 }
 
 export interface AudienceFilters {
@@ -114,6 +142,7 @@ export interface AudienceFilters {
   rfm_min: number | null;
   rfm_max: number | null;
   mcc_codes: string[];
+  control_share: number;
 }
 
 export interface ApplicableCampaign {
@@ -290,7 +319,6 @@ export interface RecommendationResponse {
   // Расширенный контракт ML-объяснений (фаза 25).
   base_value?: number;
   confidence?: number;
-  expected_roi?: number | null;
   rationale?: string;
   alt_recs?: string[];
   feature_interpretations?: Record<string, string>;

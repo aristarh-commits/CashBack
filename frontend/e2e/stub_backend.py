@@ -143,6 +143,7 @@ for _c in CAMPAIGNS:
     _c.setdefault("auto_pause", True)
     _c.setdefault("rfm_min", 1)
     _c.setdefault("rfm_max", 5)
+    _c.setdefault("control_share", "0.10")
     _c.setdefault("created_by", None)
     _c.setdefault("archived_at", None)
     _c.setdefault("min_tx_amounts", {
@@ -150,6 +151,44 @@ for _c in CAMPAIGNS:
         for code in _c["mcc_codes"]
         if _c["min_transaction_amount"] is not None
     })
+
+
+
+def effect(state="collecting", **measured):
+    """CampaignEffect: числа есть только у измеренной кампании."""
+    return {
+        "state": state,
+        "control_share": "0.10",
+        "computed_at": iso(NOW) if measured else None,
+        "since": iso(NOW - timedelta(days=20)) if measured else None,
+        "until": iso(NOW) if measured else None,
+        "offered_clients": 0,
+        "offered_buyers": 0,
+        "offered_avg": None,
+        "control_clients": 0,
+        "control_buyers": 0,
+        "control_avg": None,
+        "extra_amount": None,
+        "extra_low": None,
+        "extra_high": None,
+        "cashback": None,
+        "extra_per_ruble": None,
+        "break_even_pct": None,
+        **measured,
+    }
+
+
+# Первая кампания — с доказанным приростом, вторая — в пределах погрешности.
+EFFECTS = [
+    effect("positive", offered_clients=5400, offered_buyers=2100, offered_avg="1240.00",
+           control_clients=600, control_buyers=210, control_avg="1215.20",
+           extra_amount="133920.00", extra_low="61000.00", extra_high="206840.00",
+           cashback="37200.00", extra_per_ruble=3.6, break_even_pct=27.8),
+    effect("unclear", offered_clients=1900, offered_buyers=640, offered_avg="830.00",
+           control_clients=210, control_buyers=71, control_avg="826.00",
+           extra_amount="7600.00", extra_low="-21000.00", extra_high="36200.00",
+           cashback="13020.00"),
+]
 
 STATS = {
     c["campaign_id"]: {
@@ -163,9 +202,9 @@ STATS = {
         "cashback_paid": f"{imp * 3.1:.2f}",
         "ctr": 0.4,
         "conversion_rate": 0.12,
-        "roi": 2.4,
+        "effect": EFFECTS[i] if i < len(EFFECTS) else effect(),
     }
-    for c, imp in zip(CAMPAIGNS, [12000, 4200, 0, 150, 900], strict=True)
+    for i, (c, imp) in enumerate(zip(CAMPAIGNS, [12000, 4200, 0, 150, 900], strict=True))
 }
 
 
@@ -363,7 +402,6 @@ RECOMMENDATION = {
     # Расширенный контракт ML-объяснений (фаза 25).
     "base_value": 0.18,
     "confidence": 0.84,
-    "expected_roi": 3.4,
     "rationale": "Ранжирующая модель оценила вероятность принятия в 78%: "
                  "преобладают усиливающие факторы (топ-5 по |SHAP|).",
     "alt_recs": ["MCC 5912 — score 61%", "MCC 5541 — score 44%"],
@@ -456,8 +494,9 @@ def audience_estimate(q):
         "outside_rfm": total // 5 if "rfm_min" in q or "rfm_max" in q else 0,
         "opted_out": total // 100 if q.get("mcc_codes") == ["5912"] else 0,
     }
-    out["estimated_users"] = total - sum(out[k] for k in ("without_consent", "outside_rfm",
-                                                          "opted_out"))
+    eligible = total - out["without_consent"] - out["outside_rfm"] - out["opted_out"]
+    out["in_control"] = round(eligible * float(q.get("control_share", ["0"])[0]))
+    out["estimated_users"] = eligible - out["in_control"]
     return out
 
 
@@ -558,7 +597,7 @@ def _finding(tx, campaign, status, mcc, amount, cashback):
 OPS_JOBS = [
     {"job": job, "succeeded_at": _AT, "overdue": job == "reconcile",
      "rejected": job == "ml_training", "outcome": "ndcg_too_low" if job == "ml_training" else None}
-    for job in ("cleanup", "features", "history", "load", "ml_training", "popularity",
+    for job in ("cleanup", "effect", "features", "history", "load", "ml_training", "popularity",
                 "quarantine", "reconcile")
 ]
 OPS_ITEMS = {
@@ -1295,6 +1334,7 @@ class Handler(BaseHTTPRequestHandler):
             "auto_pause": bool(body.get("auto_pause", True)),
             "rfm_min": body.get("rfm_min"),
             "rfm_max": body.get("rfm_max"),
+            "control_share": str(body.get("control_share", "0.10")),
             "created_by": None,
             "archived_at": None,
             "min_tx_amounts": {
@@ -1309,7 +1349,7 @@ class Handler(BaseHTTPRequestHandler):
         STATS[c["campaign_id"]] = {
             "campaign_id": c["campaign_id"], "impressions": 0, "reach": 0, "clicks": 0,
             "accepted": 0, "transactions": 0, "revenue": "0", "cashback_paid": "0",
-            "ctr": 0.0, "conversion_rate": 0.0, "roi": 0.0,
+            "ctr": 0.0, "conversion_rate": 0.0, "effect": effect(),
         }
         return self._send(201, c)
 
@@ -1402,7 +1442,7 @@ class Handler(BaseHTTPRequestHandler):
                 if k in body and body[k] is not None:
                     c[k] = body[k]
             for k in ("cashback_rate", "min_transaction_amount", "budget_total",
-                      "daily_limit"):
+                      "daily_limit", "control_share"):
                 if k in body and body[k] is not None:
                     c[k] = str(body[k])
             return self._send(200, c)

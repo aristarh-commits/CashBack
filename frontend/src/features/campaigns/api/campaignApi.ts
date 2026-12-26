@@ -75,6 +75,7 @@ export const campaignApi = {
     for (const code of filters.mcc_codes) params.append('mcc_codes', code);
     if (filters.rfm_min != null) params.set('rfm_min', String(filters.rfm_min));
     if (filters.rfm_max != null) params.set('rfm_max', String(filters.rfm_max));
+    if (filters.control_share > 0) params.set('control_share', String(filters.control_share));
     const { data } = await campaignClient.get<AudienceEstimate>(
       '/campaigns/audience/estimate',
       { params, signal },

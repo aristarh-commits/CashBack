@@ -3,6 +3,8 @@
 // Используется страницами как fallback, когда API не отдаёт данных
 // (новый стенд / Adminer ещё не наполнен через `make seed-demo`).
 
+import type { UiEffect } from "@/shared/api/adapters";
+
 export interface UserRecord {
   id: number;
   name: string;
@@ -70,16 +72,21 @@ export interface MockCampaign {
   minTxAmount: number;
   reach: number;
   ctr: number;
-  roi: number;
+  effect?: UiEffect;
+  controlShare: number;
   createdBy: number;
 }
 
 export const CAMPAIGNS: MockCampaign[] = [
-  { id: 1, name: "Летний кэшбэк — Супермаркеты", status: "active",   startDate: "2026-04-01", endDate: "2026-06-30", cashbackRate: 5,  budget: 5000000, spent: 2340000, dailyLimit: 100000, segments: ["premium", "mass"],     categories: ["5411"], minTxAmount: 500,  reach: 892000,  ctr: 18.4, roi: 2.3, createdBy: 2 },
-  { id: 2, name: "Аптечный кэшбэк — Премиум",    status: "active",   startDate: "2026-03-15", endDate: "2026-05-31", cashbackRate: 7,  budget: 2000000, spent: 1650000, dailyLimit: 50000,  segments: ["premium"],              categories: ["5912"], minTxAmount: 300,  reach: 124500,  ctr: 24.1, roi: 3.1, createdBy: 2 },
-  { id: 3, name: "АЗС — Молодежь и Массовый",    status: "paused",   startDate: "2026-04-15", endDate: "2026-07-15", cashbackRate: 3,  budget: 3000000, spent: 780000,  dailyLimit: 80000,  segments: ["young", "mass"],        categories: ["5541"], minTxAmount: 1000, reach: 1232000, ctr: 12.7, roi: 1.8, createdBy: 4 },
-  { id: 4, name: "Рестораны выходного дня",      status: "completed",startDate: "2026-02-01", endDate: "2026-03-31", cashbackRate: 10, budget: 1500000, spent: 1500000, dailyLimit: 30000,  segments: ["premium", "young"],     categories: ["5812"], minTxAmount: 1500, reach: 464500,  ctr: 31.2, roi: 4.2, createdBy: 2 },
-  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5732"], minTxAmount: 5000, reach: 87000,   ctr: 0,    roi: 0,   createdBy: 4 },
+  { id: 1, name: "Летний кэшбэк — Супермаркеты", status: "active",   startDate: "2026-04-01", endDate: "2026-06-30", cashbackRate: 5,  budget: 5000000, spent: 2340000, dailyLimit: 100000, segments: ["premium", "mass"],     categories: ["5411"], minTxAmount: 500,  reach: 892000,  ctr: 18.4, createdBy: 2, controlShare: 10,
+    effect: { state: "positive", offeredClients: 892000, controlClients: 99100, offeredAvg: 6412, controlAvg: 6403, extra: 8028000, extraLow: 5100000, extraHigh: 10956000, extraPerRuble: 3.43, breakEvenPct: 29.1 } },
+  { id: 2, name: "Аптечный кэшбэк — Премиум",    status: "active",   startDate: "2026-03-15", endDate: "2026-05-31", cashbackRate: 7,  budget: 2000000, spent: 1650000, dailyLimit: 50000,  segments: ["premium"],              categories: ["5912"], minTxAmount: 300,  reach: 124500,  ctr: 24.1, createdBy: 2, controlShare: 10,
+    effect: { state: "unclear", offeredClients: 124500, controlClients: 13800, offeredAvg: 2140, controlAvg: 2131, extra: 1120500, extraLow: -860000, extraHigh: 3101000, extraPerRuble: null, breakEvenPct: null } },
+  { id: 3, name: "АЗС — Молодежь и Массовый",    status: "paused",   startDate: "2026-04-15", endDate: "2026-07-15", cashbackRate: 3,  budget: 3000000, spent: 780000,  dailyLimit: 80000,  segments: ["young", "mass"],        categories: ["5541"], minTxAmount: 1000, reach: 1232000, ctr: 12.7, createdBy: 4, controlShare: 0,
+    effect: { state: "no_control", offeredClients: 0, controlClients: 0, offeredAvg: null, controlAvg: null, extra: null, extraLow: null, extraHigh: null, extraPerRuble: null, breakEvenPct: null } },
+  { id: 4, name: "Рестораны выходного дня",      status: "completed",startDate: "2026-02-01", endDate: "2026-03-31", cashbackRate: 10, budget: 1500000, spent: 1500000, dailyLimit: 30000,  segments: ["premium", "young"],     categories: ["5812"], minTxAmount: 1500, reach: 464500,  ctr: 31.2, createdBy: 2, controlShare: 10,
+    effect: { state: "positive", offeredClients: 464500, controlClients: 51600, offeredAvg: 5208, controlAvg: 5199, extra: 4180500, extraLow: 2190000, extraHigh: 6171000, extraPerRuble: 2.79, breakEvenPct: 35.9 } },
+  { id: 5, name: "Электроника — Бизнес",         status: "draft",    startDate: "2026-05-15", endDate: "2026-08-15", cashbackRate: 4,  budget: 4000000, spent: 0,       dailyLimit: 120000, segments: ["business"],             categories: ["5732"], minTxAmount: 5000, reach: 87000,   ctr: 0,    createdBy: 4, controlShare: 10 },
 ];
 
 export const MATRIX_DATA = {

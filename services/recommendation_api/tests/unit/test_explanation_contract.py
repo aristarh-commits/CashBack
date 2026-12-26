@@ -9,7 +9,6 @@ from app.api.recommendations import (
     RecommendationItem,
     _base_value,
     _confidence,
-    _expected_roi,
     _interpretation,
     _rationale,
     _to_prob,
@@ -58,14 +57,6 @@ def test_confidence_grows_with_margin():
 
 def test_confidence_single_item_uses_default_margin():
     assert _confidence([_item(0.7)]) == round(0.5 + 0.2 * 2.0, 4)
-
-
-# ── _expected_roi ─────────────────────────────────────────────────────────────
-def test_expected_roi_bounded_and_rate_sensitive():
-    hi = _expected_roi(0.9, {"cashback_rate": 5})
-    lo = _expected_roi(0.9, {"cashback_rate": 20})  # дороже ставка → ниже ROI
-    assert hi > lo
-    assert 1.0 <= lo <= 5.5
 
 
 # ── _interpretation / _rationale ─────────────────────────────────────────────

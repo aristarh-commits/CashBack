@@ -109,6 +109,7 @@ async def test_archive_paused_or_completed_sets_archived_at(status):
         end_date="2026-02-01T00:00:00Z",
         allowed_channels=[],
         require_existing_behavior=False,
+        control_share=0,
         rate_tiers=None,
         daily_limit=None,
         auto_pause=True,

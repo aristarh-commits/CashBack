@@ -112,17 +112,6 @@
             "title": "Confidence",
             "type": "number"
           },
-          "expected_roi": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Roi"
-          },
           "feature_interpretations": {
             "additionalProperties": {
               "type": "string"

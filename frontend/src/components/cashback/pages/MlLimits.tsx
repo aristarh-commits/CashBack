@@ -32,7 +32,7 @@ const SEGMENT_COLORS: Record<string, SegmentColor> = {
 const RISK_OPTIONS: Array<{ value: RiskLevel; label: string; desc: string; color: string }> = [
   { value: "low",    label: "Низкий риск",   desc: "Консервативные рекомендации",      color: "oklch(0.55 0.18 160)" },
   { value: "medium", label: "Средний риск",  desc: "Балансная стратегия",              color: "oklch(0.55 0.18 230)" },
-  { value: "high",   label: "Высокий риск",  desc: "Агрессивные предложения, высокий ROI", color: "oklch(0.55 0.20 30)"  },
+  { value: "high",   label: "Высокий риск",  desc: "Щедрые предложения, высокий расход", color: "oklch(0.55 0.20 30)"  },
 ];
 
 /** Демо-режим хранит форму в localStorage; испорченная запись — дефолты. */

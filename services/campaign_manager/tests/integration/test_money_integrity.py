@@ -637,6 +637,7 @@ async def test_audience_estimate_without_categories_ignores_exclusions(stack):
         "without_consent": 0,
         "outside_rfm": 0,
         "opted_out": 0,
+        "in_control": 0,
     }
     assert (await stack.client.get("/campaigns/audience/estimate?rfm_min=6")).status_code == 422
 
@@ -785,7 +786,7 @@ async def test_etl_stage_metric_is_the_time_of_the_last_success(stack):
 
     e = stack.engine
     # ETL ещё не запускался: отсчёт идёт от миграции, а не с пустого места.
-    assert await scheduling.export_etl_stages(e) == 7
+    assert await scheduling.export_etl_stages(e) == 8
     assert time.time() - 3600 < _at("load") <= time.time() + 60
 
     await _sql(
@@ -1009,10 +1010,7 @@ async def test_returned_purchases_are_not_revenue(stack):
     stats = (await stack.client.get(f"/campaigns/{cid}/stats")).json()
     assert stats["transactions"] == 2
     assert Decimal(str(stats["cashback_paid"])) == 80
-    top = await stack.client.get("/analytics/top-campaigns", params={"metric": "roi", "limit": 50})
-    assert top.status_code == 200, top.text
-    [roi] = [row["metric"] for row in top.json() if row["campaign_id"] == str(cid)]
-    assert roi == 19  # (1600 - 80) / 80: возвращённое — не выручка
+    assert Decimal(str(stats["revenue"])) == 1600
     funnel = (await stack.client.get("/analytics/funnel", params={"campaign_id": str(cid)})).json()
     assert {step["name"]: step["count"] for step in funnel["steps"]}["transacted"] == 1  # из двух
 
@@ -1130,3 +1128,133 @@ async def test_ml_limits_put_with_redis_down_is_503_then_republished(stack, redi
         await live.delete(SNAPSHOT_KEY)
         await live.aclose()
         await dead.aclose()
+
+
+# ── эффект кампании: контрольная группа (миграция 028) ───────────────────────
+async def _measured(engine, cid, *, buyers=(900, 100), extra="1000.00", margin="400.00") -> None:
+    """Строка, какую пишет ночной ETL (services/etl/app/effect.py)."""
+    await _sql(
+        engine,
+        "UPDATE cashback_campaigns SET control_share = 0.1 WHERE campaign_id = :cid",
+        cid=cid,
+    )
+    await _sql(
+        engine,
+        """
+        INSERT INTO campaign_effects (campaign_id, since, until, offered_clients, offered_buyers,
+               offered_avg, control_clients, control_buyers, control_avg, extra_amount,
+               extra_margin, cashback)
+        VALUES (:cid, now() - interval '9 days', now(), 1800, :offered, 101, 200, :control, 100,
+                :extra, :margin, 250)""",
+        cid=cid,
+        offered=buyers[0],
+        control=buyers[1],
+        extra=Decimal(extra),
+        margin=Decimal(margin),
+    )
+
+
+async def _effect(stack, cid) -> dict:
+    r = await stack.client.get(f"/campaigns/{cid}/stats")
+    assert r.status_code == 200, r.text
+    return r.json()["effect"]
+
+
+async def test_effect_says_what_cashback_added(stack):
+    e = stack.engine
+    grew, no_control, just_launched = [await _campaign(e) for _ in range(3)]
+    await _measured(e, grew)
+    await _sql(
+        e,
+        "UPDATE cashback_campaigns SET control_share = 0.2 WHERE campaign_id = :cid",
+        cid=just_launched,
+    )
+
+    effect = await _effect(stack, grew)
+    assert effect["state"] == "positive"
+    assert [Decimal(effect[k]) for k in ("extra_low", "extra_amount", "extra_high")] == [
+        600,
+        1000,
+        1400,
+    ]
+    assert (effect["extra_per_ruble"], effect["break_even_pct"]) == (4.0, 25.0)  # 1000 на 250 ₽
+    assert (effect["offered_clients"], effect["control_clients"]) == (1800, 200)
+
+    assert (await _effect(stack, no_control))["state"] == "no_control"
+    waiting = await _effect(stack, just_launched)
+    assert (waiting["state"], Decimal(waiting["control_share"])) == ("collecting", Decimal("0.2"))
+    missing = await stack.client.get(f"/campaigns/{uuid.uuid4()}/stats")
+    assert missing.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("row", "state", "shown"),
+    [
+        ({"extra": "300.00"}, "unclear", True),  # меньше погрешности
+        ({"extra": "-900.00"}, "negative", True),
+        ({"buyers": (900, 49)}, "collecting", False),
+        ({"buyers": (49, 900)}, "collecting", False),
+    ],
+)
+async def test_effect_is_not_claimed_without_proof(stack, row, state, shown):
+    e = stack.engine
+    cid = await _campaign(e)
+    await _measured(e, cid, **row)
+    effect = await _effect(stack, cid)
+    assert effect["state"] == state
+    assert (effect["extra_amount"] is not None) is shown
+    assert effect["extra_per_ruble"] is None and effect["break_even_pct"] is None
+
+
+async def test_top_campaigns_ranks_only_proven_effects(stack):
+    e = stack.engine
+    good, best, unproven, unmeasured = [await _campaign(e) for _ in range(4)]
+    await _measured(e, good)
+    await _measured(e, best, extra="2000.00")
+    await _measured(e, unproven, extra="300.00")
+    top = await stack.client.get("/analytics/top-campaigns", params={"limit": 50})
+    assert top.status_code == 200, top.text
+    mine = {str(c) for c in (good, best, unproven, unmeasured)}
+    ranked = [(r["campaign_id"], r["metric"]) for r in top.json() if r["campaign_id"] in mine]
+    assert ranked == [(str(best), 8.0), (str(good), 4.0)]
+
+
+async def test_control_share_is_set_before_the_launch(stack):
+    now = _now()
+    body = {
+        "name": "control",
+        "target_segment_ids": [5],
+        "cashback_rate": "5",
+        "budget_total": "1000",
+        "start_date": now.isoformat(),
+        "end_date": (now + timedelta(days=5)).isoformat(),
+        "mcc_codes": ["5411"],
+    }
+    created = await stack.client.post("/campaigns", json=body)
+    assert created.status_code == 201, created.text
+    url = f"/campaigns/{created.json()['campaign_id']}"
+    assert created.json()["control_share"] == "0.10"  # по умолчанию эффект измеряется
+    changed = await stack.client.patch(url, json={"control_share": "0.25"})
+    assert (changed.status_code, changed.json()["control_share"]) == (200, "0.25")
+    renamed = await stack.client.patch(url, json={"name": "still control"})
+    assert renamed.json()["control_share"] == "0.25"
+    for bad in ("0.51", "-0.1", "0.125"):
+        r = await stack.client.patch(url, json={"control_share": bad})
+        assert r.status_code == 422, r.text
+    r = await stack.client.patch(f"{url}/status", params={"action": "activate"})
+    assert r.status_code == 200, r.text
+    r = await stack.client.patch(url, json={"control_share": "0"})
+    assert r.status_code == 409, r.text  # группы работающей кампании не меняются
+
+
+async def test_audience_estimate_leaves_out_the_control_group(stack):
+    e = stack.engine
+    for _ in range(20):
+        await _user(e, segment=77)
+    r = await stack.client.get(
+        "/campaigns/audience/estimate", params={"segment_ids": 77, "control_share": "0.1"}
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["in_control"], r.json()["estimated_users"]) == (2, 18)
+    r = await stack.client.get("/campaigns/audience/estimate?control_share=0.6")
+    assert r.status_code == 422

@@ -99,7 +99,6 @@ class RecommendationResponse(BaseModel):
     # alt_recs/feature_interpretations помогают строить force plot/waterfall.
     base_value: float = 0.0
     confidence: float = 0.0
-    expected_roi: float | None = None
     rationale: str = ""
     alt_recs: list[str] = Field(default_factory=list)
     feature_interpretations: dict[str, str] = Field(default_factory=dict)
@@ -227,13 +226,6 @@ def _confidence(items: list[RecommendationItem]) -> float:
     """Уверенность из зазора между топ-1 и топ-2 score."""
     margin = (items[0].score - items[1].score) if len(items) > 1 else 0.2
     return round(max(0.5, min(0.99, 0.5 + margin * 2.0)), 4)
-
-
-def _expected_roi(score: float, campaign: dict | None) -> float:
-    """Прокси ROI: выше вероятность принятия → выше ROI; дороже ставка → ниже."""
-    rate = float((campaign or {}).get("cashback_rate") or 5.0)
-    base = 1.5 + score * 3.5  # 1.5..5.0 по score
-    return round(base * (5.0 / max(rate, 5.0)), 1)
 
 
 def _interpretation(shap_val: float) -> str:
@@ -548,7 +540,6 @@ async def _recommend(
 
     # ---- Фаза 25: расширенный контракт для страницы ML-объяснений ----
     base_value = confidence = 0.0
-    expected_roi: float | None = None
     rationale = ""
     alt_recs: list[str] = []
     interpretations: dict[str, str] = {}
@@ -556,7 +547,6 @@ async def _recommend(
         top = accepted[0]
         base_value = _base_value(loaded.explainer)
         confidence = _confidence(accepted)
-        expected_roi = _expected_roi(top.score, campaigns.get(top.mcc_code))
         rationale = (
             "Новый клиент: истории покупок ещё нет — популярные категории, "
             "оценка — базовая вероятность модели."
@@ -578,7 +568,6 @@ async def _recommend(
         serving_group=serving_group,
         base_value=base_value,
         confidence=confidence,
-        expected_roi=expected_roi,
         rationale=rationale,
         alt_recs=alt_recs,
         feature_interpretations=interpretations,

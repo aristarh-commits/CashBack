@@ -7,6 +7,7 @@
  */
 import type {
   AudienceFilters,
+  CampaignEffect,
   Campaign,
   CampaignCreatePayload,
   CampaignStats,
@@ -106,6 +107,38 @@ function minTxFromApi(raw?: Record<string, string> | null): Record<string, numbe
   return out;
 }
 
+/** Что добавил кэшбэк кампании; числа есть, только когда их хватает для вывода. */
+export interface UiEffect {
+  state: CampaignEffect['state'];
+  offeredClients: number;
+  controlClients: number;
+  /** Средние траты на клиента группы в категориях кампании. */
+  offeredAvg: number | null;
+  controlAvg: number | null;
+  extra: number | null;
+  extraLow: number | null;
+  extraHigh: number | null;
+  /** Дополнительных покупок на 1 ₽ кэшбэка — только у доказанного прироста. */
+  extraPerRuble: number | null;
+  breakEvenPct: number | null;
+}
+
+function effectFromApi(e: CampaignEffect): UiEffect {
+  const money = (v: string | null) => (v === null ? null : num(v));
+  return {
+    state: e.state,
+    offeredClients: e.offered_clients,
+    controlClients: e.control_clients,
+    offeredAvg: money(e.offered_avg),
+    controlAvg: money(e.control_avg),
+    extra: money(e.extra_amount),
+    extraLow: money(e.extra_low),
+    extraHigh: money(e.extra_high),
+    extraPerRuble: e.extra_per_ruble,
+    breakEvenPct: e.break_even_pct,
+  };
+}
+
 /** Форма кампании, которую рендерят страницы (расширение MockCampaign). */
 export interface UiCampaign {
   id: string | number;
@@ -122,7 +155,10 @@ export interface UiCampaign {
   minTxAmount: number;
   reach: number;
   ctr: number;   // в процентах, как в mock (18.4 = 18.4%)
-  roi: number;
+  /** Нет у черновика и пока статистика кампании не загрузилась. */
+  effect?: UiEffect;
+  /** Контрольная группа, % подходящих клиентов. */
+  controlShare?: number;
   createdBy: number;
   /** UUID-кампания, пришедшая из API (не локальный мок). */
   live?: boolean;
@@ -151,8 +187,8 @@ export interface UiCampaign {
 
 /** Форма мастера: у новой кампании ещё нет id, расхода и статистики. */
 export type CampaignForm =
-  Omit<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>
-  & Partial<Pick<UiCampaign, 'id' | 'spent' | 'ctr' | 'roi' | 'createdBy'>>;
+  Omit<UiCampaign, 'id' | 'spent' | 'ctr' | 'createdBy'>
+  & Partial<Pick<UiCampaign, 'id' | 'spent' | 'ctr' | 'createdBy'>>;
 
 /** Лимиты ML по корзинам сегментов ({premium: {...}, ...}). */
 export type UiMlLimits = Record<string, {
@@ -179,7 +215,8 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     minTxAmount: num(c.min_transaction_amount),
     reach: stats?.reach ?? 0,
     ctr: stats ? Math.round(stats.ctr * 1000) / 10 : 0,
-    roi: stats ? Math.round(stats.roi * 10) / 10 : 0,
+    effect: stats && c.status !== 'DRAFT' ? effectFromApi(stats.effect) : undefined,
+    controlShare: Math.round(num(c.control_share) * 100),
     createdBy: 0,
     live: true,
     targetSegmentIds: c.target_segment_ids,
@@ -225,6 +262,7 @@ export function audienceFilters(form: CampaignForm): AudienceFilters {
     segment_ids: segmentIdsFromBuckets(form.segments || [], form.targetSegmentIds),
     ...rfmBounds(form),
     mcc_codes: [...(form.categories || [])].sort(),
+    control_share: (form.controlShare ?? 0) / 100,
   };
 }
 
@@ -256,6 +294,7 @@ export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
     daily_limit: form.dailyLimit != null ? String(form.dailyLimit) : null,
     auto_pause: form.autoPause ?? true,
     ...rfmBounds(form),
+    control_share: String((form.controlShare ?? 0) / 100),
     min_tx_amounts: Object.keys(perCat).length ? perCat : null,
   };
 }
@@ -471,7 +510,6 @@ export interface UiExplanation {
   baseValue: number;
   prediction: number;
   confidence: number;
-  expectedROI: number | null;
   altRecs: string[];
   shap: Array<{ feature: string; value: string; shap: number; desc: string }>;
   modelVersion?: string | null;
@@ -525,7 +563,7 @@ export function explanationFromApi(resp: RecommendationResponse): UiExplanation 
     });
   }
 
-  // Фаза 25: base_value/confidence/expected_roi/rationale/alt_recs — с сервера;
+  // Фаза 25: base_value/confidence/rationale/alt_recs — с сервера;
   // при их отсутствии (старый контракт) синтезируем на клиенте, как раньше.
   const margin = items.length > 1 ? top.score - items[1].score : 0.2;
   const confidence = resp.confidence != null
@@ -546,7 +584,6 @@ export function explanationFromApi(resp: RecommendationResponse): UiExplanation 
     baseValue,
     prediction,
     confidence,
-    expectedROI: resp.expected_roi ?? null,
     altRecs,
     shap,
     modelVersion: resp.model_version,

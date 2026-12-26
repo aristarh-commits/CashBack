@@ -185,8 +185,6 @@ export interface components {
              * @default 0
              */
             confidence: number;
-            /** Expected Roi */
-            expected_roi?: number | null;
             /** Feature Interpretations */
             feature_interpretations?: {
                 [key: string]: string;
