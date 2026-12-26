@@ -846,7 +846,8 @@ def test_skip_transactions_is_reported_as_skipped_not_as_seeded(stores):
     status, detail = run.steps["3/7"]
     assert status == "SKIP" and "--skip-transactions" in detail, run.log
     assert not re.search(r"\+\d+ строк в transactions_raw|транзакций за 90 дней", run.out)
-    assert run.steps["4/7"] == ("OK", "0 строк в user_rfm_features (108 признаков на юзера)")
+    status, detail = run.steps["4/7"]
+    assert status == "OK" and detail.startswith("0 строк в user_rfm_features"), run.log
     assert _num(run, "4b/7", RFM_RE) == ["0", "15", "0", "0", "0", "0", "0", "15"]
     assert _counts(stores)["transactions"] == 0
 

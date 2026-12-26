@@ -778,8 +778,9 @@ AUDIENCE_SQL = text(
                    AND u.rfm_score >= COALESCE(CAST(:rfm_min AS int), 1)
                    AND u.rfm_score <= COALESCE(CAST(:rfm_max AS int), 5)) AS in_rfm
           FROM users u
-         WHERE cardinality(CAST(:segment_ids AS int[])) = 0
-            OR u.segment_id = ANY(CAST(:segment_ids AS int[]))
+         WHERE u.anonymised_at IS NULL
+           AND (cardinality(CAST(:segment_ids AS int[])) = 0
+                OR u.segment_id = ANY(CAST(:segment_ids AS int[])))
     ), checked AS (
         SELECT consented, in_rfm,
                consented AND in_rfm AND cardinality(CAST(:mcc_codes AS text[])) > 0

@@ -935,11 +935,36 @@ test('клиенты: карточка объясняет, почему не п�
   await expect(page.getByTestId('customer-campaigns')).toContainText('нет согласия на персональные предложения');
 });
 
+test('клиенты: обезличивание — номер повторить, запрос виден и отменяется', async () => {
+  const profile = page.getByTestId('customer-profile');
+  await profile.getByRole('button', { name: 'Обезличить по заявлению' }).click();
+  const confirm = page.getByRole('button', { name: 'Обезличить', exact: true });
+  await expect(page.getByText('За клиентом 40,00 ₽ после возвратов')).toBeVisible();
+  await page.getByPlaceholder('Например: заявление № 128').fill('заявление № 7');
+  await page.getByPlaceholder('client-777').fill('client-77');
+  await expect(confirm).toBeDisabled(); // номер не тот
+  await page.getByPlaceholder('client-777').fill('client-777');
+  await confirm.click();
+
+  const notice = page.getByTestId('customer-erasure');
+  await expect(notice).toContainText('после выплаты уже начисленного кэшбэка и решения по его покупкам на странице «Операции»');
+  await expect(notice).toContainText('admin@bank.ru: заявление № 7');
+  await expect(profile.getByRole('button', { name: 'Обезличить по заявлению' })).toHaveCount(0);
+
+  await notice.getByRole('button', { name: 'Отменить запрос' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(profile.getByRole('button', { name: 'Обезличить по заявлению' })).toBeVisible();
+});
+
 test('клиенты: нет такого номера → так и сказано, прежней карточки не видно', async () => {
   await page.getByPlaceholder(/Номер в банке/).fill('client-000');
   await page.getByRole('button', { name: 'Найти' }).click();
   await expect(page.getByText('Клиента с номером «client-000» нет')).toBeVisible();
   await expect(page.getByTestId('customer-profile')).toHaveCount(0);
+  // Без открытой карточки администратор видит журнал запросов.
+  const log = page.getByTestId('customer-erasures');
+  await expect(log.locator('tr', { hasText: 'client-777' })).toContainText('Отменён');
+  await expect(log.locator('tr', { hasText: 'anon-99999999' })).toContainText('Обезличен');
 });
 
 test('клиенты: карточка не загрузилась → ошибка, а не «клиента нет»', async () => {

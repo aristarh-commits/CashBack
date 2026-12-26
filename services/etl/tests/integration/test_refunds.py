@@ -48,7 +48,7 @@ def _compute(world: World) -> dict[str, tuple[int, int, Decimal]]:  # noqa: F811
 
 
 def test_features_count_what_the_client_kept(world):  # noqa: F811
-    client, other = (str(uuid.uuid4()) for _ in range(2))
+    client, other = (world.user() for _ in range(2))
     world.purchase(client, _ago(30), "100.00", mcc="5812")
     part = world.purchase(client, _ago(20), "1000.00")
     whole = world.purchase(client, _ago(3), "500.00", mcc="5732")
@@ -72,7 +72,7 @@ def test_features_count_what_the_client_kept(world):  # noqa: F811
 
 
 def test_client_who_returned_everything_looks_like_one_who_bought_nothing(world):  # noqa: F811
-    recent, old = (str(uuid.uuid4()) for _ in range(2))
+    recent, old = (world.user() for _ in range(2))
     returned = [
         (recent, world.purchase(recent, _ago(5), "300.00")),
         (old, world.purchase(old, _ago(5), "300.00")),
@@ -92,7 +92,7 @@ def test_client_who_returned_everything_looks_like_one_who_bought_nothing(world)
 
 
 def test_refunds_are_loaded_once_and_none_is_missed(world):  # noqa: F811
-    client = str(uuid.uuid4())
+    client = world.user()
     tx = world.purchase(client, _ago(10), "1000.00")
     _refund(world, client, tx, "100.00", recorded=_ago(9))
     _refund(world, client, tx, "100.00", recorded=_ago(2))
@@ -108,7 +108,7 @@ def test_refunds_are_loaded_once_and_none_is_missed(world):  # noqa: F811
 
 def test_first_load_does_not_depend_on_the_batch_size(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(refunds, "ROWS_PER_INSERT", 2)
-    client = str(uuid.uuid4())
+    client = world.user()
     tx = world.purchase(client, _ago(10), "1000.00")
     for _ in range(5):
         _refund(world, client, tx, "10.00")

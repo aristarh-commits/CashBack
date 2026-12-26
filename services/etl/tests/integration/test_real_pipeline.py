@@ -33,6 +33,7 @@ from app import (
     airflow_history,
     effect,
     feature_eng,
+    personal_data,
     popularity,
     quarantine,
     reconcile,
@@ -71,6 +72,17 @@ needs_kafka = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # fixtures / helpers
 # ---------------------------------------------------------------------------
+CUSTOMERS = [str(uuid.uuid4()) for _ in range(7)]
+
+
+def consent(client, *user_ids: str) -> None:
+    client.insert(
+        "consented_users",
+        [[uuid.UUID(user_id), 1] for user_id in user_ids],
+        column_names=["user_id", "sync_id"],
+    )
+
+
 def _statements(sql: str) -> list[str]:
     body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     return [s.strip() for s in body.split(";") if s.strip()]
@@ -96,6 +108,7 @@ def ch():
     try:
         for path in sorted(MIGRATIONS.glob("*.sql")):
             _apply_migration(client, path)
+        consent(client, *CUSTOMERS)
         yield client
     finally:
         admin.command(f"DROP DATABASE IF EXISTS {db}")
@@ -104,7 +117,7 @@ def ch():
 def _record(i: int, **overrides) -> dict:
     base = {
         "transaction_id": f"tx-{uuid.uuid4()}",
-        "user_id": str(uuid.uuid4()),
+        "user_id": CUSTOMERS[i % len(CUSTOMERS)],
         "mcc_code": "5411",
         "amount": f"{100 + i}.25",
         "currency": "RUB",
@@ -170,12 +183,30 @@ def test_loader_lands_avro_records_and_reload_does_not_duplicate(ch, tmp_path):
 
 
 @needs_clickhouse
+def test_loader_leaves_out_customers_without_consent(ch, tmp_path):
+    known, unknown = [_record(i) for i in range(10)], str(uuid.uuid4())
+    known[0]["user_id"] = known[0]["user_id"].upper()  # the same customer for ClickHouse
+    strangers = [_record(20 + i, user_id=unknown) for i in range(3)]
+    loader = ClickHouseLoader(ch)
+    paths = [
+        _stage_like_dag(tmp_path / "a", known[:5] + strangers[:2] + known[5:]),
+        _stage_like_dag(tmp_path / "b", strangers[2:]),
+    ]
+    assert loader.load_paths(paths) == 10
+    assert (loader.rows_without_consent, loader.quarantined_rows) == (3, 0)
+    assert _count(ch) == (10, 10)
+    # Consent given later opens the purchases that come later, not these.
+    consent(ch, unknown)
+    assert ClickHouseLoader(ch).load_paths([_stage_like_dag(tmp_path / "c", strangers[2:])]) == 1
+
+
+@needs_clickhouse
 def test_loader_quarantines_rows_clickhouse_rejects(ch, tmp_path):
     """Rows the server cannot parse are set aside; the rest of the file lands."""
     good = [_record(i) for i in range(20)]
     bad = [
         _record(90, user_id="user-42"),
-        _record(91, user_id=f"{{{uuid.uuid4()}}}"),
+        _record(91, user_id=f"{{{CUSTOMERS[0]}}}"),
         _record(92, amount="1_000"),
         _record(93, mcc_code="54111"),
     ]
@@ -231,6 +262,7 @@ def test_inactive_client_features_go_to_zero_and_the_rest_do_not(ch):
     """Клиент без покупок в окне: строка признаков обновляется нулями, а не
     остаётся навсегда такой, какой была в последний активный день."""
     left, active, never = (str(uuid.uuid4()) for _ in range(3))
+    consent(ch, left, active, never)
     old, recent = datetime.now(UTC) - timedelta(days=200), datetime.now(UTC) - timedelta(days=2)
     ch.insert(
         "transactions_raw",
@@ -439,6 +471,7 @@ def _dag(monkeypatch, ch, tmp_path, topic: str, group: str, *, schema_registry: 
         staging_dir=str(tmp_path),
     )
     monkeypatch.setattr(settings_mod, "get_settings", lambda: cfg)
+    monkeypatch.setattr(personal_data, "update", lambda ch, dsn: {"customers": len(CUSTOMERS)})
     monkeypatch.setattr(refunds, "load_refunds", lambda ch, dsn: 0)
     monkeypatch.setattr(feature_eng.RFMComputer, "run", lambda self, window_days: 0)
     monkeypatch.setattr(rfm_score, "update_users", lambda ch, dsn: 0)
@@ -516,6 +549,7 @@ def test_poison_rows_do_not_block_the_pipeline(ch, tmp_path, monkeypatch):
     assert failed == {}
     assert results["load_to_clickhouse"] == {
         "rows": 10,
+        "without_consent": 0,
         "quarantined_rows": 0,
         "quarantine_files": [],
     }

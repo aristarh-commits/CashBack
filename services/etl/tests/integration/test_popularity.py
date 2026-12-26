@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 from app import popularity
 
@@ -27,7 +25,7 @@ def _buyers(world: World) -> dict[str, int]:  # noqa: F811
 
 
 def test_counts_customers_who_kept_their_purchase(world):  # noqa: F811
-    regular, *others = (str(uuid.uuid4()) for _ in range(3))
+    regular, *others = (world.user() for _ in range(3))
     for _ in range(5):  # один человек, сколько бы ни покупал, — один покупатель
         world.purchase(regular, _ago(2), mcc="5814")
     for user in (regular, *others):
@@ -46,7 +44,7 @@ def test_counts_customers_who_kept_their_purchase(world):  # noqa: F811
 def test_every_night_replaces_the_previous_one(world):  # noqa: F811
     world.sql("INSERT INTO category_popularity (mcc_code, buyers) VALUES ('7011', 9), ('5411', 1)")
     for _ in range(2):
-        world.purchase(str(uuid.uuid4()), _ago(1), mcc="5411")
+        world.purchase(world.user(), _ago(1), mcc="5411")
     popularity.update(world.ch, world.dsn, window_days=90)
     assert _buyers(world) == {"5411": 2}
 
@@ -60,7 +58,7 @@ def test_failed_write_keeps_the_previous_numbers(world):  # noqa: F811
     world.sql(
         "ALTER TABLE category_popularity ADD CONSTRAINT no_groceries CHECK (mcc_code <> '5411')"
     )
-    world.purchase(str(uuid.uuid4()), _ago(1), mcc="5411")
+    world.purchase(world.user(), _ago(1), mcc="5411")
     with pytest.raises(Exception, match="no_groceries"):
         popularity.update(world.ch, world.dsn, window_days=90)
     assert _buyers(world) == {"7011": 9}

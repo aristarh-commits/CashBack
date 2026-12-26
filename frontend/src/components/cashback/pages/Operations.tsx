@@ -34,6 +34,7 @@ const OBJECT_LABEL: Record<OperationObject, string> = {
   unpaid: "Покупка без кэшбэка", dead_letter: "Отложенная покупка", quarantine: "Файл загрузки",
 };
 const JOB_LABELS: Record<string, string> = {
+  personal_data: "Согласия и обезличивание",
   load:        "Загрузка покупок",
   features:    "Признаки клиентов",
   reconcile:   "Поиск покупок без кэшбэка",

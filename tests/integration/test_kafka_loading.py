@@ -43,11 +43,16 @@ _TIMEOUT = [pytest.mark.timeout(300)] if importlib.util.find_spec("pytest_timeou
 pytestmark = [pytest.mark.integration, *_TIMEOUT]
 
 
+USER = "00000000-0000-0000-0000-000000000001"
+
+
 @pytest.fixture()
 def ch_client(migrated_clickhouse_url):
+    """ClickHouse that knows the consent of ``USER``: others' purchases are not loaded."""
     import clickhouse_connect
 
     client = clickhouse_connect.get_client(**migrated_clickhouse_url)
+    client.insert("consented_users", [(USER, 1)], column_names=["user_id", "sync_id"])
     yield client
     client.close()
 
@@ -64,7 +69,7 @@ def _count_loaded(client, ids: list[str]) -> int:
 def _record(**overrides):
     base = {
         "transaction_id": "tx-001",
-        "user_id": "00000000-0000-0000-0000-000000000001",
+        "user_id": USER,
         "mcc_code": "5411",
         "amount": "1234.56",
         "currency": "RUB",
@@ -104,10 +109,12 @@ async def test_ch_loader_loads_parquet_into_clickhouse(tmp_path, ch_client):
     ids = [f"tx-load-{uuid.uuid4().hex[:8]}-{i}" for i in range(7)]
     path = StagingWriter(tmp_path).write_batch(
         [_record(transaction_id=t, amount=f"{100 + i}.50") for i, t in enumerate(ids)]
+        + [_record(transaction_id=f"{ids[0]}-foreign", user_id=str(uuid.uuid4()))]
     )
 
-    rows = ClickHouseLoader(ch_client).load_parquet(path)
-    assert rows == 7
+    loader = ClickHouseLoader(ch_client)
+    assert loader.load_parquet(path) == 7
+    assert loader.rows_without_consent == 1
     # The buffer table is flushed by the loader: rows are in the MergeTree.
     assert _count_loaded(ch_client, ids) == 7
     total = ch_client.command(

@@ -260,9 +260,24 @@ test('клиенты: в демо один клиент, поддержка ви
   await number.fill('client-10412');
   await page.getByRole('button', { name: 'Найти' }).click();
   await expect(page.getByTestId('customer-refusals').getByText('Предложение принято после покупки')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Обезличить по заявлению' })).toHaveCount(0);
   await page.locator('header').getByText('Елена').click();
   await page.getByText('Аристарх').first().click();
   await expect(page.locator('aside').getByText('Операции')).toBeVisible();
+});
+
+test('клиенты: администратор демо запрашивает обезличивание и отменяет его', async () => {
+  await page.locator('aside >> text=Клиенты').first().click();
+  await expect(page.getByTestId('customer-erasures')).toContainText('Запросов не было');
+  await page.getByPlaceholder(/В демо есть один клиент/).fill('client-10412');
+  await page.getByRole('button', { name: 'Найти' }).click();
+  await page.getByRole('button', { name: 'Обезличить по заявлению' }).click();
+  await page.getByPlaceholder('client-10412', { exact: true }).fill('client-10412');
+  await page.getByPlaceholder('Например: заявление № 128').fill('заявление № 7');
+  await page.getByRole('button', { name: 'Обезличить', exact: true }).click();
+  await expect(page.getByTestId('customer-profile')).toContainText('Согласие отозвано');
+  await page.getByRole('button', { name: 'Отменить запрос' }).click();
+  await expect(page.getByTestId('customer-erasure')).toHaveCount(0);
 });
 
 test('администратор назначает любую роль и правит матрицу прав (как до этапа B)', async () => {

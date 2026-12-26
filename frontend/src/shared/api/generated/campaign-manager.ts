@@ -489,6 +489,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/customers/erasures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Erasures
+         * @description Журнал запросов: сначала те, что ждут.
+         */
+        get: operations["list_erasures_customers_erasures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/customers/{user_id}/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request Erasure */
+        post: operations["request_erasure_customers__user_id__erasure_post"];
+        /** Cancel Erasure */
+        delete: operations["cancel_erasure_customers__user_id__erasure_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events/stream": {
         parameters: {
             query?: never;
@@ -1554,12 +1592,15 @@ export interface components {
         CustomerCard: {
             /** Accruals */
             accruals: components["schemas"]["CustomerAccrual"][];
+            /** Anonymised At */
+            anonymised_at?: string | null;
             /** Campaigns */
             campaigns: components["schemas"]["CustomerCampaign"][];
             /** Consent */
             consent?: ("GRANTED" | "REVOKED" | "PENDING") | null;
             /** Consent At */
             consent_at?: string | null;
+            erasure?: components["schemas"]["CustomerErasure"] | null;
             /** Excluded Mcc */
             excluded_mcc: string[];
             /** External Id */
@@ -1587,6 +1628,44 @@ export interface components {
             user_id: string;
             /** Waiting */
             waiting: components["schemas"]["CustomerWaiting"][];
+        };
+        /**
+         * CustomerErasure
+         * @description Запрос обезличить клиента (миграция 031).
+         */
+        CustomerErasure: {
+            /** Customer */
+            customer: string;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /**
+             * Requested At
+             * Format: date-time
+             */
+            requested_at: string;
+            /** Requested By Email */
+            requested_by_email: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "WAITING" | "DONE" | "CANCELLED";
+            /** Waits For */
+            waits_for: ("payout" | "operations")[];
+        };
+        /** CustomerErasureCreate */
+        CustomerErasureCreate: {
+            /** Number */
+            number: string;
+            /** Reason */
+            reason: string;
         };
         /** CustomerMoney */
         CustomerMoney: {
@@ -3131,6 +3210,90 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CustomerCard"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_erasures_customers_erasures_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerErasure"][];
+                };
+            };
+        };
+    };
+    request_erasure_customers__user_id__erasure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomerErasureCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerErasure"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_erasure_customers__user_id__erasure_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

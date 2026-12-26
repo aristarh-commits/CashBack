@@ -414,7 +414,10 @@ test('поддержка после входа видит только «Кли�
   await page.getByPlaceholder(/Номер в банке/).fill('client-777');
   await page.getByRole('button', { name: 'Найти' }).click();
   await expect(page.getByTestId('customer-profile').getByText('client-777')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Обезличить по заявлению' })).toHaveCount(0);
+  await expect(page.getByTestId('customer-erasures')).toHaveCount(0);
   expect(calls).toContain('GET /customers/card');
+  expect(calls).not.toContain('GET /customers/erasures');
   expect(calls.filter(c => /\/(campaigns|analytics|operations|ml|events)/.test(c))).toEqual([]);
   await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
 });

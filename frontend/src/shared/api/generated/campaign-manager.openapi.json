@@ -1892,6 +1892,18 @@
             "title": "Accruals",
             "type": "array"
           },
+          "anonymised_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anonymised At"
+          },
           "campaigns": {
             "items": {
               "$ref": "#/components/schemas/CustomerCampaign"
@@ -1926,6 +1938,16 @@
               }
             ],
             "title": "Consent At"
+          },
+          "erasure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomerErasure"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "excluded_mcc": {
             "items": {
@@ -2013,6 +2035,97 @@
           "campaigns"
         ],
         "title": "CustomerCard",
+        "type": "object"
+      },
+      "CustomerErasure": {
+        "description": "Запрос обезличить клиента (миграция 031).",
+        "properties": {
+          "customer": {
+            "title": "Customer",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "title": "Requested At",
+            "type": "string"
+          },
+          "requested_by_email": {
+            "title": "Requested By Email",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "WAITING",
+              "DONE",
+              "CANCELLED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "waits_for": {
+            "items": {
+              "enum": [
+                "payout",
+                "operations"
+              ],
+              "type": "string"
+            },
+            "title": "Waits For",
+            "type": "array"
+          }
+        },
+        "required": [
+          "request_id",
+          "status",
+          "customer",
+          "reason",
+          "requested_by_email",
+          "requested_at",
+          "waits_for"
+        ],
+        "title": "CustomerErasure",
+        "type": "object"
+      },
+      "CustomerErasureCreate": {
+        "properties": {
+          "number": {
+            "maxLength": 64,
+            "title": "Number",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "reason"
+        ],
+        "title": "CustomerErasureCreate",
         "type": "object"
       },
       "CustomerMoney": {
@@ -5272,6 +5385,134 @@
           }
         ],
         "summary": "Customer Card",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/customers/erasures": {
+      "get": {
+        "description": "Журнал запросов: сначала те, что ждут.",
+        "operationId": "list_erasures_customers_erasures_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CustomerErasure"
+                  },
+                  "title": "Response List Erasures Customers Erasures Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Erasures",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/customers/{user_id}/erasure": {
+      "delete": {
+        "operationId": "cancel_erasure_customers__user_id__erasure_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Erasure",
+        "tags": [
+          "customers"
+        ]
+      },
+      "post": {
+        "operationId": "request_erasure_customers__user_id__erasure_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerErasureCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerErasure"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Request Erasure",
         "tags": [
           "customers"
         ]

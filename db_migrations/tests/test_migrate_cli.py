@@ -61,8 +61,9 @@ def test_sql_files_split_into_statements():
     # В комментарии 003 есть «;» — это не граница оператора.
     for path in sorted(CLICKHOUSE_SQL.glob("*.sql")):
         statements = migrate.sql_statements(path.read_text(encoding="utf-8"))
-        assert len(statements) == 1, path.name
-        assert statements[0].startswith(REPEATABLE), path.name
+        assert statements, path.name
+        for statement in statements:
+            assert statement.startswith(REPEATABLE), (path.name, statement)
 
 
 @pytest.mark.integration
@@ -210,5 +211,9 @@ def test_clickhouse_gets_one_statement_per_request(fresh_dsn, certificate, secur
     # Управляемый ClickHouse запрещает CREATE DATABASE, даже с IF NOT EXISTS.
     assert ("CREATE DATABASE bank" in queries) is not exists
     created = [(path, q) for path, _, q in seen if q.startswith(REPEATABLE)]
-    assert len(created) == len(list(CLICKHOUSE_SQL.glob("*.sql")))
+    assert [q for _, q in created] == [
+        statement
+        for path in sorted(CLICKHOUSE_SQL.glob("*.sql"))
+        for statement in migrate.sql_statements(path.read_text(encoding="utf-8"))
+    ]
     assert {path for path, _ in created} == {"/?database=bank"}

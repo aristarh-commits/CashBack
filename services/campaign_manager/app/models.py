@@ -167,6 +167,10 @@ class User(Base):
     # Миграция 009: RFM-квинтиль 1..5 (5 — лучший), NULL — неизвестен
     # (фильтр rfm_min/rfm_max кампании такого клиента не пропускает).
     rfm_score: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    # Миграция 031: это уже не клиент, а номер, под которым остался его журнал.
+    anonymised_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class CashbackCampaign(Base):

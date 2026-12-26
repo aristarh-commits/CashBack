@@ -360,6 +360,26 @@ export function useCustomerCard(number: string, enabled: boolean) {
   });
 }
 
+export function useErasures(enabled: boolean) {
+  return useQuery({
+    queryKey: customersKeys.erasures,
+    queryFn: customersApi.erasures,
+    enabled,
+    retry: 1,
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
+export function useErasureMutations() {
+  const qc = useQueryClient();
+  const onSettled = () => qc.invalidateQueries({ queryKey: customersKeys.all });
+  return {
+    request: useMutation({ mutationFn: customersApi.requestErasure, onSettled }),
+    cancel: useMutation({ mutationFn: customersApi.cancelErasure, onSettled }),
+  };
+}
+
 // ── Операции ────────────────────────────────────────────────────────────────
 
 export function useOperations(enabled: boolean) {

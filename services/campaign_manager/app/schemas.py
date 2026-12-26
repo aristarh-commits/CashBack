@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -924,6 +925,34 @@ class CustomerCampaign(BaseModel):
     causes: list[str]  # пусто — кампания клиенту положена
 
 
+class CustomerErasure(BaseModel):
+    """Запрос обезличить клиента (миграция 031)."""
+
+    request_id: uuid.UUID
+    status: Literal["WAITING", "DONE", "CANCELLED"]
+    # Пока ждёт — номер в банке; после — номер, под которым остался журнал.
+    customer: str
+    reason: str
+    requested_by_email: str
+    requested_at: datetime
+    finished_at: datetime | None = None
+    # payout — ждёт выплаты начисленного, operations — решения на странице
+    # «Операции»; пусто — исполнится ближайшей ночью.
+    waits_for: list[Literal["payout", "operations"]]
+
+
+class CustomerErasureCreate(BaseModel):
+    number: str = Field(max_length=64)  # повторённый номер — подтверждение
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+    @field_validator("number", "reason")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("NUL characters are not allowed")
+        return value
+
+
 class CustomerCard(BaseModel):
     user_id: uuid.UUID
     external_id: str
@@ -932,6 +961,8 @@ class CustomerCard(BaseModel):
     registered_at: datetime
     consent: Literal["GRANTED", "REVOKED", "PENDING"] | None = None
     consent_at: datetime | None = None
+    anonymised_at: datetime | None = None  # это уже не клиент, а журнал о нём
+    erasure: CustomerErasure | None = None  # запрос, который ждёт исполнения
     excluded_mcc: list[str]
     money: CustomerMoney
     rows_shown: int  # предел каждого списка ниже

@@ -118,4 +118,7 @@ def test_dead_letters_load_once_their_schema_is_registered(ch, staging, capsys):
     assert _amounts(ch) == {record["transaction_id"]: record["amount"]}
     [left] = quarantine.read(file)
     assert left["offset"] == 1 and "unknown schema id" in left["error"]
-    assert "загружено 1, уже были загружены 0, осталось в карантине 1" in capsys.readouterr().out
+    assert (
+        "загружено 1, уже были загружены 0, без согласия клиента 0, осталось в карантине 1"
+        in capsys.readouterr().out
+    )

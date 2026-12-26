@@ -18,6 +18,7 @@ from tests.integration.test_real_pipeline import (  # noqa: F401
     CH_PASSWORD,
     CH_PORT,
     CH_USER,
+    CUSTOMERS,
     ch,
 )
 from tests.integration.test_reconcile import migrated_template, pytestmark, world  # noqa: F401
@@ -28,7 +29,7 @@ DAY = "dt=2026-12-20"
 def _record(**overrides) -> dict:
     return {
         "transaction_id": f"tx-{uuid.uuid4()}",
-        "user_id": str(uuid.uuid4()),
+        "user_id": CUSTOMERS[0],
         "mcc_code": "5411",
         "amount": "100.00",
         "currency": "RUB",
@@ -100,21 +101,24 @@ def desk(world, ch, tmp_path):  # noqa: F811
 
 def test_the_dag_executes_what_was_asked_for(desk, monkeypatch):
     fixed, bad, unwanted = _record(), _record(mcc_code="54111"), _record()
+    foreign = desk.file("rejected_e.jsonl", _record(user_id=str(uuid.uuid4())))
     replayed = desk.file("rejected_a.jsonl", fixed)
     mixed = desk.file("rejected_b.jsonl", bad, fixed)
     closed = desk.file("rejected_c.jsonl", unwanted)
     left = desk.file("rejected_d.jsonl", _record())
     asked = [desk.ask(replayed), desk.ask(mixed), desk.ask(closed, "источник пришлёт заново")]
+    asked.append(desk.ask(foreign))
     other = desk.ask("tx-1", object_="unpaid")
 
     monkeypatch.setattr(settings_mod, "get_settings", lambda: desk.cfg)
     results, failed = run(load_dag(monkeypatch, "cashback_operations"), {})
 
-    assert not failed and results["execute_requests"] == {"DONE": 2, "FAILED": 1}
+    assert not failed and results["execute_requests"] == {"DONE": 3, "FAILED": 1}
     assert [desk.answer(r) for r in asked] == [
         ("DONE", "загружено 1, уже были загружены 0"),
         ("FAILED", "загружено 0, уже были загружены 1, не прошли снова 1"),
         ("DONE", "закрыто записей: 1"),
+        ("DONE", "загружено 0, уже были загружены 0, без согласия клиента 1"),
     ]
     assert desk.answer(other) == ("PENDING", None)
     assert desk.loaded() == {fixed["transaction_id"]}
