@@ -41,6 +41,7 @@ PERMISSION_KEYS = (
     "campaigns_delete",
     "analytics",
     "customers",
+    "payouts",
     "users",
 )
 
@@ -52,6 +53,7 @@ DEFAULT_PERMISSIONS: dict[str, dict[str, bool]] = {
         "campaigns_delete": False,
         "analytics": False,
         "customers": False,
+        "payouts": False,
         "users": False,
     },
     "ANALYST": {
@@ -63,6 +65,7 @@ DEFAULT_PERMISSIONS: dict[str, dict[str, bool]] = {
         "campaigns_delete": False,
         "analytics": True,
         "customers": False,
+        "payouts": False,
         "users": False,
     },
     # Поддержка: карточка клиента (личные данные) и ничего больше.

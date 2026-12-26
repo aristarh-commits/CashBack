@@ -130,6 +130,30 @@ test('видно, когда и сколько придёт, что действ
   expect(await text(card(page, 'Для вас', 'Книги'))).toContain('Не больше 2 000 ₽ в месяц.');
 });
 
+test('срок наступил, а зачисление не подтверждено — деньги переводят', async ({ page }) => {
+  const now = new Date();
+  const first = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  await page.route('**/cashback/balance/**', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.upcoming_payouts.unshift({ payout_date: first, amount: '70.00' });
+    body.refund_debt = '0.00';
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/cashback/history/**', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.items[0].payout_date = first;
+    await route.fulfill({ response, json: body });
+  });
+  await open(page);
+  const payout = page.getByRole('region', { name: 'Ближайшая выплата' });
+  await expect(payout.getByText('Переводим, придёт в ближайшие дни')).toBeVisible();
+  expect(await text(payout)).toMatch(/70 ₽ и 1 234,50 ₽ — 1 [а-я]+/);
+  await page.getByRole('link', { name: 'История' }).click();
+  await expect(page.getByText('Переводим', { exact: true })).toHaveCount(1);
+});
+
 test('принятое, которое не сработает, стоит отдельно и с причиной', async ({ page }) => {
   await open(page);
   await expect(cards(page, 'Действуют сейчас')).toHaveCount(1);

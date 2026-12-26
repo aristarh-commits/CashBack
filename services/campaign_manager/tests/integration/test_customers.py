@@ -102,7 +102,7 @@ async def test_accruals_show_payouts_and_refunds(stack):
     next_payout = (today.replace(day=1) + timedelta(days=32)).replace(day=1).isoformat()
     assert [(a["cashback"], a["status"], a["payout_date"]) for a in card["accruals"]] == [
         ("50.00", "PENDING", next_payout),
-        ("40.00", "PENDING", today.isoformat()),  # срок прошёл — выплатят в ближайший час
+        ("40.00", "PENDING", today.replace(day=1).isoformat()),  # срок наступил
         ("10.00", "PAID", "2021-01-01"),
         ("0.00", "CANCELLED", None),
     ]

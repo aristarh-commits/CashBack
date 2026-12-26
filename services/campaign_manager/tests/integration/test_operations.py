@@ -376,8 +376,6 @@ async def _debts(stack) -> tuple[tuple, list[tuple]]:
 async def test_refund_debts_are_what_the_payout_holds_back(stack):
     """Кто и сколько должен; сверху — у кого не с чего удержать. Выплата
     удерживает ровно показанное."""
-    from app import scheduling
-
     e = stack.engine
     assert await _debts(stack) == ((0, 0, 0), [])
 
@@ -413,5 +411,8 @@ async def test_refund_debts_are_what_the_payout_holds_back(stack):
     assert await _debts(stack) == ((2, 42, 35), [(owes, 12, 5), (covered, 30, 30)])
 
     # Удержано 35.00, выплачено остальное: 40 - 30 и 3.
-    assert await scheduling.pay_due_cashback(e, tz=UTC) == (3, Decimal("13.00"))
+    register = (await stack.client.post("/payouts/registers")).json()
+    assert (register["purchases"], register["amount"], register["held"]) == (3, "13.00", "35.00")
+    path = f"/payouts/registers/{register['register_id']}/confirm"
+    assert (await stack.client.post(path, json={})).status_code == 200
     assert await _debts(stack) == ((1, 7, 0), [(owes, 7, 0)])

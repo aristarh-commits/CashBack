@@ -396,19 +396,35 @@ _RECOMMENDATIONS_OFF_THE_LIVE_PATH = """
             SELECT 1 FROM eligible_campaigns(r.user_id, r.mcc_code, NULL, now()) e
              WHERE e.campaign_id = r.campaign_id)
 """
-# Выплачено (PAID, paid_at) ровно то, что выплатил бы планировщик
-# campaign_manager: 1-го числа следующего за покупкой месяца по Москве. Час
-# запаса — месяц, начавшийся уже после сидера.
+# Выплачено (PAID, paid_at) ровно то, что зачислено по реестрам, а в них — всё
+# купленное до 1-го числа месяца выплаты по Москве. Час запаса — месяц,
+# начавшийся уже после сидера.
 _PAYOUTS_OFF_SCHEDULE = """
     SELECT count(*)
       FROM (SELECT *, (date_trunc('month', transaction_at AT TIME ZONE 'Europe/Moscow')
                        + interval '1 month') AT TIME ZONE 'Europe/Moscow' AS due
               FROM cashback_accruals) a
+      LEFT JOIN payout_register_lines l USING (accrual_id)
+      LEFT JOIN payout_registers r USING (register_id)
      WHERE transaction_at IS DISTINCT FROM accrued_at
-        OR (status = 'PAID') <> (paid_at IS NOT NULL)
-        OR paid_at <> due
-        OR (status = 'PAID' AND due > now())
-        OR (status = 'PENDING' AND due < now() - interval '1 hour')
+        OR (a.status = 'PAID') <> (paid_at IS NOT NULL)
+        OR (a.status = 'PAID') <> COALESCE(l.credited, false)
+        OR paid_at NOT BETWEEN due AND now()
+        OR paid_at <> r.closed_at
+        OR due <> r.purchased_before
+        OR l.amount <> cashback_amount
+        OR (l.accrual_id IS NULL AND due < now() - interval '1 hour')
+"""
+# Итоги реестра — сумма его строк, как у страницы «Выплаты».
+_REGISTERS_OFF_THEIR_LINES = """
+    SELECT count(*) FROM payout_registers r
+     WHERE r.status <> 'CONFIRMED' OR r.created_by IS NULL
+        OR (r.customers, r.purchases, r.amount, r.refused_customers, r.refused_amount) <> (
+            SELECT count(DISTINCT a.user_id), count(*), sum(l.amount),
+                   count(DISTINCT a.user_id) FILTER (WHERE NOT l.credited),
+                   COALESCE(sum(l.amount) FILTER (WHERE NOT l.credited), 0)
+              FROM payout_register_lines l JOIN cashback_accruals a USING (accrual_id)
+             WHERE l.register_id = r.register_id)
 """
 _BUDGET_MISMATCH = """
     SELECT count(*) FROM cashback_campaigns c
@@ -435,6 +451,7 @@ def _assert_ledger_like_the_live_path(env, *, limits_binding: bool = False) -> N
     assert _pg_scalar(env, _ACCRUALS_OFF_THE_LIVE_PATH) == 0
     assert _pg_scalar(env, _BUDGET_MISMATCH) == 0
     assert _pg_scalar(env, _PAYOUTS_OFF_SCHEDULE) == 0
+    assert _pg_scalar(env, _REGISTERS_OFF_THEIR_LINES) == 0
     if not limits_binding:
         assert _pg_scalar(env, _ACCRUALS_NOT_ELIGIBLE) == 0
         assert _pg_scalar(env, _RECOMMENDATIONS_OFF_THE_LIVE_PATH) == 0

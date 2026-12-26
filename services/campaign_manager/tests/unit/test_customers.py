@@ -45,13 +45,25 @@ def test_every_cause_of_the_database_has_words():
         ("2026-12-31T20:59:00+00:00", date(2026, 12, 31), date(2027, 1, 1)),
         # В Москве уже январь.
         ("2026-12-31T21:00:00+00:00", date(2027, 1, 1), date(2027, 2, 1)),
-        # Начислили позже срока: выплатят в ближайший час.
-        ("2026-12-05T10:00:00+00:00", date(2027, 1, 9), date(2027, 1, 9)),
+        # Срок наступил, деньги ещё переводят.
+        ("2026-12-05T10:00:00+00:00", date(2027, 1, 9), date(2027, 1, 1)),
+        ("2026-10-05T10:00:00+00:00", date(2027, 1, 9), date(2027, 1, 1)),
     ],
 )
 def test_payout_date_of_a_pending_accrual(purchased, today, expected):
-    row = {"status": "PENDING", "purchased_at": datetime.fromisoformat(purchased), "paid_at": None}
+    at = datetime.fromisoformat(purchased)
+    row = {"status": "PENDING", "purchased_at": at, "accrued_at": at, "paid_at": None}
     assert customers._payout_date(row, TZ, today) == expected
+
+
+def test_late_accrual_is_promised_by_the_next_payout():
+    row = {
+        "status": "PENDING",
+        "purchased_at": datetime(2026, 12, 5, tzinfo=UTC),
+        "accrued_at": datetime(2027, 1, 9, tzinfo=UTC),
+        "paid_at": None,
+    }
+    assert customers._payout_date(row, TZ, date(2027, 1, 9)) == date(2027, 2, 1)
 
 
 def test_payout_date_of_other_accruals():

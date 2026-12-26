@@ -467,15 +467,15 @@ RECOMMENDATION = {
 # Матрица прав ролей (фаза 26), uppercase-ключи.
 _PERM_ALL = {"dashboard": True, "campaigns_view": True, "campaigns_create": True,
              "campaigns_edit": True, "campaigns_approve": True, "campaigns_delete": True,
-             "analytics": True, "customers": True, "users": True}
+             "analytics": True, "customers": True, "payouts": True, "users": True}
 ROLE_PERMISSIONS = {
     "ADMIN": dict(_PERM_ALL),
     "MARKETER": {**_PERM_ALL, "campaigns_delete": False, "analytics": False,
-                 "customers": False, "users": False},
+                 "customers": False, "payouts": False, "users": False},
     "ANALYST": {"dashboard": True, "campaigns_view": True, "campaigns_create": False,
                 "campaigns_edit": False, "campaigns_approve": False,
                 "campaigns_delete": False, "analytics": True,
-                "customers": False, "users": False},
+                "customers": False, "payouts": False, "users": False},
     "SUPPORT": {**dict.fromkeys(_PERM_ALL, False), "customers": True},
 }
 
@@ -668,11 +668,18 @@ CUSTOMER_CARD = {
     "accruals": [
         {"transaction_id": "tx-pending", "campaign_name": "Супермаркеты 5% (live)",
          "mcc_code": "5411", "amount": "1500.00", "cashback": "75.00", "status": "PENDING",
-         "purchased_at": "2026-12-10T10:00:00Z", "payout_date": "2027-01-01", "paid_amount": None,
+         "purchased_at": "2026-12-10T10:00:00Z", "payout_date": "2099-01-01", "paid_amount": None,
+         "payout_register": None, "payout_refused": False,
+         "refunded_amount": "0.00", "refunded_cashback": "0.00", "last_refund_at": None},
+        {"transaction_id": "tx-refused-by-bank", "campaign_name": "Супермаркеты 5% (live)",
+         "mcc_code": "5411", "amount": "600.00", "cashback": "30.00", "status": "PENDING",
+         "purchased_at": "2026-11-12T10:00:00Z", "payout_date": "2026-12-01", "paid_amount": None,
+         "payout_register": 6, "payout_refused": True,
          "refunded_amount": "0.00", "refunded_cashback": "0.00", "last_refund_at": None},
         {"transaction_id": "tx-returned", "campaign_name": "Супермаркеты 5% (live)",
          "mcc_code": "5411", "amount": "800.00", "cashback": "0.00", "status": "CANCELLED",
          "purchased_at": "2026-11-10T10:00:00Z", "payout_date": None, "paid_amount": "40.00",
+         "payout_register": 5, "payout_refused": False,
          "refunded_amount": "800.00", "refunded_cashback": "40.00",
          "last_refund_at": "2026-12-05T10:00:00Z"},
     ],
@@ -711,6 +718,34 @@ def erasure_request(reason, email):
     return {"request_id": str(uuid.uuid4()), "status": "WAITING",
             "customer": CUSTOMER_CARD["external_id"], "reason": reason, "requested_by_email": email,
             "requested_at": _AT, "finished_at": None, "waits_for": ["payout", "operations"]}
+
+
+# ── Выплаты: то же, что отдаёт app/api/payouts.py. В файле два клиента.
+PAYOUT_FILE = {"client-777": "1200.50", "client-778": "99.50"}
+
+
+def _payout(register_id, state, **extra):
+    closed = state != "OPEN"
+    return {"register_id": register_id, "status": state, "payout_date": "2026-12-01",
+            "customers": 2, "purchases": 3, "amount": "1300.00", "held": "40.00",
+            "refused_customers": 0, "refused_amount": "0.00",
+            "created_by_name": "Аристарх Панин", "created_at": "2026-12-20T10:00:00Z",
+            "closed_by_name": "Аристарх Панин" if closed else None,
+            "closed_at": "2026-12-20T12:00:00Z" if closed else None, **extra}
+
+
+PAYOUTS = [_payout(6, "CONFIRMED", payout_date="2026-11-01", held="0.00",
+                   refused_customers=1, refused_amount="30.00")]
+
+
+def payouts_overview():
+    unpaid = PAYOUTS[0]["status"] == "CANCELLED" or len(PAYOUTS) == 1
+    due = {"customers": 2, "purchases": 3, "amount": "1300.00", "held": "40.00"} if unpaid else {
+        "customers": 0, "purchases": 0, "amount": "0.00", "held": "0.00"}
+    if any(r["status"] == "CONFIRMED" and r["refused_customers"] for r in PAYOUTS[:-1]):
+        due = {"customers": 1, "purchases": 1, "amount": "99.50", "held": "0.00"}
+    return {"due": None if PAYOUTS[0]["status"] == "OPEN" else due,
+            "next": {"payout_date": "2027-01-01", "amount": "75.00"}, "registers": PAYOUTS}
 
 
 # ── Операции: то же, что отдаёт app/api/operations.py. Исполнителя (сервис
@@ -959,6 +994,10 @@ ROUTE_REQUIREMENTS = [
     ("GET", r"/customers/erasures", ADMIN_ROLE),
     ("POST", rf"/customers/{_UUID}/erasure", ADMIN_ROLE),
     ("DELETE", rf"/customers/{_UUID}/erasure", ADMIN_ROLE),
+    ("GET", r"/payouts", "payouts"),
+    ("POST", r"/payouts/registers", "payouts"),
+    ("GET", r"/payouts/registers/\d+/file", "payouts"),
+    ("POST", r"/payouts/registers/\d+/(confirm|cancel)", "payouts"),
     ("GET", r"/operations", ADMIN_ROLE),
     ("POST", r"/operations/requests", ADMIN_ROLE),
     ("GET", r"/auth/users", "users"),
@@ -1100,6 +1139,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, CUSTOMER_CARD)
         if p == "/customers/erasures":
             return self._send(200, sorted(ERASURES, key=lambda e: e["status"] != "WAITING"))
+        if p == "/payouts":
+            return self._send(200, payouts_overview())
+        if re.fullmatch(r"/payouts/registers/\d+/file", p):
+            return self._payout_file()
         if p == "/operations":
             return self._operations()
         m = re.fullmatch(r"/analytics/([a-z-]+)", p)
@@ -1266,6 +1309,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._create_campaign(user)
         if p == "/experiments":
             return self._create_experiment()
+        if p == "/payouts/registers":
+            return self._form_payout()
+        m = re.fullmatch(r"/payouts/registers/(\d+)/(confirm|cancel)", p)
+        if m:
+            return self._close_payout(int(m.group(1)), m.group(2))
         if p == "/operations/requests":
             return self._request_operations(user)
         m = re.fullmatch(r"/customers/([0-9a-f-]{36})/erasure", p)
@@ -1284,6 +1332,40 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._decide_change(*m.groups(), user)
         return self._send(404, {"detail": "not found"})
+
+    def _payout_file(self):
+        rows = "".join(f"{number},{amount},RUB\r\n" for number, amount in PAYOUT_FILE.items())
+        body = ("customer,amount,currency\r\n" + rows).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _form_payout(self):
+        self._read_body()
+        with STATE_LOCK:
+            if PAYOUTS[0]["status"] == "OPEN":
+                return self._send(409, {"detail": "another register waits for its confirmation"})
+            PAYOUTS.insert(0, _payout(PAYOUTS[0]["register_id"] + 1, "OPEN"))
+            return self._send(201, PAYOUTS[0])
+
+    def _close_payout(self, register_id, how):
+        refused = (self._read_body() or {}).get("refused", [])
+        with STATE_LOCK:
+            register = next((r for r in PAYOUTS if r["register_id"] == register_id), None)
+            if register is None or register["status"] != "OPEN":
+                return self._send(409, {"detail": "the register is already closed"})
+            unknown = sorted(set(refused) - set(PAYOUT_FILE))
+            if unknown:
+                return self._send(422, {"detail": {"message": "not in the file",
+                                                   "customers": unknown, "total": len(unknown)}})
+            register.update(
+                status="CONFIRMED" if how == "confirm" else "CANCELLED",
+                refused_customers=len(refused), closed_by_name="Аристарх Панин",
+                refused_amount=f"{sum(float(PAYOUT_FILE[n]) for n in refused):.2f}",
+                closed_at="2026-12-20T12:00:00Z")
+            return self._send(200, register)
 
     def _operations(self):
         with STATE_LOCK:

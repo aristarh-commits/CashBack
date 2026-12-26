@@ -966,18 +966,18 @@ async def customer_offers(
 
 # ---------------------------------------------------------------------------
 # Когда придёт кэшбэк: 1-го числа месяца, следующего за месяцем покупки, по
-# календарю выплаты. То же правило исполняет campaign_manager (pay_due_cashback).
-# Время покупки неизвестно только у начислений до миграции 015 — берётся время
-# начисления.
+# календарю выплаты. То же правило у campaign_manager (payout_calendar.py).
+# Опоздавшую покупку обещаем к 1-му числу после начисления: реестр этого месяца мог
+# уже уйти в банк.
 # ---------------------------------------------------------------------------
-_PURCHASED_AT_SQL = "COALESCE(transaction_at, accrued_at)"
+_PAYOUT_COUNTS_FROM_SQL = "GREATEST(transaction_at, accrued_at)"
 
 
-def _payout_date(purchased: date, today: date) -> date:
-    """Выплата за покупку. Срок уже прошёл, а кэшбэк ещё ждёт (опоздавшая
-    покупка, первый час месяца) — придёт в ближайший час, то есть сегодня."""
-    next_month = (purchased.replace(day=1) + timedelta(days=32)).replace(day=1)
-    return max(next_month, today)
+def _payout_date(since: date, today: date) -> date:
+    """Не позже сегодняшнего дня — срок наступил, и деньги уже переводят:
+    «выплачено» станет, когда сотрудник банка подтвердит зачисление."""
+    next_month = (since.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return max(next_month, today.replace(day=1))
 
 
 # ---------------------------------------------------------------------------
@@ -1052,7 +1052,7 @@ async def cashback_history(
                END                    AS status,
                refunded_amount,
                accrued_at,
-               {_PURCHASED_AT_SQL}    AS purchased_at,
+               {_PAYOUT_COUNTS_FROM_SQL} AS counts_from,
                paid_at
           FROM cashback_accruals
          WHERE user_id = :uid
@@ -1071,7 +1071,7 @@ async def cashback_history(
         mcc = str(r["mcc_code"]).strip()
         payout_date = None
         if r["status"] == "PENDING":
-            payout_date = _payout_date(r["purchased_at"].astimezone(tz).date(), today)
+            payout_date = _payout_date(r["counts_from"].astimezone(tz).date(), today)
         elif r["status"] == "PAID" and r["paid_at"] is not None:
             payout_date = r["paid_at"].astimezone(tz).date()
         items.append(
@@ -1134,8 +1134,8 @@ async def cashback_balance(
         f"""
         SELECT status::text         AS status,
                CASE WHEN status = 'PENDING'
-                    THEN date_trunc('month', {_PURCHASED_AT_SQL} AT TIME ZONE :tz)::date
-               END                  AS purchase_month,
+                    THEN date_trunc('month', {_PAYOUT_COUNTS_FROM_SQL} AT TIME ZONE :tz)::date
+               END                  AS month,
                SUM(COALESCE(paid_amount, cashback_amount)) AS amount,
                -- выплачено больше положенного: покупку вернули после выплаты
                SUM(COALESCE(paid_amount, cashback_amount) - cashback_amount) AS overpaid
@@ -1153,10 +1153,10 @@ async def cashback_balance(
         if row.status == "PAID":
             paid, debt = row.amount, row.overpaid
             continue
-        when = _payout_date(row.purchase_month, today)
+        when = _payout_date(row.month, today)
         upcoming[when] = upcoming.get(when, Decimal(0)) + row.amount
     pending = sum(upcoming.values(), Decimal(0))
-    # Долг удержат из ближайших выплат (campaign_manager, pay_due_cashback).
+    # Долг удержит ближайший реестр выплат (campaign_manager, api/payouts.py).
     left = debt
     payouts = []
     for when in sorted(upcoming):

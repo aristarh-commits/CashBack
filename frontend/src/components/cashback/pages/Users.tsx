@@ -18,6 +18,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   campaigns_delete:   "Кампании — удаление",
   analytics:          "Аналитика — просмотр",
   customers:          "Клиенты — личные данные",
+  payouts:            "Выплаты — реестры и зачисление",
   users:              "Пользователи — управление",
 };
 
@@ -26,6 +27,7 @@ const PERMISSION_GROUPS = [
   { label: "Кампании", keys: ["campaigns_view", "campaigns_create", "campaigns_edit", "campaigns_approve", "campaigns_delete"] },
   { label: "Аналитика", keys: ["analytics"] },
   { label: "Клиенты", keys: ["customers"] },
+  { label: "Выплаты", keys: ["payouts"] },
   { label: "Система", keys: ["users"] },
 ];
 

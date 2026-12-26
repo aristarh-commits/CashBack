@@ -979,6 +979,55 @@ class OperationRequestsCreated(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Реестры выплат (/payouts)
+# ---------------------------------------------------------------------------
+class PayoutDue(BaseModel):
+    customers: int  # кому переводить; кому после удержания нечего, не считается
+    purchases: int
+    amount: Decimal  # к переводу
+    held: Decimal  # удержано за покупки, возвращённые после выплаты
+
+
+class NextPayout(BaseModel):
+    payout_date: date
+    amount: Decimal  # начислено за покупки этого месяца
+
+
+class PayoutRegister(PayoutDue):
+    register_id: int
+    status: Literal["OPEN", "CONFIRMED", "CANCELLED"]
+    payout_date: date  # 1-е число: в реестре покупки до него
+    refused_customers: int  # банк не зачислил, войдут в следующий реестр
+    refused_amount: Decimal
+    created_by_name: str | None = None
+    created_at: datetime
+    closed_by_name: str | None = None
+    closed_at: datetime | None = None
+
+
+class PayoutsOverview(BaseModel):
+    due: PayoutDue | None  # null — открыт реестр: новый — после его закрытия
+    next: NextPayout
+    registers: list[PayoutRegister]  # последние, новые первыми
+
+
+# Номер клиента — как в файле (users.external_id).
+CustomerNumber = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=64),
+    AfterValidator(_no_nul),
+]
+
+
+class PayoutConfirmation(BaseModel):
+    """Деньги зачислены всем из файла, кроме перечисленных."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    refused: list[CustomerNumber] = Field(default_factory=list, max_length=100_000)
+
+
+# ---------------------------------------------------------------------------
 # Карточка клиента (GET /customers/card)
 # ---------------------------------------------------------------------------
 class CustomerMoney(BaseModel):
@@ -996,7 +1045,10 @@ class CustomerAccrual(BaseModel):
     # CANCELLED — покупку вернули целиком.
     status: Literal["PENDING", "PAID", "CANCELLED"]
     purchased_at: datetime
-    payout_date: date | None = None  # когда выплатят (PENDING) или выплатили (PAID)
+    # Когда выплатят (PENDING; не позже сегодня — срок наступил) или выплатили (PAID).
+    payout_date: date | None = None
+    payout_register: int | None = None  # последний реестр, в который вошёл кэшбэк
+    payout_refused: bool = False  # банк его не зачислил, войдёт в следующий
     paid_amount: Decimal | None = None  # выплачено больше положенного: был возврат
     refunded_amount: Decimal
     refunded_cashback: Decimal

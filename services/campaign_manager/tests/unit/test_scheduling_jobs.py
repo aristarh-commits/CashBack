@@ -45,13 +45,12 @@ JOBS = {
     "export-ml-training",
     "export-postgres-backup",
     "check-budget-ledger",
-    "pay-due-cashback",
+    "export-payouts",
     "republish-ml-limits",
 }
 INTERVAL_SECONDS = {  # остальные — общий
     "republish-ml-limits": 60,
     "check-budget-ledger": 3600,
-    "pay-due-cashback": 3600,
 }
 
 
@@ -89,8 +88,8 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
 
         return _job
 
-    async def _pay(_db, *, tz):
-        ran.append(f"pay in {tz}")
+    async def _payouts(_db, *, tz):
+        ran.append(f"payouts in {tz}")
 
     monkeypatch.setattr(scheduling, "complete_expired_campaigns", _boom)
     monkeypatch.setattr(scheduling, "stop_finished_experiments", _record("experiments"))
@@ -103,7 +102,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
     monkeypatch.setattr(scheduling, "export_postgres_backup", _record("backup"))
     monkeypatch.setattr(scheduling, "export_operation_requests", _record("requests"))
     monkeypatch.setattr(scheduling, "check_budget_ledger", _record("ledger"))
-    monkeypatch.setattr(scheduling, "pay_due_cashback", _pay)
+    monkeypatch.setattr(scheduling, "export_payouts", _payouts)
     monkeypatch.setattr(scheduling, "republish_ml_limits_snapshot", _record("republish"))
     before = {name: _failures(name) for name in JOBS}
 
@@ -125,7 +124,7 @@ async def test_failing_job_is_counted_and_does_not_stop_the_others(monkeypatch):
         "experiments",
         "ledger",
         "ml",
-        "pay in Asia/Omsk",
+        "payouts in Asia/Omsk",
         "republish",
         "requests",
         "stages",
@@ -183,11 +182,11 @@ async def test_only_a_success_moves_the_mark():
         for name in JOBS
     } == {name: INTERVAL_SECONDS.get(name, 5 * 60) for name in JOBS}
 
-    scheduling.SCHEDULER_JOB_SUCCESS.labels(task="pay-due-cashback").set(1.0)
-    await run_job("pay-due-cashback", _boom)
-    assert _success("pay-due-cashback") == 1.0
-    await run_job("pay-due-cashback", _ok)
-    assert _success("pay-due-cashback") >= started
+    scheduling.SCHEDULER_JOB_SUCCESS.labels(task="export-payouts").set(1.0)
+    await run_job("export-payouts", _boom)
+    assert _success("export-payouts") == 1.0
+    await run_job("export-payouts", _ok)
+    assert _success("export-payouts") >= started
 
 
 def test_the_alert_reads_the_labels_prometheus_keeps():

@@ -29,10 +29,10 @@ export const ROLE_LABELS: Record<UserRecord["role"], string> = {
 };
 
 export const PERMISSIONS: Record<UserRecord["role"], Record<string, boolean>> = {
-  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: true,  analytics: true,  customers: true,  users: true  },
-  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: false, analytics: false, customers: false, users: false },
-  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: true,  customers: false, users: false },
-  support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: false, customers: true,  users: false },
+  admin:    { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: true,  analytics: true,  customers: true,  payouts: true,  users: true  },
+  marketer: { dashboard: true,  campaigns_view: true,  campaigns_create: true,  campaigns_edit: true,  campaigns_approve: true,  campaigns_delete: false, analytics: false, customers: false, payouts: false, users: false },
+  analyst:  { dashboard: true,  campaigns_view: true,  campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: true,  customers: false, payouts: false, users: false },
+  support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: false, customers: true,  payouts: false, users: false },
 };
 
 // Иконки — имена Lucide (фаза 27), совпадают с reference_data.py.

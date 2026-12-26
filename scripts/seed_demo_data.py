@@ -248,6 +248,20 @@ ACCEPT_RATE_BY_SEGMENT = {
     10: 0.15,
 }
 
+# Насколько охотнее берут кэшбэк в категории: повседневные покупки против
+# редких. Ровная доля принятых (в среднем по кампаниям она прежняя) не оставляла
+# модели, чему учиться: CV AUC гулял вокруг порога 0,5, и на части запусков
+# обучение на демо-данных отвергало свою же модель.
+ACCEPT_FACTOR_BY_MCC = {
+    "5411": 2.7,
+    "5812": 2.0,
+    "5541": 1.3,
+    "5912": 0.6,
+    "4111": 0.2,
+    "5732": 0.1,
+    "7011": 0.1,
+}
+
 CHANNELS = ["ONLINE", "POS", "ATM", "MOBILE"]
 
 
@@ -848,7 +862,7 @@ def seed_recommendations(
                 seconds=rng.uniform(0, (now - earliest).total_seconds())
             )
             expires_at = generated_at + timedelta(days=7)
-            accept_rate = ACCEPT_RATE_BY_SEGMENT.get(seg, 0.08)
+            accept_rate = ACCEPT_RATE_BY_SEGMENT.get(seg, 0.08) * ACCEPT_FACTOR_BY_MCC[mcc]
             r = rng.random()
             if r < accept_rate:
                 status = "ACCEPTED"
@@ -936,8 +950,7 @@ MSK = timezone(timedelta(hours=3))
 
 
 def payout_at(purchased_at: datetime) -> datetime:
-    """1-е число следующего за покупкой месяца по Москве, как у планировщика
-    campaign_manager: наступило — начисление выплачено, остальные он выплатит сам."""
+    """1-е число следующего за покупкой месяца по Москве: с него кэшбэк пора выплачивать."""
     month = purchased_at.astimezone(MSK).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     return (month + timedelta(days=32)).replace(day=1)
 
@@ -949,8 +962,8 @@ _INSERT_ACCRUAL_SQL = """
     INSERT INTO cashback_accruals (
         accrual_id, user_id, campaign_id, recommendation_id, transaction_id,
         mcc_code, transaction_amount, cashback_amount, status, accrued_at,
-        transaction_at, paid_at
-    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        transaction_at
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'PENDING', %s, %s)
     ON CONFLICT DO NOTHING
     RETURNING accrual_id
 """
@@ -1100,6 +1113,8 @@ def seed_accruals(
     )
     paid: set[str] = set()
     total, refused = Decimal("0"), 0
+    # Дата выплаты → клиент → его начисления (номер, сумма).
+    due: dict[datetime, dict[str, list[tuple[str, Decimal]]]] = {}
 
     def pay(purchase: OfferPurchase) -> None:
         nonlocal total, refused
@@ -1127,12 +1142,11 @@ def seed_accruals(
         ):
             refused += 1
             return
-        paid_at = payout_at(purchase.at)
-        is_paid = paid_at <= datetime.now(UTC)
+        accrual_id = str(uuid.uuid4())
         cur.execute(
             _INSERT_ACCRUAL_SQL,
             (
-                str(uuid.uuid4()),
+                accrual_id,
                 purchase.user_id,
                 purchase.campaign_id,
                 purchase.rec_id,
@@ -1140,10 +1154,8 @@ def seed_accruals(
                 purchase.mcc,
                 purchase.amount,
                 cashback,
-                "PAID" if is_paid else "PENDING",
                 purchase.at,
                 purchase.at,
-                paid_at if is_paid else None,
             ),
         )
         if cur.fetchone() is None:
@@ -1155,12 +1167,66 @@ def seed_accruals(
         )
         paid.add(purchase.rec_id)
         total += cashback
+        customers = due.setdefault(payout_at(purchase.at), {})
+        customers.setdefault(purchase.user_id, []).append((accrual_id, cashback))
 
     for purchase in purchases:
         pay(purchase)
     for purchase in _purchases_without_history(recs, paid, rng):
         pay(purchase)
+    now = datetime.now(UTC)
+    for day in sorted(d for d in due if d <= now):
+        _pay_out(cur, day, due[day], now)
     return len(paid), total, refused
+
+
+# Скольким клиентам банк «не зачислил»: им есть что выплатить на странице «Выплаты».
+REFUSED_BY_BANK = 2
+
+
+def _pay_out(
+    cur, day: datetime, customers: dict[str, list[tuple[str, Decimal]]], now: datetime
+) -> None:
+    """Подтверждённый реестр выплат (campaign_manager, app/api/payouts.py) за месяц.
+
+    Первым клиентам банк отказал: их кэшбэк остался PENDING и войдёт в следующий
+    реестр. Если клиент в реестре один, зачислено и ему.
+    """
+    refused = set(sorted(customers)[: min(REFUSED_BY_BANK, len(customers) - 1)])
+    lines = [(user, *line) for user, accruals in customers.items() for line in accruals]
+    created_at, closed_at = (min(day + timedelta(hours=h), now) for h in (10, 14))
+    cur.execute(
+        """
+        INSERT INTO payout_registers (
+            status, purchased_before, customers, purchases, amount,
+            refused_customers, refused_amount, created_by, created_at, closed_by, closed_at
+        ) SELECT 'CONFIRMED', %s, %s, %s, %s, %s, %s, a.user_id, %s, a.user_id, %s
+            FROM (SELECT (SELECT user_id FROM admin_users WHERE email = %s) AS user_id) a
+        RETURNING register_id
+        """,
+        (
+            day,
+            len(customers),
+            len(lines),
+            sum(amount for _, _, amount in lines),
+            len(refused),
+            sum(amount for user, _, amount in lines if user in refused),
+            created_at,
+            closed_at,
+            "admin@bank.ru",
+        ),
+    )
+    register_id = cur.fetchone()[0]
+    cur.executemany(
+        "INSERT INTO payout_register_lines (register_id, accrual_id, amount, held, credited) "
+        "VALUES (%s, %s, %s, 0, %s)",
+        [(register_id, accrual, amount, user not in refused) for user, accrual, amount in lines],
+    )
+    cur.execute(
+        "UPDATE cashback_accruals SET status = 'PAID', paid_at = %s "
+        "WHERE accrual_id = ANY(%s::uuid[])",
+        (closed_at, [accrual for user, accrual, _ in lines if user not in refused]),
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import get_session_dep
+from app.payout_calendar import payout_date
 from app.rbac import require_permission
 from app.reference_data import SEGMENT_NAMES
 from app.schemas import (
@@ -124,12 +125,21 @@ _ACCRUALS_SQL = text(
            a.transaction_amount AS amount, a.cashback_amount AS cashback,
            CASE WHEN a.refunded_amount >= a.transaction_amount THEN 'CANCELLED'
                 ELSE a.status::text END AS status,
-           COALESCE(a.transaction_at, a.accrued_at) AS purchased_at, a.paid_at,
+           COALESCE(a.transaction_at, a.accrued_at) AS purchased_at, a.accrued_at, a.paid_at,
+           p.register_id AS payout_register, p.credited IS FALSE AS payout_refused,
            a.paid_amount, a.refunded_amount, a.refunded_cashback,
            (SELECT max(r.refunded_at) FROM purchase_refunds r
              WHERE r.transaction_id = a.transaction_id) AS last_refund_at
       FROM cashback_accruals a
       JOIN cashback_campaigns c USING (campaign_id)
+      LEFT JOIN LATERAL (
+            SELECT l.register_id, l.credited
+              FROM payout_register_lines l
+              JOIN payout_registers r USING (register_id)
+             WHERE l.accrual_id = a.accrual_id AND r.status <> 'CANCELLED'
+             ORDER BY l.register_id DESC
+             LIMIT 1
+      ) p ON true
      WHERE a.user_id = :uid
      ORDER BY a.accrued_at DESC, a.accrual_id
      LIMIT :limit
@@ -238,15 +248,15 @@ def _as_uuid(number: str) -> str | None:
 
 
 def _payout_date(row: dict[str, Any], tz: ZoneInfo, today: date) -> date | None:
-    """Выплата — 1-го числа месяца после покупки, как в scheduling.py; срок
-    прошёл, а кэшбэк ещё ждёт — придёт в ближайший час, то есть сегодня."""
+    """Опоздавшую покупку обещают к 1-му числу после начисления: реестр этого
+    месяца мог уже уйти в банк. То же видит клиент в mobile_api."""
     if row["status"] == "PAID":
         paid_at: datetime | None = row["paid_at"]
         return paid_at.astimezone(tz).date() if paid_at else None
     if row["status"] != "PENDING":
         return None
-    purchased: date = row["purchased_at"].astimezone(tz).date()
-    return max((purchased.replace(day=1) + timedelta(days=32)).replace(day=1), today)
+    since: datetime = max(row["purchased_at"], row["accrued_at"])
+    return payout_date(since.astimezone(tz).date(), today)
 
 
 @router.get("/card", response_model=CustomerCard)

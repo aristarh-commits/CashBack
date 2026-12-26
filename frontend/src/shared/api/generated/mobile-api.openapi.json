@@ -134,7 +134,7 @@
                 "type": "null"
               }
             ],
-            "description": "Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк.",
+            "description": "Когда выплачен (PAID) или будет выплачен (PENDING) кэшбэк. PENDING с наступившей датой — деньги уже переводят.",
             "title": "Payout Date"
           },
           "refunded_amount": {
@@ -1035,6 +1035,7 @@
             "type": "string"
           },
           "payout_date": {
+            "description": "Не позже сегодня — деньги уже переводят.",
             "format": "date",
             "title": "Payout Date",
             "type": "string"

@@ -41,8 +41,9 @@ MODEL_NAME: str = "cashback_lgbm_ranker"
 AUC_DELTA_MIN: float = 0.005
 # Absolute floor: a candidate no better than random is never promoted, not
 # even as the first Production model. 0.5 by default — the demo data's
-# Bayes-optimal AUC is ≈0.60 (labels depend on the segment only); a real
-# deployment raises it with ML_MIN_CV_AUC.
+# Bayes-optimal AUC is ≈0.79 (labels depend on the segment and the
+# category), and a few hundred answers give ≈0.65; a real deployment raises it
+# with ML_MIN_CV_AUC.
 MIN_CV_AUC: float = 0.5
 PSI_THRESHOLD: float = 0.2
 PRODUCTION_STAGE: str = "Production"

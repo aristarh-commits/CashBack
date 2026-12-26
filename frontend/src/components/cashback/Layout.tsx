@@ -100,6 +100,18 @@ function NavIconCustomers({ active }: NavIconProps) {
   );
 }
 
+function NavIconPayouts({ active }: NavIconProps) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none"
+         stroke={active ? "oklch(0.65 0.18 230)" : "currentColor"} strokeWidth="1.6"
+         strokeLinecap="round" strokeLinejoin="round" opacity={active ? 1 : 0.6}>
+      <rect x="1.5" y="3" width="15" height="8.5" rx="1.5"/>
+      <circle cx="9" cy="7.25" r="1.8"/>
+      <path d="M4 14.8h10"/>
+    </svg>
+  );
+}
+
 // ── Nav items by role ─────────────────────────────────────────────────────────
 interface NavItem {
   id: string; label: string; icon: (p: NavIconProps) => ReactNode; perms: string[]; adminOnly?: boolean;
@@ -113,6 +125,7 @@ const NAV_ITEMS: NavItem[] = [
   // Чтение лимитов — право analytics (этап B), страница — для управляющих (users).
   { id: "ml_limits",      label: "ML-лимиты",       icon: NavIconMlLimits,     perms: ["users", "analytics"] },
   { id: "customers",      label: "Клиенты",         icon: NavIconCustomers,    perms: ["customers"] },
+  { id: "payouts",        label: "Выплаты",         icon: NavIconPayouts,      perms: ["payouts"] },
   // Роль, а не право: действия начисляют деньги, и делегировать их нельзя.
   { id: "operations",     label: "Операции",        icon: NavIconOperations,   perms: [], adminOnly: true },
   { id: "users",          label: "Пользователи",    icon: NavIconUsers,        perms: ["users"] },

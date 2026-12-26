@@ -869,58 +869,6 @@ async def test_ml_training_metrics_show_the_last_training_and_its_rejection(stac
     assert _rejected("promoted") is None
 
 
-async def _payouts(engine, uid) -> list[tuple]:
-    rows = await _sql(
-        engine,
-        """
-        SELECT cashback_amount, status::text, paid_at IS NOT NULL FROM cashback_accruals
-         WHERE user_id = :uid ORDER BY cashback_amount""",
-        uid=uid,
-    )
-    return [(str(amount), status, dated) for amount, status, dated in rows]
-
-
-async def test_cashback_is_paid_on_the_first_of_the_month_after_the_purchase(stack):
-    """Считается месяц покупки по Москве, а не начисления; выплата — PAID со
-    временем, пачками. Кампания уже не работает, согласие отозвано —
-    начисленное всё равно выплачивают."""
-    from app import scheduling
-
-    e = stack.engine
-    uid, cid = await _user(e, consents=("GRANTED", "REVOKED")), await _campaign(e, status="PAUSED")
-
-    def msk(*date) -> datetime:
-        return datetime(*date, tzinfo=ZoneInfo("Europe/Moscow"))
-
-    async def _bought(amount: str, at: datetime, *, accrued: datetime | None = None) -> None:
-        await _accrual(e, uid, cid, amount, at=accrued or at, bought=at)
-
-    async def _pay(now: datetime, **kw):
-        return await scheduling.pay_due_cashback(e, tz=ZoneInfo("Europe/Moscow"), now=now, **kw)
-
-    await _bought("1.00", msk(2026, 1, 1))
-    await _bought("2.00", msk(2026, 1, 31, 23, 59, 59))
-    await _bought("3.00", msk(2026, 1, 20), accrued=msk(2026, 2, 3))  # запоздала
-    await _bought("4.00", msk(2026, 2, 1))  # в UTC ещё 31 января
-    await _accrual(e, uid, cid, "5.00", at=msk(2026, 1, 15))  # до 015: покупка неизвестна
-
-    assert await _pay(msk(2026, 1, 31, 23, 59)) == (0, Decimal("0"))  # месяц не кончился
-    assert await _pay(msk(2026, 2, 1), batch=2) == (4, Decimal("11.00"))
-    assert await _payouts(e, uid) == [
-        ("1.00", "PAID", True),
-        ("2.00", "PAID", True),
-        ("3.00", "PAID", True),
-        ("4.00", "PENDING", False),
-        ("5.00", "PAID", True),
-    ]
-    # Повтор ничего не меняет: ни статусы, ни время выплаты.
-    times = "SELECT paid_at FROM cashback_accruals WHERE user_id = :uid ORDER BY cashback_amount"
-    before = await _sql(e, times, uid=uid)
-    assert await _pay(msk(2026, 2, 28, 23, 59)) == (0, Decimal("0"))
-    assert await _sql(e, times, uid=uid) == before
-    assert await _pay(msk(2026, 3, 1)) == (1, Decimal("4.00"))
-
-
 async def _refunded_after_payout(e, uid, cid, paid: str, left: str = "0.00") -> None:
     """Выплатили ``paid``, потом покупку вернули: положено только ``left``."""
     await _accrual(e, uid, cid, left, at=_now() - timedelta(days=90))
@@ -933,78 +881,6 @@ async def _refunded_after_payout(e, uid, cid, paid: str, left: str = "0.00") -> 
         uid=uid,
         left=Decimal(left),
     )
-
-
-async def _paid_rows(e, uid) -> list[tuple]:
-    rows = await _sql(
-        e,
-        "SELECT cashback_amount, status::text, paid_amount FROM cashback_accruals "
-        "WHERE user_id = :uid ORDER BY accrued_at, cashback_amount",
-        uid=uid,
-    )
-    return [
-        (str(amount), status, None if paid is None else str(paid)) for amount, status, paid in rows
-    ]
-
-
-async def test_refunded_cashback_is_held_back_from_the_next_payouts(stack):
-    """Долг 12.00 гасится выплатами самого клиента, остаток ждёт следующих;
-    чужие выплаты он не трогает, нулевой кэшбэк не выплачивается."""
-    from app import scheduling
-
-    e = stack.engine
-    cid = await _campaign(e)
-    uid, other = await _user(e), await _user(e)
-    await _refunded_after_payout(e, uid, cid, "20.00", left="8.00")
-    await _accrual(e, uid, cid, "5.00", at=_now() - timedelta(days=60))
-    await _accrual(e, uid, cid, "0.00", at=_now() - timedelta(days=61))  # возвращена до выплаты
-    await _accrual(e, other, cid, "3.00", at=_now() - timedelta(days=60))
-
-    assert await scheduling.pay_due_cashback(e, tz=UTC) == (2, Decimal("3.00"))
-    assert await _paid_rows(e, uid) == [
-        ("8.00", "PAID", "20.00"),
-        ("0.00", "PENDING", None),
-        ("5.00", "PAID", "0.00"),
-    ]
-    assert await _paid_rows(e, other) == [("3.00", "PAID", None)]
-
-    # Осталось удержать 7.00: первая из двух выплат — часть, вторая — целиком.
-    for days, amount in ((50, "10.00"), (45, "4.00")):
-        await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=days))
-    assert await scheduling.pay_due_cashback(e, tz=UTC) == (2, Decimal("7.00"))
-    [(received, due)] = await _sql(
-        e,
-        "SELECT sum(COALESCE(paid_amount, cashback_amount)), sum(cashback_amount) "
-        "FROM cashback_accruals WHERE user_id = :uid AND status = 'PAID'",
-        uid=uid,
-    )
-    assert received == due == Decimal("27.00")  # получил ровно положенное
-
-    await _accrual(e, uid, cid, "6.00", at=_now() - timedelta(days=40))
-    assert await scheduling.pay_due_cashback(e, tz=UTC) == (1, Decimal("6.00"))
-
-
-async def test_two_replicas_hold_the_same_debt_once(stack):
-    from app import scheduling
-
-    e = stack.engine
-    uid, cid = await _user(e), await _campaign(e)
-    await _refunded_after_payout(e, uid, cid, "5.00")
-    for days, amount in ((60, "4.00"), (50, "2.00"), (40, "1.00")):  # всё — прошлые месяцы
-        await _accrual(e, uid, cid, amount, at=_now() - timedelta(days=days))
-    due = {"month_start": _now() - timedelta(days=31), "batch": 1}
-    async with e.connect() as conn:  # другая реплика взяла самое старое и не закончила
-        await conn.execute(scheduling.PAYOUT_LOCK_SQL)
-        first = (await conn.execute(scheduling.PAY_DUE_SQL, due)).one()
-        assert (first.n, first.amount, first.held) == (1, Decimal("0.00"), Decimal("4.00"))
-        second = asyncio.create_task(scheduling.pay_due_cashback(e, tz=UTC))
-        await asyncio.sleep(0.3)
-        assert not second.done()
-        await conn.commit()
-    assert await asyncio.wait_for(second, timeout=5) == (2, Decimal("2.00"))
-    rows = await _paid_rows(e, uid)
-    received = sum(Decimal(amount if paid is None else paid) for amount, _, paid in rows)
-    assert received == sum(Decimal(amount) for amount, _, _ in rows) == 7
 
 
 async def test_returned_purchases_are_not_revenue(stack):
