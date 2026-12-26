@@ -386,6 +386,7 @@ function CampaignDetail({ campaign: c, onClose, onEdit, onStatusChange, onDelete
         <DetailRow label="Бюджет" value={fmtRubShort(c.budget)} />
         <DetailRow label="Израсходовано" value={<><span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{fmtRubShort(c.spent)}</span> ({spentPct(c)}%)</>} />
         <DetailRow label="Дневной лимит" value={fmtRubShort(c.dailyLimit)} />
+        <DetailRow label="Потолок кэшбэка" value={capsSummary(c)} />
         <DetailRow label="Мин. сумма транзакции" value={`₽${c.minTxAmount.toLocaleString("ru")}`} />
         <DetailRow label="CTR" value={c.ctr > 0 ? c.ctr + "%" : "—"} />
         <DetailRow label="Сегменты" value={c.segments.map(segName).join(", ")} />
@@ -474,6 +475,14 @@ function reachLosses(e: AudienceEstimate): string {
   ].filter(Boolean).join(", ");
 }
 
+/** Потолок кэшбэка одной строкой — карточка и проверка перед запуском. */
+function capsSummary(c: Pick<CampaignForm, "maxPerPurchase" | "maxPerMonth">): string {
+  return [
+    c.maxPerPurchase != null && `${fmtRub(c.maxPerPurchase)} за покупку`,
+    c.maxPerMonth != null && `${fmtRub(c.maxPerMonth)} на клиента в месяц`,
+  ].filter(Boolean).join(", ") || "нет";
+}
+
 /** Стейт мастера: форма кампании с обязательными полями визарда. */
 type WizardForm = CampaignForm
   & Required<Pick<CampaignForm, "rfmMin" | "rfmMax" | "minTxAmounts" | "autoPause" | "controlShare">>;
@@ -539,7 +548,11 @@ function CampaignWizard({ variant, initial, isLive, onSave, onClose }: {
       ? "Дата окончания раньше даты начала" : null,
     form.rfmMin > form.rfmMax ? "Квантиль «от» больше квантиля «до»" : null,
     null,
-    form.dailyLimit > form.budget ? "Дневной лимит больше общего бюджета" : null,
+    form.dailyLimit > form.budget ? "Дневной лимит больше общего бюджета"
+      : form.maxPerPurchase === 0 || form.maxPerMonth === 0
+        ? "Потолок кэшбэка должен быть больше нуля"
+      : form.maxPerPurchase != null && form.maxPerMonth != null && form.maxPerPurchase > form.maxPerMonth
+        ? "Потолок за покупку больше потолка в месяц" : null,
     null,
   ][step];
 
@@ -884,6 +897,23 @@ function StepCategories({ form, setField, categories }: StepProps & { categories
 }
 
 // ── Step 4: Budget ────────────────────────────────────────────────────────────
+/** Необязательный предел: пустое поле — без предела. */
+function CapInput({ id, label, value, onChange }: {
+  id: string; label: string; value: number | null | undefined; onChange: (value: number | null) => void;
+}) {
+  return (
+    <div style={{ flex: 1 }}>
+      <label htmlFor={id} style={{ fontSize: 12, color: "#64748b", display: "block", marginBottom: 6 }}>{label}</label>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <input id={id} type="number" value={value ?? ""} min={1} step={100} placeholder="без предела"
+          onChange={e => onChange(e.target.value === "" ? null : Math.max(0, parseInt(e.target.value)))}
+          style={{ flex: 1, minWidth: 0, padding: "10px 12px", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 14, fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color: "#0d1929", outline: "none" }} />
+        <span style={{ fontSize: 13, color: "#64748b" }}>₽</span>
+      </div>
+    </div>
+  );
+}
+
 function StepBudget({ form, setField }: StepProps) {
   const daysLeft = form.startDate && form.endDate
     ? Math.max(0, Math.ceil((Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000))
@@ -923,6 +953,21 @@ function StepBudget({ form, setField }: StepProps) {
       <div style={{ padding: "12px 16px", background: "#f8fafc", borderRadius: 10 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: "#374151" }}>Дневной лимит не превышается</div>
         <div style={{ fontSize: 12, color: "#8896a8" }}>По достижении дневного лимита кампания не платит до конца суток (по Москве), со следующих суток — снова платит</div>
+      </div>
+      <div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: "#374151", marginBottom: 8 }}>Потолок кэшбэка</div>
+        <div style={{ display: "flex", gap: 16 }}>
+          <CapInput id="max-per-purchase" label="За одну покупку" value={form.maxPerPurchase}
+            onChange={v => setField("maxPerPurchase", v)} />
+          <CapInput id="max-per-month" label="На клиента в месяц" value={form.maxPerMonth}
+            onChange={v => setField("maxPerMonth", v)} />
+        </div>
+        <div style={{ fontSize: 12, color: "#8896a8", marginTop: 8 }}>
+          {form.rateTiers?.length ? "Покупка сверх потолка не отклоняется: за неё платят до предела."
+            : form.maxPerPurchase
+            ? `Кэшбэк растёт до покупки на ${fmtRub(Math.round(form.maxPerPurchase / form.cashbackRate * 100))}, дальше — ровно ${fmtRub(form.maxPerPurchase)}.`
+            : `Без предела покупка на ${fmtRub(1000000)} принесёт клиенту ${fmtRub(10000 * form.cashbackRate)} кэшбэка.`}
+        </div>
       </div>
       {daysLeft > 0 && (
         <div style={{ background: projectedSpend > form.budget ? "#fef2f2" : "#f0fdf4", borderRadius: 10, padding: "14px 16px", border: `1px solid ${projectedSpend > form.budget ? "#fca5a5" : "#86efac"}` }}>
@@ -992,6 +1037,7 @@ function StepReview({ form, segments, categories, reach, onJump }: {
       <ReviewSection title="Бюджет" onEdit={() => onJump(3)}>
         <ReviewRow label="Общий бюджет" value={fmtRub(form.budget)} />
         <ReviewRow label="Дневной лимит" value={fmtRub(form.dailyLimit) + " / день"} />
+        <ReviewRow label="Потолок кэшбэка" value={capsSummary(form)} />
         <ReviewRow label="При исчерпании лимита" value="без выплат до конца суток (по Москве)" />
       </ReviewSection>
       <div style={{ background: "linear-gradient(135deg, oklch(0.97 0.04 230), oklch(0.97 0.04 160))", borderRadius: 12, padding: "16px 20px", border: "1px solid oklch(0.85 0.08 230)" }}>

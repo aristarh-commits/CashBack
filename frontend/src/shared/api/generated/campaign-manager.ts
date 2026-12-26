@@ -1144,6 +1144,13 @@ export interface components {
              * Format: date-time
              */
             end_date: string;
+            /**
+             * Max Cashback Per Month
+             * @description Per customer, for purchases of one calendar month (Moscow time).
+             */
+            max_cashback_per_month?: number | string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: number | string | null;
             /** Mcc Codes */
             mcc_codes: string[];
             /** Min Transaction Amount */
@@ -1275,6 +1282,10 @@ export interface components {
              * Format: date-time
              */
             end_date: string;
+            /** Max Cashback Per Month */
+            max_cashback_per_month?: string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: string | null;
             /** Mcc Codes */
             mcc_codes?: string[];
             /** Min Transaction Amount */
@@ -1416,6 +1427,10 @@ export interface components {
             daily_limit?: number | string | null;
             /** End Date */
             end_date?: string | null;
+            /** Max Cashback Per Month */
+            max_cashback_per_month?: number | string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: number | string | null;
             /** Mcc Codes */
             mcc_codes?: string[] | null;
             /** Min Transaction Amount */

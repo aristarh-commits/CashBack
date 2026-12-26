@@ -150,6 +150,9 @@ export interface UiCampaign {
   budget: number;
   spent: number;
   dailyLimit: number;
+  /** Потолок кэшбэка, ₽; null/undefined — без предела. */
+  maxPerPurchase?: number | null;
+  maxPerMonth?: number | null;
   segments: string[];
   categories: string[];
   minTxAmount: number;
@@ -210,6 +213,8 @@ export function campaignFromApi(c: Campaign, stats?: CampaignStats | null): UiCa
     budget: num(c.budget_total),
     spent: num(c.budget_spent),
     dailyLimit: num(c.daily_limit),         // фаза 22: реальный дневной лимит
+    maxPerPurchase: c.max_cashback_per_purchase == null ? null : num(c.max_cashback_per_purchase),
+    maxPerMonth: c.max_cashback_per_month == null ? null : num(c.max_cashback_per_month),
     segments: bucketsFromSegmentIds(c.target_segment_ids),
     categories: c.mcc_codes || [],
     minTxAmount: num(c.min_transaction_amount),
@@ -292,6 +297,8 @@ export function campaignToPayload(form: CampaignForm): CampaignCreatePayload {
     mcc_codes: form.categories || [],
     // Поля визарда (фаза 22).
     daily_limit: form.dailyLimit != null ? String(form.dailyLimit) : null,
+    max_cashback_per_purchase: form.maxPerPurchase != null ? String(form.maxPerPurchase) : null,
+    max_cashback_per_month: form.maxPerMonth != null ? String(form.maxPerMonth) : null,
     auto_pause: form.autoPause ?? true,
     ...rfmBounds(form),
     control_share: String((form.controlShare ?? 0) / 100),

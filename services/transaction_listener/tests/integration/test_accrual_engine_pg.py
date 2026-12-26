@@ -455,6 +455,56 @@ async def test_mcc_outside_the_campaign_categories_is_not_paid(env):
 
 
 # ---------------------------------------------------------------------------
+# cashback caps (migration 029)
+# ---------------------------------------------------------------------------
+async def test_purchase_above_the_cap_is_paid_up_to_the_cap(env):
+    seed, engine = env
+    cid = await seed.campaign(max_purchase="2000")
+    big, small = [await seed.accepted_offer(cid) for _ in range(2)]
+
+    result = await _accrue(engine, big, amount="1000000.00")  # 5 % would be 50 000
+
+    assert result.cashback_amount == Decimal("2000.00")
+    [row] = await seed.accruals(campaign_id=cid)
+    assert row.cashback_amount == Decimal("2000.00")
+    assert await seed.budget_spent(cid) == Decimal("2000.00")
+    assert (await _accrue(engine, small)).cashback_amount == Decimal("75.00")
+
+
+async def test_monthly_cap_pays_the_rest_then_nothing(env):
+    seed, engine = env
+    cid = await seed.campaign(max_month="100")
+    user_id = await seed.user()
+    at = _now()
+    offers = [await seed.accepted_offer(cid, user_id=user_id) for _ in range(3)]
+
+    paid = [(await _accrue(engine, offer, at=at)) for offer in offers]
+
+    assert [r.cashback_amount for r in paid[:2]] == [Decimal("75.00"), Decimal("25.00")]
+    assert paid[2].skipped_reason == "not_eligible"
+    assert await seed.budget_spent(cid) == Decimal("100.00")
+    # another customer has a cap of their own
+    assert (await _accrue(engine, await seed.accepted_offer(cid), at=at)).cashback_amount == (
+        Decimal("75.00")
+    )
+
+
+async def test_parallel_purchases_do_not_break_the_monthly_cap(env):
+    """The campaign row lock makes them take turns, each seeing the others."""
+    seed, engine = env
+    cid = await seed.campaign(max_month="200")
+    user_id = await seed.user()
+    at = _now()
+    offers = [await seed.accepted_offer(cid, user_id=user_id) for _ in range(5)]
+
+    results = await asyncio.gather(*(_accrue(engine, offer, at=at) for offer in offers))
+
+    paid = sorted(r.cashback_amount for r in results if r.accrued)
+    assert paid == [Decimal("50.00"), Decimal("75.00"), Decimal("75.00")]
+    assert await seed.budget_spent(cid) == Decimal("200.00")
+
+
+# ---------------------------------------------------------------------------
 # daily limit and budget
 # ---------------------------------------------------------------------------
 async def test_daily_limit_pays_nothing_partial(env):

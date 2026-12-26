@@ -350,6 +350,10 @@ export interface components {
             deeplink: string;
             /** Expires At */
             expires_at?: string | null;
+            /** Max Cashback Per Month */
+            max_cashback_per_month?: string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: string | null;
             /** Mcc Code */
             mcc_code: string;
             /** Recommendation Id */
@@ -399,6 +403,10 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+            /** Max Cashback Per Month */
+            max_cashback_per_month?: string | null;
+            /** Max Cashback Per Purchase */
+            max_cashback_per_purchase?: string | null;
             /** Mcc Code */
             mcc_code: string;
             /**

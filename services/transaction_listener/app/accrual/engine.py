@@ -16,8 +16,11 @@ One PG transaction per accrual, serialised with the refunds of the same purchase
     3. ``eligible_campaigns(user, mcc, amount, transaction_at)`` (migration
        009) — the one definition of "who gets which campaign": status,
        archive, date window, category + its minimum, segments, the latest
-       consent, RFM, budget left, daily limit left.
-    4. ``calculate_cashback(campaign, mcc, amount)``; 0 → skip. What has been
+       consent, RFM, budget left, daily limit left, the customer's monthly
+       cap not used up.
+    4. ``purchase_cashback(campaign, user, mcc, amount, transaction_at)``
+       (migration 029) — rate and tiers, cut down to the campaign's caps per
+       purchase and per customer a month; 0 → skip. What has been
        returned of the purchase already (``purchase_refunds``) reduces it in
        proportion; a purchase returned in full is ``refunded``: nothing is
        accrued and the offer stays for the next purchase.
@@ -200,7 +203,7 @@ _ELIGIBLE_SQL = text(
     """
 )
 
-_CASHBACK_SQL = text("SELECT calculate_cashback(:cid, :mcc, :amount) AS cashback")
+_CASHBACK_SQL = text("SELECT purchase_cashback(:cid, :uid, :mcc, :amount, :at) AS cashback")
 
 # No conflict target: the PK, (transaction_id, campaign_id), transaction_id
 # (rows with an offer) and recommendation_id are all unique — any of them
@@ -456,15 +459,17 @@ class AccrualEngine:
         if elig is None:
             return self._skip("not_eligible", campaign_id=campaign_id), False
 
-        # ---- 4) cashback (category + its minimum, rate tiers) -----------
+        # ---- 4) cashback (category + its minimum, rate tiers, caps) -----
         full = Decimal(
             (
                 await conn.execute(
                     _CASHBACK_SQL,
                     {
                         "cid": campaign_id,
+                        "uid": user_id,
                         "mcc": mcc,
                         "amount": amount,
+                        "at": transaction_at,
                     },
                 )
             ).scalar()

@@ -342,9 +342,10 @@ def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
                 campaign_id, name, target_segment_ids, cashback_rate,
                 min_transaction_amount, budget_total, budget_spent,
                 status, start_date, end_date, allowed_channels,
-                require_existing_behavior, rate_tiers, control_share
+                require_existing_behavior, rate_tiers, control_share,
+                max_cashback_per_purchase
             ) VALUES (
-                %s, %s, %s, %s, %s, %s, 0, 'ACTIVE', %s, %s, %s, false, %s, 0.10
+                %s, %s, %s, %s, %s, %s, 0, 'ACTIVE', %s, %s, %s, false, %s, 0.10, 2000
             )
             """,
             (
@@ -903,10 +904,10 @@ def seed_recommendations(
 # Решение движка начислений (transaction_listener, AccrualEngine) о покупке:
 # кампания положена клиенту в момент покупки (eligible_campaigns —
 # окно дат, категория и её минимум, сегмент, согласие, RFM, бюджет и
-# дневной лимит не выбраны) и сколько платить (calculate_cashback).
+# дневной лимит не выбраны) и сколько платить (purchase_cashback).
 _ACCRUAL_CHECK_SQL = """
     SELECT e.budget_total - e.budget_spent, e.daily_limit, e.spent_today,
-           calculate_cashback(e.campaign_id, %(mcc)s, %(amount)s)
+           purchase_cashback(e.campaign_id, %(user_id)s::uuid, %(mcc)s, %(amount)s, %(at)s)
       FROM eligible_campaigns(%(user_id)s::uuid, %(mcc)s, %(amount)s, %(at)s) AS e
      WHERE e.campaign_id = %(campaign_id)s::uuid
 """

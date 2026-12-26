@@ -213,10 +213,16 @@ async def _respond(stack, uid, rid: str, action: str) -> httpx.Response:
 async def test_snoozed_offer_resurfaces_once_after_its_term(stack):
     uid = await _user(stack)
     cid = await _campaign(stack, "5812", rate="7.00")
+    await _sql(
+        stack,
+        "UPDATE cashback_campaigns SET max_cashback_per_month = 3000 WHERE campaign_id = :c",
+        {"c": uuid.UUID(cid)},
+    )
     rid = await _offer(stack, uid, cid, "5812")
 
     (item,) = await _get(stack, uid)
     assert item["recommendation_id"] == rid
+    assert (item["max_cashback_per_purchase"], item["max_cashback_per_month"]) == (None, "3000.00")
     assert item["resurfaced"] is True
     assert item["cashback_rate"] == "7%"
     assert item["campaign_id"] == cid
@@ -347,6 +353,11 @@ async def test_inbox_lists_only_open_own_offers_newest_first(stack):
 
     uid, other = await _user(stack), await _user(stack)
     cid = await _campaign(stack, "5812", rate="6.50")
+    await _sql(
+        stack,
+        "UPDATE cashback_campaigns SET max_cashback_per_purchase = 500 WHERE campaign_id = :c",
+        {"c": uuid.UUID(cid)},
+    )
     open_pending = await _offer(stack, uid, cid, "5812", status="PENDING", snoozed=None)
     snoozed = await _offer(stack, uid, cid, "5812", snoozed=timedelta(days=1))
     accepted = await _offer(stack, uid, cid, "5812", status="ACCEPTED", snoozed=None)
@@ -397,6 +408,8 @@ async def test_inbox_lists_only_open_own_offers_newest_first(stack):
     first = items[0]
     assert first["delivered_at"] == "2026-12-22T10:05:00Z"  # самая свежая запись
     assert (first["cashback_rate"], first["campaign_name"]) == ("6.5%", "Promo 5812")
+    caps = (first["max_cashback_per_purchase"], first["max_cashback_per_month"])
+    assert caps == ("500.00", None)
     assert first["deeplink"] == f"cashback://offer/{open_pending}"
 
     async with _client(stack, other) as ac:  # чужие входящие — 403

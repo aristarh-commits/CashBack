@@ -209,6 +209,28 @@ async def test_rate_tiers_reach_calculate_cashback(stack):
     assert cashback == 90  # 1000 × 4 % + 500 × 10 %
 
 
+async def test_cashback_caps_are_stored_applied_and_cleared(stack):
+    caps = {"max_cashback_per_purchase": "2000.00", "max_cashback_per_month": "5000.00"}
+    created = await _create(stack.client, min_transaction_amount=None, **caps)
+    cid = created["campaign_id"]
+    assert {k: created[k] for k in caps} == caps
+    assert {k: (await _listed(stack.client, cid))[k] for k in caps} == caps
+    ((cashback,),) = await _sql(
+        stack.engine, "SELECT calculate_cashback(CAST(:c AS uuid), '5411', 1000000)", c=cid
+    )
+    assert cashback == 2000
+
+    # предел месяца меньше предела за покупку — та же проверка, что при создании
+    r = await stack.client.patch(f"/campaigns/{cid}", json={"max_cashback_per_month": "100"})
+    assert r.status_code == 422, r.text
+    assert "max_cashback_per_purchase must not exceed" in r.text
+
+    r = await stack.client.patch(f"/campaigns/{cid}", json=dict.fromkeys(caps))
+    assert r.status_code == 200, r.text
+    assert {k: r.json()[k] for k in caps} == dict.fromkeys(caps)
+    assert (await _create(stack.client))["max_cashback_per_purchase"] is None
+
+
 async def test_a_row_breaking_the_rules_does_not_break_the_list(stack):
     """Ответ проверялся правилами ввода: одна такая строка — 500 на весь список."""
     ok, bad = [(await _create(stack.client, name=n))["campaign_id"] for n in ("ok", "bad")]

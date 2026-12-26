@@ -55,7 +55,7 @@ endif
 :Hot path Redis lookup\naccepted_offers:{u}:{mcc};
 if (Match?) then (yes)
   :Begin Postgres TX;
-  :calculate_cashback(cid, amount);
+  :purchase_cashback(cid, user, mcc, amount, at);
   :SELECT FOR UPDATE on cashback_campaigns;
   if (budget remaining > cashback?) then (yes)
     :INSERT cashback_accruals\nON CONFLICT DO NOTHING;

@@ -100,12 +100,24 @@ test('визард не пускает дальше при несогласов�
   await expect(page.getByText('Дневной лимит больше общего бюджета')).toBeVisible();
   await page.locator('input[type="number"]').nth(1).fill('50000');
   await expect(next).toBeEnabled();
+  // Потолок кэшбэка необязателен, но за покупку — не больше, чем в месяц.
+  await expect(page.getByText(/Без предела покупка на ₽1\s000\s000 принесёт клиенту/)).toBeVisible();
+  await page.getByLabel('За одну покупку').fill('2000');
+  await expect(page.getByText(/дальше — ровно ₽2\s000/)).toBeVisible();
+  await page.getByLabel('На клиента в месяц').fill('1000');
+  await expect(next).toBeDisabled();
+  await expect(page.getByText('Потолок за покупку больше потолка в месяц')).toBeVisible();
+  await page.getByLabel('На клиента в месяц').fill('0');
+  await expect(page.getByText('Потолок кэшбэка должен быть больше нуля')).toBeVisible();
+  await page.getByLabel('На клиента в месяц').fill('');
+  await expect(next).toBeEnabled();
   // Этап C (B22): дневной лимит всегда жёсткий — переключателя «авто-паузы» нет.
   await expect(page.getByText('По достижении дневного лимита кампания не платит до конца суток (по Москве)',
                               { exact: false })).toBeVisible();
   await expect(page.getByText(/Авто-приостановка/)).toHaveCount(0);
   await next.click();
   await expect(page.getByText('без выплат до конца суток (по Москве)')).toBeVisible();
+  await expect(page.getByText(/^₽2\s000 за покупку$/)).toBeVisible();
   await page.locator('button:has-text("×")').first().click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();
 });

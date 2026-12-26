@@ -12,7 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---------------------------------------------------------------------------
-class MobileRecommendation(BaseModel):
+class CashbackCaps(BaseModel):
+    """Больше этого по предложению не заплатят; null — предела нет."""
+
+    max_cashback_per_purchase: Decimal | None = None
+    # На клиента по кампании, за покупки одного месяца.
+    max_cashback_per_month: Decimal | None = None
+
+
+class MobileRecommendation(CashbackCaps):
     """Mobile-friendly recommendation payload — no model internals."""
 
     recommendation_id: uuid.UUID | None = None
@@ -99,7 +107,7 @@ class CashbackHistoryResponse(BaseModel):
     items: list[CashbackHistoryItem]
 
 
-class OfferNotification(BaseModel):
+class OfferNotification(CashbackCaps):
     """Входящее in-app уведомление об оффере (B52): то, что доставил
     transaction_listener, и только по офферам, на которые ещё можно ответить."""
 
