@@ -278,6 +278,10 @@ below).
   checks only the values it renders itself (not `externalSecrets`).
 * **One-time codes can be phished** together with the password: a look-alike
   page can relay both within 30 s. Hardware keys (WebAuthn) would close it.
+* **The staff journal is append-only, not tamper-proof.** `staff_actions`
+  (migration 036) refuses `UPDATE`, `DELETE` and `TRUNCATE` through a trigger,
+  but whoever owns the database can drop it. Shipping the rows to external
+  storage would close it.
 * **Throttle fail-open**: with Redis down, login has no brute-force limit
   (logged as an error).
 * **Symmetric service key.** mobile_api and campaign_manager share

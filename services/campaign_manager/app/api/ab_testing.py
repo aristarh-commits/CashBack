@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.config import get_settings
 from app.db import get_session_dep
 from app.models import (
@@ -43,7 +44,7 @@ from app.schemas import (
     ABVariantResponse,
     ABVariantStats,
 )
-from app.security import get_current_user
+from app.security import AuthUser, get_current_user
 
 router = APIRouter(
     prefix="/experiments",
@@ -114,11 +115,10 @@ def two_proportion_z_test(
 # ---------------------------------------------------------------------------
 # CRUD
 # ---------------------------------------------------------------------------
-@router.post(
-    "", response_model=ABExperimentResponse, status_code=201, dependencies=[Depends(_can_mutate)]
-)
+@router.post("", response_model=ABExperimentResponse, status_code=201)
 async def create_experiment(
     payload: ABExperimentCreate,
+    current: AuthUser = Depends(_can_mutate),
     session: AsyncSession = Depends(get_session_dep),
 ) -> ABExperimentResponse:
     exp = ABExperiment(
@@ -146,6 +146,7 @@ async def create_experiment(
         )
         session.add(orm)
         variants_orm.append(orm)
+    journal.record(session, current, "experiment.created", exp.name, target_id=exp.experiment_id)
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -303,14 +304,11 @@ _FSM_AB = {
 }
 
 
-@router.patch(
-    "/{experiment_id}/status",
-    response_model=ABExperimentResponse,
-    dependencies=[Depends(_can_mutate)],
-)
+@router.patch("/{experiment_id}/status", response_model=ABExperimentResponse)
 async def patch_experiment_status(
     experiment_id: uuid.UUID,
     action: str = Query(..., pattern="^(start|stop)$"),
+    current: AuthUser = Depends(_can_mutate),
     session: AsyncSession = Depends(get_session_dep),
 ) -> ABExperimentResponse:
     exp = await session.get(ABExperiment, experiment_id)
@@ -327,6 +325,13 @@ async def patch_experiment_status(
         # Черновик мог пролежать неделю: началом считается запуск.
         exp.start_date = max(exp.start_date, datetime.now(UTC))
     exp.status = _FSM_AB[key]
+    journal.record(
+        session,
+        current,
+        "experiment.started" if action == "start" else "experiment.stopped",
+        exp.name,
+        target_id=experiment_id,
+    )
     await session.commit()
     return await get_experiment(experiment_id, session)
 

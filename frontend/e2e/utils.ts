@@ -20,6 +20,7 @@ export const SIDEBAR_PAGES: Array<[string, string]> = [
   ['payouts', 'Выплаты'],
   ['operations', 'Операции'],
   ['users', 'Пользователи'],
+  ['journal', 'Журнал'],
 ];
 
 /** Открывает визард новой кампании на «чистой» странице кампаний. */

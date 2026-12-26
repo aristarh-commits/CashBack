@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.api.campaigns import ENDED, aware, load_campaign
 from app.db import get_session_dep
 from app.models import CampaignChange, CashbackCampaign
@@ -73,8 +74,30 @@ async def _pending(
     return change
 
 
+def _record(
+    session: AsyncSession,
+    current: AuthUser,
+    what: str,
+    row: CashbackCampaign,
+    change: CampaignChange,
+    note: str | None = None,
+) -> None:
+    was = {"budget_total": change.budget_from, "end_date": change.end_from}
+    asked = {"budget_total": change.budget_to, "end_date": change.end_to}
+    journal.record(
+        session,
+        current,
+        f"campaign.change_{what}",
+        row.name,
+        target_id=row.campaign_id,
+        changes=journal.diff(was, {f: value for f, value in asked.items() if value is not None}),
+        note=note,
+    )
+
+
 async def _decide(
     session: AsyncSession,
+    row: CashbackCampaign,
     change: CampaignChange,
     status: str,
     current: AuthUser,
@@ -85,6 +108,7 @@ async def _decide(
     change.decided_at = datetime.now(UTC)
     change.reason = reason
     campaign_id = change.campaign_id
+    _record(session, current, status.lower(), row, change, reason)
     await session.commit()
     log.info(
         "campaign_change_decided",
@@ -117,17 +141,17 @@ async def request_change(
         raise HTTPException(status_code=422, detail="budget_total can only grow")
     if payload.end_date is not None and payload.end_date <= aware(row.end_date):
         raise HTTPException(status_code=422, detail="end_date can only move later")
-    session.add(
-        CampaignChange(
-            campaign_id=campaign_id,
-            budget_from=row.budget_total,
-            budget_to=payload.budget_total,
-            end_from=row.end_date,
-            end_to=payload.end_date,
-            requested_by=uuid.UUID(current.user_id),
-            requested_at=datetime.now(UTC),
-        )
+    change = CampaignChange(
+        campaign_id=campaign_id,
+        budget_from=row.budget_total,
+        budget_to=payload.budget_total,
+        end_from=row.end_date,
+        end_to=payload.end_date,
+        requested_by=uuid.UUID(current.user_id),
+        requested_at=datetime.now(UTC),
     )
+    session.add(change)
+    _record(session, current, "requested", row, change)
     await session.commit()
     log.info("campaign_change_requested", campaign_id=str(campaign_id), by=current.email)
     return await load_campaign(session, campaign_id)
@@ -154,7 +178,7 @@ async def approve_change(
         row.budget_total = change.budget_to
     if change.end_to is not None:
         row.end_date = change.end_to
-    return await _decide(session, change, "APPROVED", current)
+    return await _decide(session, row, change, "APPROVED", current)
 
 
 @router.post("/{change_id}/reject", response_model=CampaignResponse)
@@ -166,9 +190,9 @@ async def reject_change(
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignResponse:
     """Отклонить с причиной: бюджет и срок остаются прежними."""
-    await _locked(session, campaign_id)
+    row = await _locked(session, campaign_id)
     change = await _pending(session, campaign_id, change_id)
-    return await _decide(session, change, "REJECTED", current, payload.reason)
+    return await _decide(session, row, change, "REJECTED", current, payload.reason)
 
 
 @router.delete("/{change_id}", response_model=CampaignResponse)
@@ -179,6 +203,6 @@ async def withdraw_change(
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignResponse:
     """Отозвать запрос, пока по нему нет решения."""
-    await _locked(session, campaign_id)
+    row = await _locked(session, campaign_id)
     change = await _pending(session, campaign_id, change_id)
-    return await _decide(session, change, "WITHDRAWN", current)
+    return await _decide(session, row, change, "WITHDRAWN", current)

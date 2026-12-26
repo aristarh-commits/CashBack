@@ -7,13 +7,16 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import axios, { type AxiosError } from 'axios';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient,
+} from '@tanstack/react-query';
 
 import { campaignApi, campaignKeys } from '@/features/campaigns/api/campaignApi';
 import { analyticsApi } from '@/features/analytics/api/analyticsApi';
 import { authApi, initialsOf, rolesApi, toUiRole, type AdminRole, type AdminUser } from '@/features/auth/api/authApi';
 import { abApi, abKeys } from '@/features/ab-testing/api/abApi';
 import { customersApi, customersKeys } from '@/features/customers/api/customersApi';
+import { journalApi, journalKeys, type JournalFilter } from '@/features/journal/api/journalApi';
 import { operationsApi, operationsKeys } from '@/features/operations/api/operationsApi';
 import { payoutsApi, payoutsKeys } from '@/features/payouts/api/payoutsApi';
 import { recommendationsApi } from '@/features/recommendations/api/recommendationsApi';
@@ -462,6 +465,21 @@ export function usePayoutMutations() {
     confirm: useMutation({ mutationFn: payoutsApi.confirm, onSettled }),
     cancel: useMutation({ mutationFn: payoutsApi.cancel, onSettled }),
   };
+}
+
+// ── Журнал действий сотрудников ─────────────────────────────────────────────
+
+export function useJournal(filter: JournalFilter, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: journalKeys.list(filter),
+    queryFn: ({ pageParam }) => journalApi.page(filter, pageParam),
+    initialPageParam: null as number | null,
+    getNextPageParam: last => (last.more ? last.actions.at(-1)?.action_id : undefined),
+    enabled,
+    retry: 1,
+    staleTime: 0,
+    gcTime: 0, // вернулись на страницу — свежие действия, а не десять старых страниц
+  });
 }
 
 // ── SSE realtime (фаза 19, аутентификация — этап B) ─────────────────────────

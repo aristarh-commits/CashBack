@@ -15,6 +15,7 @@ import Analytics from "./components/cashback/pages/Analytics";
 import Experiments from "./components/cashback/pages/Experiments";
 import Customers from "./components/cashback/pages/Customers";
 import Operations from "./components/cashback/pages/Operations";
+import Journal from "./components/cashback/pages/Journal";
 import Payouts from "./components/cashback/pages/Payouts";
 import Explanations from "./components/cashback/pages/Explanations";
 import MlLimits from "./components/cashback/pages/MlLimits";
@@ -66,6 +67,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   payouts:      { title: "Выплаты",              subtitle: "Реестры для банка и подтверждение зачислений" },
   operations:   { title: "Операции",             subtitle: "Покупки, которые ждут решения, и ночные задачи" },
   users:        { title: "Пользователи",         subtitle: "Управление доступом и ролями" },
+  journal:      { title: "Журнал",               subtitle: "Кто из сотрудников что сделал" },
 };
 
 // ── Live/demo indicator (TopBar action slot) ───────────────────────────────────
@@ -134,9 +136,10 @@ const PAGE_PERMS: Record<string, string> = {
   users: "users",
 };
 
-/** «Операции» — роль ADMIN, а не право из матрицы. */
+/** Страницы роли ADMIN: права на них из матрицы нет. */
+const ADMIN_PAGES = ["operations", "journal"];
 const canOpen = (page: string, role: Role): boolean =>
-  page === "operations" ? role === "admin" : PERMISSIONS[role][PAGE_PERMS[page]];
+  ADMIN_PAGES.includes(page) ? role === "admin" : PERMISSIONS[role][PAGE_PERMS[page]];
 
 /** Куда попадает после входа тот, кому закрыт дашборд (поддержка). */
 const firstPage = (perms: Permissions): string =>
@@ -613,6 +616,7 @@ function AppContent() {
         {page === "customers" && <Customers isLive={isLive} isAdmin={currentUser.role === "admin"} />}
         {page === "payouts" && <Payouts isLive={isLive} />}
         {page === "operations" && currentUser.role === "admin" && <Operations isLive={isLive} />}
+        {page === "journal" && currentUser.role === "admin" && <Journal isLive={isLive} />}
         {page === "users" && (isLive && !usersOps ? (
           // B51: в live без права «Пользователи» — отказ, а не мок-список.
           <div data-testid="users-no-access" style={{ padding: 24, color: "#64748b", fontSize: 13 }}>

@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.config import get_settings
 from app.db import get_session_dep
 from app.payout_calendar import payout_date
@@ -311,6 +312,8 @@ async def customer_card(
         offers=[CustomerOffer(**row) for row in await rows(_OFFERS_SQL, limit=ROWS_SHOWN)],
         campaigns=[CustomerCampaign(**causes(row)) for row in await rows(_CAMPAIGNS_SQL)],
     )
+    journal.record(session, viewer, "customer.viewed", target_id=uid)
+    await session.commit()
     log.info("customer_card_viewed", user_id=str(uid), by=viewer.email)
     return card
 
@@ -360,6 +363,8 @@ async def request_erasure(
     await session.execute(_REVOKE_CONSENT_SQL, {"uid": user_id})
     row = (await session.execute(_ERASURE_SQL, {"uid": user_id})).mappings().one()
     erasure = CustomerErasure(**row)
+    # Без причины: в ней бывают имя и номер заявления, а журнал не обезличить.
+    journal.record(session, admin, "customer.erasure_requested", target_id=user_id)
     await session.commit()
     log.info("customer_erasure_requested", request_id=str(created), by=admin.email)
     return erasure
@@ -376,6 +381,7 @@ async def cancel_erasure(
     cancelled = (await session.execute(_CANCEL_ERASURE_SQL, {"uid": user_id})).scalar_one_or_none()
     if cancelled is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="nothing to cancel")
+    journal.record(session, admin, "customer.erasure_cancelled", target_id=user_id)
     await session.commit()
     log.info("customer_erasure_cancelled", request_id=str(cancelled), by=admin.email)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

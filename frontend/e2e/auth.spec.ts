@@ -86,9 +86,20 @@ async function loginQuiet(page: Page, user: StubUser): Promise<void> {
   try {
     const started = Promise.all(['/reference/segments', '/reference/mcc-categories', '/events/stream']
       .map(p => page.waitForResponse(r => new URL(r.url()).pathname === `${API}${p}`)));
+    // Ответы первого экрана рождают новые запросы (список кампаний → показатели
+    // каждой), поэтому ждём тишины. Поток событий открыт всегда — не в счёт.
+    const pending = new Set<Request>();
+    let last = Date.now();
+    page.on('request', r => {
+      if (r.url().includes(API) && !r.url().includes('/events/stream')) pending.add(r);
+    });
+    const finished = (r: Request) => { if (pending.delete(r)) last = Date.now(); };
+    page.on('requestfinished', finished);
+    page.on('requestfailed', finished);
     await loginAs(page, user);
     await expectApp(page);
     await started;
+    await expect.poll(() => pending.size === 0 && Date.now() - last > 300).toBe(true);
   } finally {
     await stubControl('config', { sse_stats_event: true });
   }
@@ -479,7 +490,7 @@ test('поддержка после входа видит только «Кли�
   await loginAs(page, STUB_USERS.support);
   await expect(page.getByPlaceholder(/Номер в банке/)).toBeVisible();
   await expect(page.locator('aside').getByText('Клиенты')).toBeVisible();
-  for (const closed of ['Дашборд', 'Кампании', 'Аналитика', 'Выплаты', 'Операции', 'Пользователи']) {
+  for (const closed of ['Дашборд', 'Кампании', 'Аналитика', 'Выплаты', 'Операции', 'Пользователи', 'Журнал']) {
     await expect(page.locator('aside').getByText(closed)).toHaveCount(0);
   }
   await page.getByPlaceholder(/Номер в банке/).fill('client-777');
@@ -489,7 +500,7 @@ test('поддержка после входа видит только «Кли�
   await expect(page.getByTestId('customer-erasures')).toHaveCount(0);
   expect(calls).toContain('GET /customers/card');
   expect(calls).not.toContain('GET /customers/erasures');
-  expect(calls.filter(c => /\/(campaigns|analytics|payouts|operations|ml|events)/.test(c))).toEqual([]);
+  expect(calls.filter(c => /\/(campaigns|analytics|payouts|operations|journal|ml|events)/.test(c))).toEqual([]);
   await expect(page.getByText('Недостаточно прав')).toHaveCount(0);
 });
 
@@ -518,6 +529,8 @@ test('делегированное право users не даёт трогать
     await expect(page.locator('aside').getByText('ML-лимиты')).toHaveCount(0);
     // «Операции» начисляют деньги: они только у роли ADMIN, правом не выдаются.
     await expect(page.locator('aside').getByText('Операции')).toHaveCount(0);
+    // И журнал: он показывает действия самих управляющих учётками.
+    await expect(page.locator('aside').getByText('Журнал')).toHaveCount(0);
     await page.locator('aside >> text=Пользователи').first().click();
     // Ростер — из /auth/users (bootstrap@bank.ru есть только в стабе).
     await expect(page.getByText('bootstrap@bank.ru')).toBeVisible();

@@ -4068,6 +4068,140 @@
         "title": "SseTokenResponse",
         "type": "object"
       },
+      "StaffActionItem": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "action_id": {
+            "title": "Action Id",
+            "type": "integer"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/StaffChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "at",
+          "email",
+          "action",
+          "title",
+          "changes"
+        ],
+        "title": "StaffActionItem",
+        "type": "object"
+      },
+      "StaffChange": {
+        "description": "Поле, которое изменило действие; ``was`` = null — раньше значения не было.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "text",
+              "role",
+              "flag",
+              "money",
+              "percent",
+              "share",
+              "moment",
+              "list",
+              "segments",
+              "categories",
+              "opaque"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "now": {
+            "title": "Now"
+          },
+          "was": {
+            "title": "Was"
+          }
+        },
+        "required": [
+          "label",
+          "kind"
+        ],
+        "title": "StaffChange",
+        "type": "object"
+      },
+      "StaffJournal": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/StaffActionItem"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "more": {
+            "title": "More",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "actions",
+          "more"
+        ],
+        "title": "StaffJournal",
+        "type": "object"
+      },
       "StatusActionResponse": {
         "properties": {
           "action": {
@@ -7103,6 +7237,99 @@
         "summary": "Ready",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/journal": {
+      "get": {
+        "operationId": "staff_journal_journal_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "staff",
+                    "campaigns",
+                    "money",
+                    "customers",
+                    "sessions"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group"
+            }
+          },
+          {
+            "description": "employee, campaign, customer number",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "employee, campaign, customer number",
+              "maxLength": 100,
+              "title": "Search",
+              "type": "string"
+            }
+          },
+          {
+            "description": "action_id to continue from",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "action_id to continue from",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffJournal"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Staff Journal",
+        "tags": [
+          "journal"
         ]
       }
     },

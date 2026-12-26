@@ -52,7 +52,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import login_code
+from app import journal, login_code
 from app.config import get_settings
 from app.db import get_session_dep
 from app.models import AdminUser
@@ -335,6 +335,7 @@ async def login(
     await _throttle_reset(redis, email, ip)
     await _check_login_code(session, redis, user, payload.code)
     user.last_login_at = datetime.now(UTC)
+    journal.record(session, user, "session.login", changes=journal.diff({}, {"ip": ip}))
     await session.commit()
     log.info(
         "login_ok",
@@ -432,6 +433,7 @@ async def change_password(
     user.must_change_password = False
     user.password_changed_at = datetime.now(UTC)
     user.token_version += 1  # старые access/refresh/sse-токены гаснут
+    journal.record(session, user, "user.password_changed")
     await session.commit()
     log.info("password_changed", email=user.email)
     return await _issue_pair(redis, user)
@@ -500,6 +502,7 @@ async def confirm_login_code(
     user.totp_confirmed_at = datetime.now(UTC)
     user.totp_last_step = step
     user.token_version += 1
+    journal.record(session, user, "user.code_set")
     await session.commit()
     await _code_throttle_reset(redis, user.user_id)
     log.info("login_code_set", email=user.email)
@@ -563,6 +566,14 @@ async def create_user(
         created_at=datetime.now(UTC),
     )
     session.add(user)
+    journal.record(
+        session,
+        current,
+        "user.created",
+        user.email,
+        target_id=user.user_id,
+        changes=journal.diff({}, {"full_name": payload.full_name, "role": payload.role}),
+    )
     await session.commit()
     log.info("user_created", email=user.email, role=payload.role, by=current.email)
     return AdminUserResponse.model_validate(user)
@@ -607,6 +618,11 @@ async def update_user(
         # Чужой пароль, заданный админом, — временный.
         user.must_change_password = str(user_id) != current.user_id
         revoke = True
+        journal.record(session, current, "user.password_reset", user.email, target_id=user.user_id)
+    if changes := journal.diff({field: getattr(user, field) for field in data}, data):
+        journal.record(
+            session, current, "user.updated", user.email, target_id=user.user_id, changes=changes
+        )
     for field, value in data.items():
         setattr(user, field, value)
     if revoke:
@@ -645,6 +661,7 @@ async def reset_login_code(
         raise HTTPException(status_code=409, detail="another employee has to reset your code")
     login_code.forget(user)
     user.token_version += 1
+    journal.record(session, current, "user.code_reset", user.email, target_id=user.user_id)
     await session.commit()
     await _code_throttle_reset(_redis(request), user.user_id)
     log.warning("login_code_reset", email=user.email, by=current.email)

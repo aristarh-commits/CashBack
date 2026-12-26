@@ -304,10 +304,11 @@ interface SelectProps<V extends string> {
 }
 
 export function Select<V extends string>({ label, value, onChange, options, required }: SelectProps<V>) {
+  const id = React.useId();
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      {label && <label style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>{label}{required && <span style={{ color: "#ef4444" }}> *</span>}</label>}
-      <select value={value} onChange={e => onChange(e.target.value as V)} style={{
+      {label && <label htmlFor={id} style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>{label}{required && <span style={{ color: "#ef4444" }}> *</span>}</label>}
+      <select id={id} value={value} onChange={e => onChange(e.target.value as V)} style={{
         padding: "9px 12px", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13,
         color: "#0d1929", background: "white", fontFamily: "inherit", outline: "none",
         cursor: "pointer",

@@ -748,6 +748,51 @@ def payouts_overview():
             "next": {"payout_date": "2027-01-01", "amount": "75.00"}, "registers": PAYOUTS}
 
 
+# ── Журнал: то же, что отдаёт app/api/journal.py. Стаб в него не пишет: записи
+# заранее, по одной на каждый вид значений, и давние входы — на вторую страницу.
+def _acted(action_id, group, action, title, target=None, changes=(), note=None, **who):
+    return {"group": group, "action_id": action_id, "at": iso(NOW - timedelta(hours=60 - action_id)),
+            "email": "admin@bank.ru", "name": "Аристарх Панин", "action": action, "title": title,
+            "target": target, "note": note,
+            "changes": [dict(zip(("label", "kind", "was", "now"), c, strict=True)) for c in changes],
+            **who}
+
+
+JOURNAL = [
+    _acted(58, "staff", "user.code_reset", "Одноразовый код сброшен", "analyst@bank.ru",
+           email="командой", name=None),
+    _acted(57, "campaigns", "campaign.edited", "Черновик изменён", "Весенний кэшбэк", [
+        ("Категории", "categories", ["5411", "5812"], ["5411", "5541"]),
+        ("Сегменты", "segments", [9, 10], [9, 10, 3, 4]),
+        ("Дневной лимит", "money", None, "5000.00"),
+        ("Контрольная группа", "share", "0.1000", "0.2"),
+        ("Ставки по сумме покупки", "opaque", None, [{"min_amount": "1000", "rate": "6"}])]),
+    _acted(56, "campaigns", "campaign.returned", "Возвращена на доработку", "Весенний кэшбэк",
+           note="Бюджет не согласован"),
+    _acted(55, "staff", "role.updated", "Права роли изменены", "ANALYST",
+           [("Выплаты — реестры и зачисление", "flag", False, True)]),
+    _acted(54, "staff", "user.updated", "Учётка изменена", "marketer@bank.ru",
+           [("Роль", "role", "ANALYST", "MARKETER")]),
+    _acted(53, "customers", "customer.viewed", "Открыта карточка клиента", "client-777",
+           email="support@bank.ru", name="Елена Морозова"),
+    _acted(52, "money", "payout.confirmed", "Зачисление подтверждено", "№ 6",
+           [("Сумма", "money", None, "1270.00"), ("Не зачислено клиентам", "text", None, 1)]),
+] + [_acted(n, "sessions", "session.login", "Вход", None, [("IP-адрес", "text", None, "10.0.0.7")])
+     for n in range(51, 0, -1)]
+
+
+def staff_journal(q):
+    """Фильтр, поиск и страницы по 50 — как у сервера."""
+    group, before = (q.get(k, [None])[0] for k in ("group", "before"))
+    search = (q.get("search") or [""])[0].strip().lower()
+    found = [a for a in JOURNAL
+             if (group is None or a["group"] == group)
+             and (before is None or a["action_id"] < int(before))
+             and search in " ".join(filter(None, (a["email"], a["name"], a["target"]))).lower()]
+    page = [{k: v for k, v in a.items() if k != "group"} for a in found[:50]]
+    return {"actions": page, "more": len(found) > 50}
+
+
 # ── Операции: то же, что отдаёт app/api/operations.py. Исполнителя (сервис
 # начислений, DAG) изображает следующий GET: просьба готова ко второму опросу.
 _AT = "2026-12-20T10:00:00Z"
@@ -999,6 +1044,7 @@ ROUTE_REQUIREMENTS = [
     ("GET", r"/payouts/registers/\d+/file", "payouts"),
     ("POST", r"/payouts/registers/\d+/(confirm|cancel)", "payouts"),
     ("GET", r"/operations", ADMIN_ROLE),
+    ("GET", r"/journal", ADMIN_ROLE),
     ("POST", r"/operations/requests", ADMIN_ROLE),
     ("GET", r"/auth/users", "users"),
     ("POST", r"/auth/users", "users"),
@@ -1145,6 +1191,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._payout_file()
         if p == "/operations":
             return self._operations()
+        if p == "/journal":
+            return self._send(200, staff_journal(q))
         m = re.fullmatch(r"/analytics/([a-z-]+)", p)
         if m and m.group(1) in CONTROL["analytics_fail"]:
             return self._send(500, {"detail": "Internal Server Error"})
@@ -1243,6 +1291,9 @@ class Handler(BaseHTTPRequestHandler):
         if self._sse_user(token) is None:
             return
         closed = threading.Event()
+        # Решает настройка на момент подключения: тест вернёт её раньше, чем
+        # событие уйдёт, и «тихий» вход тихим бы не был.
+        stats_event = CONTROL["sse_stats_event"]
         with STATE_LOCK:
             if len(SSE_STREAMS) >= SSE_MAX_SUBSCRIBERS:
                 return self._send(503, {"detail": "too many event stream subscribers"},
@@ -1261,7 +1312,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             if closed.wait(0.8):
                 return
-            if CONTROL["sse_stats_event"]:
+            if stats_event:
                 evt = json.dumps({"type": "stats",
                                   "campaign_id": CAMPAIGNS[0]["campaign_id"],
                                   "spent_delta": 250.0, "accepted_delta": 1})

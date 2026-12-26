@@ -1356,6 +1356,55 @@ test('операции: сообщение уже закрыл другой ад
   await expect(page.getByTestId('ops-journal').getByText('сообщение 0:43')).toBeVisible();
 });
 
+// ── Журнал действий сотрудников ─────────────────────────────────────────────
+test('журнал: не загрузился → ошибка, а не «действий нет»', async () => {
+  const repair = await openWithFailure('Журнал', '/journal');
+  try {
+    await expect(page.getByText('Журнал не загрузился')).toBeVisible();
+    await expect(page.getByText('Таких действий нет')).toHaveCount(0);
+  } finally {
+    await repair();
+  }
+  await retryLive();
+  await expect(page.getByRole('cell', { name: 'Права роли изменены' })).toBeVisible();
+});
+
+test('журнал: что изменилось — словами, а не кодами', async () => {
+  const row = (title: string) => page.locator('tbody tr', { hasText: title });
+  const edited = row('Черновик изменён');
+  await expect(edited).toContainText('Весенний кэшбэк');
+  await expect(edited).toContainText('Категории: добавлено — АЗС; убрано — Рестораны');
+  await expect(edited).toContainText('Сегменты: добавлено — Молодежь');
+  await expect(edited).toContainText('Дневной лимит: 5 000,00 ₽');
+  await expect(edited).toContainText('Контрольная группа: 10% → 20%');
+  await expect(edited).toContainText('Ставки по сумме покупки: изменено');
+  await expect(row('Возвращена на доработку')).toContainText('Причина: Бюджет не согласован');
+  await expect(row('Права роли изменены')).toContainText('АналитикВыплаты — реестры и зачисление: нет → да');
+  await expect(row('Учётка изменена')).toContainText('Роль: Аналитик → Маркетолог');
+  await expect(row('Одноразовый код сброшен')).toContainText('командой');
+  await expect(row('Открыта карточка клиента')).toContainText('Елена Морозоваsupport@bank.ru');
+});
+
+test('журнал: более ранние действия, фильтр и поиск', async () => {
+  const rows = page.locator('tbody tr');
+  const earlier = page.getByRole('button', { name: 'Показать более ранние' });
+  await expect(rows).toHaveCount(50);
+  await earlier.click();
+  await expect(rows).toHaveCount(58);
+  await expect(earlier).toHaveCount(0);
+
+  await page.getByLabel('Действия').selectOption('Данные клиентов');
+  await expect(rows).toHaveCount(1);
+  await page.getByLabel('Действия').selectOption('Все действия');
+  const search = page.getByPlaceholder('Сотрудник, кампания или номер клиента');
+  await search.fill('весенний');
+  await search.press('Enter');
+  await expect(rows).toHaveCount(2);
+  await search.fill('нет такого');
+  await page.getByRole('button', { name: 'Найти' }).click();
+  await expect(page.getByText('Таких действий нет')).toBeVisible();
+});
+
 test('logout возвращает на страницу логина; в live нет демо-переключателя (фаза 27)', async () => {
   await page.locator('header').getByText('Аристарх').click();
   // В live профиль-меню (Выйти), а не демо-переключатель ролей.

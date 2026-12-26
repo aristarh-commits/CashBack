@@ -99,6 +99,7 @@ EXPECTED: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/payouts/registers/{register_id}/file"): PERM("payouts"),
     ("POST", "/payouts/registers/{register_id}/confirm"): PERM("payouts"),
     ("POST", "/payouts/registers/{register_id}/cancel"): PERM("payouts"),
+    ("GET", "/journal"): ROLE_ADMIN,
     ("GET", "/customers/erasures"): ROLE_ADMIN,
     ("POST", "/customers/{user_id}/erasure"): ROLE_ADMIN,
     ("DELETE", "/customers/{user_id}/erasure"): ROLE_ADMIN,

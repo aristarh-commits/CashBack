@@ -1132,3 +1132,45 @@ class CustomerCard(BaseModel):
     waiting: list[CustomerWaiting]
     offers: list[CustomerOffer]
     campaigns: list[CustomerCampaign]
+
+
+# ---------------------------------------------------------------------------
+# Журнал действий сотрудников
+# ---------------------------------------------------------------------------
+class StaffChange(BaseModel):
+    """Поле, которое изменило действие; ``was`` = null — раньше значения не было."""
+
+    label: str
+    # Как показать значение; opaque — только сам факт изменения.
+    kind: Literal[
+        "text",
+        "role",
+        "flag",
+        "money",
+        "percent",
+        "share",
+        "moment",
+        "list",
+        "segments",
+        "categories",
+        "opaque",
+    ]
+    was: Any = None
+    now: Any = None
+
+
+class StaffActionItem(BaseModel):
+    action_id: int
+    at: datetime
+    email: str  # «командой» — действие выполнено на сервере, а не в админке
+    name: str | None = None  # как сотрудника зовут сейчас
+    action: str
+    title: str
+    target: str | None = None
+    changes: list[StaffChange]
+    note: str | None = None
+
+
+class StaffJournal(BaseModel):
+    actions: list[StaffActionItem]
+    more: bool  # есть и более ранние: продолжить с before = последний action_id

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from app.api.events import SseTokenResponse
+from app.journal import ACTIONS, FIELDS, GROUPS
 from app.schemas import (
     ABExperimentResponse,
     ABResults,
@@ -34,6 +35,7 @@ from app.schemas import (
     OperationsOverview,
     SegmentMatrixCell,
     SegmentRef,
+    StaffJournal,
     TokenPairResponse,
 )
 
@@ -104,6 +106,16 @@ def test_admin_users_match_admin_user_response(stub):
 
 def test_ml_limits_match_ml_limits_response(stub):
     MlLimitsResponse.model_validate(stub.ML_LIMITS)
+
+
+def test_journal_matches_the_real_words(stub):
+    first = StaffJournal.model_validate(stub.staff_journal({}))
+    assert first.more and len(first.actions) == 50
+    for entry in stub.JOURNAL:
+        assert ACTIONS[entry["action"]] == entry["title"]
+        assert entry["action"].split(".")[0] in GROUPS[entry["group"]]
+        for change in entry["changes"]:
+            assert (change["label"], change["kind"]) in FIELDS.values()
 
 
 def test_operations_match_operations_overview(stub):
