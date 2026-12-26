@@ -11,7 +11,7 @@ import type {
   KpiResponse, SegmentMatrixCell, TopCampaignItem,
 } from '@/shared/api/types';
 
-export type TopMetric = 'roi' | 'ctr' | 'conversion_rate' | 'cashback_paid';
+export type TopMetric = 'extra_per_ruble' | 'ctr' | 'conversion_rate' | 'cashback_paid';
 
 /** Общие query-параметры аналитики: период + опц. кампания/сегмент (фаза 24). */
 function analyticsParams(
@@ -98,7 +98,7 @@ export const analyticsApi = {
   },
 
   getTopCampaigns: async (
-    metric: TopMetric = 'roi',
+    metric: TopMetric = 'extra_per_ruble',
     limit = 5,
   ): Promise<TopCampaignItem[]> => {
     const { data } = await campaignClient.get<TopCampaignItem[]>(

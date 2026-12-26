@@ -556,6 +556,21 @@ print(overdue or ("" if total else "таблица пуста"))
 PY
     ) || die "отметки этапов ETL не прочитаны"
     [ -z "$overdue" ] || die "этапы ETL не отметили успех: $overdue"
+    # У демо-кампаний есть контрольная группа: их эффект должен быть посчитан.
+    python3 - <<'PY' || die "эффект демо-кампаний не измерен"
+import os
+
+import psycopg2
+
+cur = psycopg2.connect(os.environ["DEMO_PG_DSN"]).cursor()
+cur.execute(
+    "SELECT count(*), sum(offered_clients), sum(control_clients) FROM campaign_effects"
+    " WHERE computed_at > now() - interval '1 hour'"
+)
+campaigns, offered, control = cur.fetchone()
+print(f"эффект: кампаний {campaigns}, с предложениями {offered}, в контроле {control}")
+raise SystemExit(not (campaigns and offered and control))
+PY
     airflow_python <<'PY' || die "старая история Airflow не удалена или удалена вместе с новой"
 from pathlib import Path
 

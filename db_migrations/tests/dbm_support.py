@@ -174,6 +174,7 @@ class Pg:
         rfm_max: int | None = None,
         tiers: list | None = None,
         archived_at: datetime | None = None,
+        control_share: float = 0,
         name: str = "test",
     ) -> str:
         """Кампания и её категории: ``mccs`` — MCC → минимум категории."""
@@ -204,6 +205,12 @@ class Pg:
             rfm_max,
             archived_at,
         )
+        if control_share:  # колонки нет в схемах до 028
+            self.rows(
+                "UPDATE cashback_campaigns SET control_share = %s WHERE campaign_id = %s",
+                control_share,
+                campaign_id,
+            )
         for mcc, mcc_min in (mccs if mccs is not None else {"5411": None}).items():
             self.rows(
                 "INSERT INTO campaign_categories (campaign_id, mcc_code, "

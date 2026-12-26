@@ -256,6 +256,8 @@ def test_campaign_foreign_keys_delete_rules(pg):
         "unpaid_purchases.recommendation_id": "c",
         # 019: отказы от категорий уходят вместе с клиентом
         "user_category_exclusions.user_id": "c",
+        # 028: измеренный эффект без кампании не нужен
+        "campaign_effects.campaign_id": "c",
     }
 
 

@@ -31,6 +31,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session_dep
+from app.effects import load_effects
 from app.fsm import InvalidTransition, transition
 from app.models import (
     CampaignCategory,
@@ -180,6 +181,7 @@ def _to_response(
         auto_pause=bool(c.auto_pause),
         rfm_min=c.rfm_min,
         rfm_max=c.rfm_max,
+        control_share=c.control_share,
         created_by=c.created_by,
         min_tx_amounts=min_tx_amounts or {},
         archived_at=c.archived_at,
@@ -236,6 +238,7 @@ async def create_campaign(
         auto_pause=payload.auto_pause,
         rfm_min=payload.rfm_min,
         rfm_max=payload.rfm_max,
+        control_share=payload.control_share,
         created_by=created_by,
     )
     session.add(campaign)
@@ -666,7 +669,7 @@ async def campaign_budget(
 
 
 # ---------------------------------------------------------------------------
-# Campaign stats — derived from PG + ClickHouse
+# Campaign stats
 # ---------------------------------------------------------------------------
 @router.get("/{campaign_id}/stats", response_model=CampaignStats, dependencies=[Depends(_can_view)])
 async def campaign_stats(
@@ -674,6 +677,10 @@ async def campaign_stats(
     request: Request,
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignStats:
+    measured = await load_effects(session, campaign_id)
+    if not measured:
+        raise HTTPException(status_code=404, detail="campaign not found")
+
     # Recommendations — impressions, clicks (= non-PENDING), accepted.
     # Показов больше, чем клиентов: одному предлагают не раз. Охват — клиенты.
     impressions, reach = (
@@ -728,7 +735,6 @@ async def campaign_stats(
 
     ctr = float(clicks) / impressions if impressions else 0.0
     conv = float(accepted) / impressions if impressions else 0.0
-    roi = float((revenue - cashback_paid) / cashback_paid) if cashback_paid > 0 else 0.0
 
     return CampaignStats(
         campaign_id=campaign_id,
@@ -741,7 +747,7 @@ async def campaign_stats(
         cashback_paid=cashback_paid,
         ctr=round(ctr, 6),
         conversion_rate=round(conv, 6),
-        roi=round(roi, 4),
+        effect=measured[0].effect,
     )
 
 
@@ -797,6 +803,7 @@ async def audience_estimate(
     rfm_min: int | None = Query(default=None, ge=1, le=5),
     rfm_max: int | None = Query(default=None, ge=1, le=5),
     mcc_codes: list[str] = Query(default=[], description="категории кампании"),
+    control_share: Decimal = Query(default=Decimal("0"), ge=0, le=0.5),
     session: AsyncSession = Depends(get_session_dep),
 ) -> AudienceEstimateResponse:
     row = (
@@ -810,10 +817,13 @@ async def audience_estimate(
             },
         )
     ).one()
+    eligible = row.in_segments - row.without_consent - row.outside_rfm - row.opted_out
+    in_control = round(eligible * control_share)
     return AudienceEstimateResponse(
-        estimated_users=row.in_segments - row.without_consent - row.outside_rfm - row.opted_out,
+        estimated_users=eligible - in_control,
         in_segments=row.in_segments,
         without_consent=row.without_consent,
         outside_rfm=row.outside_rfm,
         opted_out=row.opted_out,
+        in_control=in_control,
     )

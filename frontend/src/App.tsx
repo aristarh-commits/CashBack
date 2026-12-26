@@ -262,7 +262,7 @@ function AppContent() {
         setLocalCampaigns(cs => cs.map(c => (c.id === data.id ? { ...c, ...data } : c)));
       } else {
         setLocalCampaigns(cs => [...cs, {
-          ...data, id: Date.now(), spent: 0, ctr: 0, roi: 0, createdBy: demoUser.id,
+          ...data, id: Date.now(), spent: 0, ctr: 0, createdBy: demoUser.id,
         }]);
       }
       return { saved: true, startsInFuture: data.status === "active" && startsInFuture(data) };

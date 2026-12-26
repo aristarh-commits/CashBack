@@ -342,9 +342,9 @@ def ensure_campaigns(cur, rng: random.Random) -> DemoCampaigns:
                 campaign_id, name, target_segment_ids, cashback_rate,
                 min_transaction_amount, budget_total, budget_spent,
                 status, start_date, end_date, allowed_channels,
-                require_existing_behavior, rate_tiers
+                require_existing_behavior, rate_tiers, control_share
             ) VALUES (
-                %s, %s, %s, %s, %s, %s, 0, 'ACTIVE', %s, %s, %s, false, %s
+                %s, %s, %s, %s, %s, %s, 0, 'ACTIVE', %s, %s, %s, false, %s, 0.10
             )
             """,
             (

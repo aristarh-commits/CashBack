@@ -290,7 +290,19 @@ def cashback_daily_etl() -> None:
         stages.succeeded("popularity", cfg.postgres_dsn)
         return categories
 
-    # ---------- 5d) purchases that should have been paid --------------
+    # ---------- 5d) what cashback adds: offered vs control group ------
+    @task(on_failure_callback=_alert_on_failure)
+    def measure_campaign_effect(_loaded: dict, _refunds: int) -> int:
+        from app import clickhouse, effect, stages
+        from app.settings import get_settings
+
+        cfg = get_settings()
+        ch = clickhouse.connect(cfg)
+        measured = effect.measure(ch, cfg.postgres_dsn)
+        stages.succeeded("effect", cfg.postgres_dsn)
+        return measured
+
+    # ---------- 5e) purchases that should have been paid --------------
     @task(on_failure_callback=_alert_on_failure)
     def find_unpaid_purchases(_loaded: dict) -> dict:
         from app import clickhouse, reconcile, stages
@@ -403,6 +415,7 @@ def cashback_daily_etl() -> None:
     refunds_loaded = load_refunds()
     update_rfm_scores(compute_rfm_features(loaded, refunds_loaded))
     rank_categories(loaded, refunds_loaded)
+    measure_campaign_effect(loaded, refunds_loaded)
     find_unpaid_purchases(loaded)
     committed = commit_kafka_offsets(manifest, loaded)
     note_load(committed)

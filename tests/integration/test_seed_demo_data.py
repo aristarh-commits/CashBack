@@ -615,7 +615,7 @@ def _unpaid_demo_purchases(env) -> list[tuple]:
 def test_demo_purchases_covered_by_accepted_offers_are_paid(stores):
     """Демо-транзакции идут мимо transaction_listener. Покупка по принятому
     офферу без начисления — ложная находка ночной сверки."""
-    run = _run_seeder(stores, "--users", "60", "--tx-per-user", "60")
+    run = _run_seeder(stores, "--users", "200", "--tx-per-user", "60")
 
     assert run.rc == 0, run.log
     from_history = _pg_scalar(
@@ -631,14 +631,14 @@ def test_demo_purchases_covered_by_accepted_offers_are_paid(stores):
 
 def test_transactions_seeded_after_offers_are_paid_too(stores):
     """Первый запуск без ClickHouse, второй — с ним: офферы уже есть, покупки
-    появились только сейчас."""
-    first = _run_seeder(
-        stores, "--users", "60", "--tx-per-user", "60", ch_url=f"http://127.0.0.1:{_closed_port()}"
-    )
+    появились только сейчас. Клиентов много: на 60 выходило 1–4 начисления, а иногда
+    ни одного."""
+    size = ("--users", "200", "--tx-per-user", "60")
+    first = _run_seeder(stores, *size, ch_url=f"http://127.0.0.1:{_closed_port()}")
     assert first.rc != 0 and first.steps["7/7"][0] == "OK", first.log
     assert "ClickHouse не ответил (URLError)" in first.steps["7/7"][1], first.log
 
-    second = _run_seeder(stores, "--users", "60", "--tx-per-user", "60")
+    second = _run_seeder(stores, *size)
 
     assert second.rc == 0, second.log
     assert _num(second, "6/7", r"\+(\d+) рекомендаций") == ["0"]

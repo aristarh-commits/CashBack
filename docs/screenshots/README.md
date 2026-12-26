@@ -13,7 +13,7 @@ filenames so the relative links in the README resolve.
 
 | Filename                          | URL                                            | What to capture                                              |
 |-----------------------------------|------------------------------------------------|--------------------------------------------------------------|
-| `01_dashboard.png`                | http://localhost:3000/                         | KPI tiles + segment heatmap + top-5 ROI table                |
+| `01_dashboard.png`                | http://localhost:3000/                         | KPI tiles + segment heatmap + top-5 campaigns by effect      |
 | `02_campaigns_wizard.png`         | http://localhost:3000/campaigns                | Step 2 (Целевая аудитория) — Audience preview shows real numbers |
 | `03_analytics_funnel.png`         | http://localhost:3000/analytics                | Funnel chart + Segment × MCC matrix                          |
 | `04_experiments.png`              | http://localhost:3000/experiments              | Experiments list **or** the z-test calculator tab            |

@@ -85,6 +85,11 @@ class CampaignCreate(BaseModel):
     )
     rfm_min: int | None = Field(default=None, ge=1, le=5)
     rfm_max: int | None = Field(default=None, ge=1, le=5)
+    # Контрольная группа: какой доле подходящих клиентов кампанию не предлагать,
+    # чтобы измерить её эффект. 0 — не измерять. После запуска не меняется.
+    control_share: Decimal = Field(
+        default=Decimal("0.10"), ge=0, le=Decimal("0.5"), decimal_places=2
+    )
     mcc_codes: list[str] = Field(min_length=1)
     # Per-категорийная мин. сумма транзакции {mcc_code: amount} (фаза 22).
     # Отсутствующие категории берут общий ``min_transaction_amount``.
@@ -160,6 +165,7 @@ class CampaignUpdate(BaseModel):
     auto_pause: bool | None = None
     rfm_min: int | None = None
     rfm_max: int | None = None
+    control_share: Decimal | None = None
     # Заменяет минимумы всех категорий; без него сохраняются прежние.
     min_tx_amounts: dict[str, Decimal] | None = None
 
@@ -187,6 +193,7 @@ class CampaignResponse(BaseModel):
     auto_pause: bool = True
     rfm_min: int | None = None
     rfm_max: int | None = None
+    control_share: Decimal = Decimal("0")
     mcc_codes: list[str] = Field(default_factory=list)
     created_by: uuid.UUID | None = None
     # Per-категорийная мин. сумма {mcc_code: amount} (фаза 22).
@@ -246,6 +253,35 @@ class ApplicableCampaign(BaseModel):
     mcc_codes: list[str]
 
 
+class CampaignEffect(BaseModel):
+    """Что добавил кэшбэк: траты клиентов с предложениями против контрольной группы.
+
+    ``state``: ``no_control`` — группы нет, сравнивать не с кем; ``collecting`` —
+    ещё не считали или покупателей мало; ``unclear`` — разница в пределах
+    погрешности; ``positive`` / ``negative`` — покупок стало больше / меньше."""
+
+    state: Literal["no_control", "collecting", "unclear", "positive", "negative"]
+    control_share: Decimal = Decimal("0")
+    computed_at: datetime | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+    offered_clients: int = 0
+    offered_buyers: int = 0
+    offered_avg: Decimal | None = None  # траты на клиента группы за период
+    control_clients: int = 0
+    control_buyers: int = 0
+    control_avg: Decimal | None = None
+    # Покупки, которых без кэшбэка не было бы: оценка и границы 95 %.
+    extra_amount: Decimal | None = None
+    extra_low: Decimal | None = None
+    extra_high: Decimal | None = None
+    cashback: Decimal | None = None
+    # Только у доказанного прироста: сколько новых покупок на 1 ₽ кэшбэка и
+    # сколько банк должен зарабатывать с покупки (%), чтобы кэшбэк окупился.
+    extra_per_ruble: float | None = None
+    break_even_pct: float | None = None
+
+
 class CampaignStats(BaseModel):
     campaign_id: uuid.UUID
     impressions: int = 0  # показы
@@ -257,7 +293,7 @@ class CampaignStats(BaseModel):
     cashback_paid: Decimal = Decimal("0")
     ctr: float = 0.0
     conversion_rate: float = 0.0
-    roi: float = 0.0
+    effect: CampaignEffect
 
 
 class AudienceEstimateResponse(BaseModel):
@@ -269,6 +305,7 @@ class AudienceEstimateResponse(BaseModel):
     without_consent: int
     outside_rfm: int
     opted_out: int
+    in_control: int = 0  # доля подходящих: у новой кампании группы ещё нет
 
 
 # ---------------------------------------------------------------------------

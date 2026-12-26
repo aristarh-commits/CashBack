@@ -1,4 +1,5 @@
 // Подписи и форматирование, общие для UI-примитивов и страниц.
+import type { UiEffect } from "@/shared/api/adapters";
 import type { Period } from "@/shared/model";
 
 export const STATUS_CONFIG = {
@@ -19,4 +20,28 @@ export function formatTrend(trend: number | null | undefined): string {
   if (trend == null || !Number.isFinite(trend)) return "—";
   const abs = Math.abs(trend);
   return abs > 999 ? ">999%" : `${abs}%`;
+}
+
+const oneDigit = (n: number) => n.toLocaleString("ru", { maximumFractionDigits: 1 });
+
+/** Эффект кампании одной строкой — для карточки и таблицы; hint — что это значит. */
+export function effectSummary(effect?: UiEffect): { text: string; hint: string; proven: boolean } {
+  switch (effect?.state) {
+    case "positive":
+      return {
+        text: effect.extraPerRuble === null ? "есть прирост" : `+${oneDigit(effect.extraPerRuble)} ₽ на 1 ₽`,
+        hint: "Дополнительных покупок на 1 ₽ кэшбэка: сравнение с контрольной группой",
+        proven: true,
+      };
+    case "negative":
+      return { text: "покупок меньше", hint: "Клиенты с предложениями покупают меньше контрольной группы", proven: false };
+    case "unclear":
+      return { text: "не доказан", hint: "Разница с контрольной группой — в пределах погрешности", proven: false };
+    case "collecting":
+      return { text: "копим данные", hint: "Покупок пока мало, чтобы сравнить группы. Считается каждую ночь", proven: false };
+    case "no_control":
+      return { text: "—", hint: "Эффект не измеряется: нет контрольной группы", proven: false };
+    default:
+      return { text: "—", hint: "Эффекта пока нет: кампания не запускалась", proven: false };
+  }
 }

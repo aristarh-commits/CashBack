@@ -84,7 +84,6 @@ const RECOMMENDATIONS: Record<string, UiExplanation> = {
     baseValue: 0.18,           // model baseline (avg acceptance prob)
     prediction: 0.73,          // predicted acceptance prob
     confidence: 0.91,           // model confidence
-    expectedROI: 3.4,
     altRecs: ["Кэшбэк 5% на Рестораны", "Бонус 500₽ на отели"],
     shap: [
       { feature: "Покупки в аптеках за 90 дней",       value: "12 транзакций",    shap:  0.18, desc: "Выше среднего по сегменту в 3 раза" },
@@ -105,7 +104,6 @@ const RECOMMENDATIONS: Record<string, UiExplanation> = {
     baseValue: 0.18,
     prediction: 0.81,
     confidence: 0.88,
-    expectedROI: 4.2,
     altRecs: ["Кэшбэк 5% на Кофейни", "Бонус за привод друга"],
     shap: [
       { feature: "Транзакции в ресторанах по выходным", value: "8 за месяц",      shap:  0.22, desc: "Топ-5% по сегменту" },
@@ -125,7 +123,6 @@ const RECOMMENDATIONS: Record<string, UiExplanation> = {
     baseValue: 0.18,
     prediction: 0.64,
     confidence: 0.79,
-    expectedROI: 5.1,
     altRecs: ["Кэшбэк 3% на Бизнес-услуги", "Lounge-доступ в аэропортах"],
     shap: [
       { feature: "Покупки электроники за 12 мес.",      value: "₽340К",            shap:  0.21, desc: "В 4 раза выше среднего" },
@@ -144,7 +141,6 @@ const RECOMMENDATIONS: Record<string, UiExplanation> = {
     baseValue: 0.18,
     prediction: 0.58,
     confidence: 0.84,
-    expectedROI: 2.6,
     altRecs: ["Скидка на коммунальные платежи", "Бонус на годовщину"],
     shap: [
       { feature: "Tenure",                              value: "12 лет",           shap:  0.15, desc: "Высокая лояльность" },
@@ -163,7 +159,6 @@ const RECOMMENDATIONS: Record<string, UiExplanation> = {
     baseValue: 0.18,
     prediction: 0.42,
     confidence: 0.72,
-    expectedROI: 1.9,
     altRecs: ["Кэшбэк 5% на ТО и автозапчасти", "Дисконт на каршеринг"],
     shap: [
       { feature: "Транзакции на АЗС (90д)",            value: "24",               shap:  0.13, desc: "Регулярные заправки" },
@@ -390,7 +385,7 @@ function CustomerHeader({ customer, rec }: { customer: Customer; rec: UiExplanat
         </div>
       </div>
 
-      <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: 20, alignItems: "center" }}>
+      <div style={{ padding: "20px 24px", display: "grid", gridTemplateColumns: "1fr auto auto", gap: 20, alignItems: "center" }}>
         <div>
           <div style={{ fontSize: 11, fontWeight: 700, color: "#8896a8", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: 6 }}>
             Рекомендация модели
@@ -400,7 +395,6 @@ function CustomerHeader({ customer, rec }: { customer: Customer; rec: UiExplanat
         </div>
         <Metric label="Вероятность принятия" value={predPct + "%"} color={predColor(rec.prediction)} />
         <Metric label="Уверенность модели" value={confPct + "%"} color="oklch(0.55 0.18 230)" />
-        <Metric label="Ожидаемый ROI" value={rec.expectedROI != null ? rec.expectedROI.toFixed(1) + "×" : "—"} color="oklch(0.45 0.18 160)" />
       </div>
     </Card>
   );

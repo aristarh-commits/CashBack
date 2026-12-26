@@ -19,7 +19,16 @@ def test_countdown_starts_with_the_migration(pg):
         "FROM etl_stage_success ORDER BY stage"
     )
     # history — из миграции 026.
-    stages = ("cleanup", "features", "history", "load", "popularity", "quarantine", "reconcile")
+    stages = (
+        "cleanup",
+        "effect",
+        "features",
+        "history",
+        "load",
+        "popularity",
+        "quarantine",
+        "reconcile",
+    )
     assert rows == [(stage, True) for stage in stages]
 
 

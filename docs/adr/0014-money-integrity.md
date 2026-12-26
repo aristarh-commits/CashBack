@@ -64,6 +64,8 @@ caller adds conditions of its own. A campaign is eligible when all hold:
 * the user's segment is targeted (an empty target list targets everyone);
 * the **latest** `personalised_cashback` consent (by `created_at`, then
   `consent_id`) is GRANTED — no consent row, no campaign;
+* the user is not in the campaign's control group (migration 028:
+  `in_campaign_control`, a hash of the user and the campaign);
 * with `rfm_min` / `rfm_max` set, `users.rfm_score` is known and in range
   (fail-closed: an unknown score is not eligible);
 * budget left > 0, and with a `daily_limit`, `spent_today < daily_limit`,

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import * as Recharts from "recharts";
 import { MCC_CATEGORIES, computeActivityMatrix } from "@/data/mockData";
 import { Button, Card, LiveStatus, ProgressBar, StatCard, StatusBadge, Table, type TableColumn } from "../UI";
-import { trendLabel } from "../uiFormat";
+import { effectSummary, trendLabel } from "../uiFormat";
 import type { UiCampaign } from "@/shared/api/adapters";
 import {
   panelState, useLiveKpis, useLiveMatrix, useLiveTrend, type PanelState,
@@ -451,13 +451,17 @@ function TopCampaigns({ campaigns, onNavigate, canCreate, statusFilter, campaign
   statusFilter: string;
   campaignFilter: string;
 }) {
-  const sorted = [...campaigns].sort((a, b) => b.roi - a.roi).slice(0, 5);
+  // Сначала доказанный прирост, затем кампании, которые больше потратили.
+  const perRuble = (c: UiCampaign) => c.effect?.extraPerRuble ?? -1;
+  const sorted = [...campaigns]
+    .sort((a, b) => perRuble(b) - perRuble(a) || b.spent - a.spent)
+    .slice(0, 5);
 
   const title = campaignFilter !== "all"
     ? "Детали выбранной кампании"
-    : statusFilter === "active" ? "Топ-5 активных кампаний по ROI"
+    : statusFilter === "active" ? "Топ-5 активных кампаний по эффекту"
     : statusFilter === "paused" ? "Приостановленные кампании"
-    : "Все кампании по ROI";
+    : "Все кампании по эффекту";
 
   const columns: TableColumn<UiCampaign>[] = [
     { key: "name", label: "Кампания", render: (_, r) => (
@@ -480,10 +484,9 @@ function TopCampaigns({ campaigns, onNavigate, canCreate, statusFilter, campaign
     { key: "ctr", label: "CTR", align: "center", render: (_, r) => (
       <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, color: "#374151" }}>{r.ctr > 0 ? r.ctr + "%" : "—"}</span>
     )},
-    { key: "roi", label: "ROI", align: "center", render: (_, r) => {
-      const v = r.roi;
-      const color = v >= 3 ? "oklch(0.45 0.18 160)" : v >= 2 ? "oklch(0.55 0.18 230)" : "#64748b";
-      return <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color }}>{v > 0 ? v.toFixed(1)+"×" : "—"}</span>;
+    { key: "effect", label: "Эффект", align: "center", render: (_, r) => {
+      const { text, hint, proven } = effectSummary(r.effect);
+      return <span title={hint} style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", color: proven ? "oklch(0.45 0.18 160)" : "#64748b" }}>{text}</span>;
     }},
   ];
 
