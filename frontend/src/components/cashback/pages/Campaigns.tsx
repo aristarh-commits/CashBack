@@ -1049,8 +1049,12 @@ function StepAudience({ form, setField, segments, reach }: StepProps & {
 }
 
 // ── Step 3: Categories ─────────────────────────────────────────────────────────
+/** Столько категорий мастер показывает сразу: справочник начинается с самых ходовых. */
+const MAIN_CATEGORIES = 12;
+
 function StepCategories({ form, setField, categories }: StepProps & { categories: MccOption[] }) {
   const [search, setSearch] = useState("");
+  const [showAll, setShowAll] = useState(false);
   function toggleCat(code: string) {
     const cur = form.categories;
     if (cur.includes(code)) {
@@ -1062,12 +1066,14 @@ function StepCategories({ form, setField, categories }: StepProps & { categories
       setField("minTxAmounts", { ...form.minTxAmounts, [code]: 500 });
     }
   }
-  const filtered = categories.filter(c =>
-    !search || c.name.toLowerCase().includes(search.toLowerCase()) || c.code.includes(search)
-  );
+  // Выбранная категория видна всегда: иначе её не снять, а найти можно не догадаться.
+  const filtered = search
+    ? categories.filter(c => c.name.toLowerCase().includes(search.toLowerCase()) || c.code.includes(search))
+    : categories.filter((c, i) => showAll || i < MAIN_CATEGORIES || form.categories.includes(c.code));
+  const hidden = search ? 0 : categories.length - filtered.length;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Поиск MCC-кодов…" style={{
+      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Поиск по названию или коду MCC…" style={{
         padding: "9px 12px", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 13,
         fontFamily: "inherit", outline: "none", color: "#0d1929",
       }} />
@@ -1089,6 +1095,14 @@ function StepCategories({ form, setField, categories }: StepProps & { categories
           );
         })}
       </div>
+      {filtered.length === 0 && (
+        <div style={{ fontSize: 13, color: "#64748b", textAlign: "center" }}>Ничего не найдено</div>
+      )}
+      {hidden > 0 && (
+        <Button variant="secondary" size="sm" onClick={() => setShowAll(true)} style={{ alignSelf: "center" }}>
+          Показать все категории ({categories.length})
+        </Button>
+      )}
       {form.categories.length > 0 && (
         <div style={{ background: "#f8fafc", borderRadius: 10, padding: 16 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 12 }}>Мин. сумма транзакции по категориям</div>

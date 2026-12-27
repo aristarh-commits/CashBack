@@ -8,9 +8,9 @@ one was never seen without a restart).  At inference time, ``retrieve(user_id, k
 returns the top-``k`` MCC codes whose item-embedding has the highest
 inner product with the user's user-embedding.
 
-A safe fall-back returns the ``POPULAR_FALLBACK`` MCC list for users not
-seen during SVD++ training, ordered by how many of the bank's customers buy in
-each category (``category_popularity``, counted by the nightly ETL).
+Users not seen during SVD++ training get every offered category
+(``OFFERED_MCC``), ordered by how many of the bank's customers buy in it
+(``category_popularity``, counted by the nightly ETL).
 """
 
 from __future__ import annotations
@@ -38,10 +38,14 @@ NOT_OFFERED_MCC: tuple[str, ...] = ("5921", "5993", "7995")
 
 _BUYERS_SQL = text("SELECT mcc_code, buyers FROM category_popularity")
 
-# What cold-start users are offered. The order is only a default: it holds until
-# the nightly ETL has counted the buyers, and between categories with as many.
-# It overlaps with the explicit weights in the TX simulator.
-POPULAR_FALLBACK: tuple[str, ...] = (
+# Every category a campaign can be created for: the feature vector's 50 without
+# NOT_OFFERED_MCC. A cold-start user is a candidate for all of them, and
+# eligible_campaigns keeps those with a campaign: a shorter list would hide the
+# campaigns in the other categories from every new customer. The order is only a
+# default: it holds until the nightly ETL has counted the buyers, and between
+# categories with as many. campaign_manager and mobile_api have the same set
+# (test_reference_mcc_vocabulary there compares the three).
+OFFERED_MCC: tuple[str, ...] = (
     "5411",
     "5812",
     "5541",
@@ -61,13 +65,41 @@ POPULAR_FALLBACK: tuple[str, ...] = (
     "5641",
     "5722",
     "5712",
+    "4814",
+    "4900",
+    "5200",
+    "5331",
+    "5300",
+    "5621",
+    "5691",
+    "5995",
+    "5945",
+    "5947",
+    "7230",
+    "7538",
+    "5599",
+    "7299",
+    "7211",
+    "8011",
+    "8021",
+    "8062",
+    "8099",
+    "8211",
+    "4511",
+    "4131",
+    "5970",
+    "5946",
+    "8999",
+    "5933",
+    "8398",
+    "4829",
 )
 
 
 class CandidateGenerator:
     """Retrieves top-k candidate MCCs for a user."""
 
-    def __init__(self, popular: tuple[str, ...] = POPULAR_FALLBACK) -> None:
+    def __init__(self, popular: tuple[str, ...] = OFFERED_MCC) -> None:
         self._user_emb: np.ndarray | None = None
         self._item_emb: np.ndarray | None = None
         self._index: faiss.Index | None = None
@@ -179,8 +211,8 @@ class CandidateGenerator:
     def set_buyers(self, buyers: Mapping[str, int]) -> bool:
         """Order the popular list by the number of buyers; True if it changed.
 
-        Only the order: a category bought by everyone but unknown to the
-        campaign directory must not push out one that can be offered."""
+        Only the order: a category counted by the ETL but unknown to the
+        campaign directory is not offered."""
         ranked = tuple(sorted(self._offerable, key=lambda mcc: -buyers.get(mcc, 0)))
         changed = ranked != self._popular
         self._popular = ranked
@@ -199,22 +231,24 @@ class CandidateGenerator:
             log.info("popular_categories_updated top=%s", ",".join(self._popular[:5]))
         return changed
 
-    def popular(self, k: int = 20) -> list[str]:
-        """Popular MCCs, most popular first — the cold-start list (B30)."""
+    def popular(self, k: int | None = None) -> list[str]:
+        """Offered MCCs, most popular first — the cold-start list (B30)."""
         return list(self._popular[:k])
 
     def retrieve(self, user_id: str, k: int = 20) -> list[str]:
         """Return the top-``k`` candidate MCC codes for ``user_id``,
         without ``NOT_OFFERED_MCC``.
 
-        Cold-start path: returns the configured popular fallback.
+        Cold-start path: every offered category. ``k`` keeps the ones closest to
+        the user, and nothing is known about this one: a cut would only hide
+        campaigns.
         """
         if not self._loaded or self._index is None or self._user_emb is None:
-            return list(self._popular[:k])
+            return self.popular()
 
         idx = self._user_to_idx.get(str(user_id))
         if idx is None:
-            return list(self._popular[:k])
+            return self.popular()
 
         vec = self._user_emb[idx : idx + 1].copy()
         # Normalise to match the FAISS index that uses inner-product search.

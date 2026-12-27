@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 from app.candidate_gen import (
     NOT_OFFERED_MCC,
-    POPULAR_FALLBACK,
+    OFFERED_MCC,
     CandidateGenerator,
     latest_finished_run_id,
 )
@@ -270,26 +270,38 @@ def test_alcohol_tobacco_and_gambling_are_never_candidates(tmp_path):
     for k in range(1, len(offered)):
         found = gen.retrieve("u1", k=k)
         assert len(found) == k and set(found) <= offered
-    assert not set(NOT_OFFERED_MCC) & set(gen.popular(k=100))
+    assert not set(NOT_OFFERED_MCC) & set(gen.popular())
 
 
 def test_popular_categories_follow_the_number_of_buyers():
     """Меняется только порядок: набор категорий — те, что умеем предлагать."""
     gen = CandidateGenerator()
-    default = gen.popular(k=100)
-    assert default == list(POPULAR_FALLBACK)
+    default = gen.popular()
+    assert default == list(OFFERED_MCC)
 
-    bought = {"7011": 900, "5411": 800, "5942": 800, "4900": 5000, "5921": 5000}
+    bought = {"7011": 900, "5411": 800, "5942": 800, "6011": 5000, "5921": 5000}
     assert gen.set_buyers(bought) is True
-    ranked = gen.popular(k=100)
-    # Поровну — по порядку из кода; ЖКХ (4900) не предлагаем, алкоголь (5921) — никому.
+    ranked = gen.popular()
+    # Поровну — по порядку из кода; банкоматов (6011) нет в справочнике, алкоголь (5921) — никому.
     assert ranked[:3] == ["7011", "5411", "5942"]
     assert ranked[3:] == [m for m in default if m not in ("7011", "5411", "5942")]
-    assert gen.retrieve("new", k=2) == ["7011", "5411"]
     assert gen.set_buyers(bought) is False  # то же самое — не изменение
 
     assert gen.set_buyers({}) is True  # ETL ещё не считал
-    assert gen.popular(k=100) == default
+    assert gen.popular() == default
+
+
+def test_a_new_customer_is_a_candidate_for_every_category(tmp_path):
+    """О клиенте ничего не известно — отсекать категории не по чему: предел ``k`` спрятал бы
+    от всех новых клиентов кампании в остальных."""
+    gen = CandidateGenerator()
+    assert len(OFFERED_MCC) == 47
+    assert gen.retrieve("new", k=20) == list(OFFERED_MCC)  # модели отбора ещё нет
+
+    _write_artifacts(tmp_path, ["u1"], list(OFFERED_MCC))
+    gen._load_from_dir(tmp_path)
+    assert gen.retrieve("new", k=20) == list(OFFERED_MCC)  # есть, но без этого клиента
+    assert len(gen.retrieve("u1", k=20)) == 20  # известному — ближайшие
 
 
 async def test_unread_popularity_keeps_the_order():

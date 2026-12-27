@@ -410,13 +410,13 @@ async def _recommend(
 
     # ---- 1. Retrieval ------------------------------------------------
     # B30: без признаков — cold-start, а не 404 (mobile_api считал 404
-    # отказом, и пять новых клиентов открывали breaker для всех): популярные
-    # MCC по убыванию популярности. Модель не вызывается — нулевые признаки
+    # отказом, и пять новых клиентов открывали breaker для всех): все
+    # предлагаемые MCC по убыванию популярности. Модель не вызывается — нулевые признаки
     # («recency 0 дней») завысили бы score; score — базовая вероятность.
     if cold_start:
         log.info("cold_start", user_id=user_id)
         features = {}
-        candidates = state.candidate_gen.popular(k=settings.candidate_top_k)
+        candidates = state.candidate_gen.popular()
     else:
         candidates = state.candidate_gen.retrieve(user_id, k=settings.candidate_top_k)
     if not candidates:
@@ -471,7 +471,7 @@ async def _recommend(
         candidates,
         proba,
         campaigns,
-        state.candidate_gen.popular(k=settings.candidate_top_k),
+        state.candidate_gen.popular(),
     )
 
     accepted: list[RecommendationItem] = []

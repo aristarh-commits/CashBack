@@ -386,6 +386,23 @@ test('визард кампании берёт MCC-категории из сп�
   await page.getByRole('button', { name: /Далее/ }).click();     // → категории
   await expect(page.getByText('Книги')).toBeVisible();       // MCC 5942 из reference API
   await expect(page.getByText('MCC 5942')).toBeVisible();
+
+  // Сразу — 12 ходовых; остальные находит поиск, выбранная остаётся на виду.
+  const tiles = page.getByText(/^MCC \d{4}$/);
+  await expect(tiles).toHaveCount(12);
+  await expect(page.getByText('Стоматология')).toBeHidden();
+  const search = page.getByPlaceholder(/Поиск по названию/);
+  await search.fill('стомат');
+  await expect(tiles).toHaveText(['MCC 8021']);
+  await page.getByText('MCC 8021').click();
+  await search.fill('нет такой');
+  await expect(page.getByText('Ничего не найдено')).toBeVisible();
+  await search.fill('');
+  await expect(tiles).toHaveCount(13);
+  await expect(page.getByText('MCC 8021')).toBeVisible();
+  await page.getByRole('button', { name: 'Показать все категории (47)' }).click();
+  await expect(tiles).toHaveCount(47);
+  await expect(page.getByRole('button', { name: /Показать все категории/ })).toBeHidden();
   // закрываем визард, чтобы модалка не перехватывала клики следующих тестов
   await page.locator('button:has-text("×")').first().click();
   await expect(page.getByText(/Шаг \d из 5/)).toBeHidden();

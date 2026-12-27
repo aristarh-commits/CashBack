@@ -6,6 +6,10 @@ import {
   Clapperboard, Hammer, Sparkles, Sandwich, BookOpen, Megaphone, Users, Banknote, Target,
   CircleCheck, CreditCard, Wallet, Trophy, TrendingUp, TriangleAlert,
   ShieldCheck, ChartColumn, Zap, Hourglass, Rocket, Tag, Inbox, Smartphone,
+  ShoppingBasket, Croissant, CarTaxiFront, Baby, Refrigerator, Sofa, Package, Phone, HousePlug,
+  ArrowLeftRight, PawPrint, ToyBrick, Gift, Palette, Camera, Scissors, WashingMachine, Wrench,
+  Car, Plane, Stethoscope, Smile, Hospital, HeartPulse, GraduationCap, Briefcase,
+  HeartHandshake, Gem,
   type LucideIcon,
 } from "lucide-react";
 
@@ -15,6 +19,14 @@ const REGISTRY: Record<string, LucideIcon> = {
   "store": Store, "hotel": Hotel, "bus": Bus, "laptop": Laptop, "shirt": Shirt,
   "clapperboard": Clapperboard, "hammer": Hammer, "sparkles": Sparkles,
   "sandwich": Sandwich, "book-open": BookOpen,
+  "shopping-basket": ShoppingBasket, "croissant": Croissant, "car-taxi-front": CarTaxiFront,
+  "baby": Baby, "refrigerator": Refrigerator, "sofa": Sofa, "package": Package, "phone": Phone,
+  "house-plug": HousePlug, "arrow-left-right": ArrowLeftRight, "paw-print": PawPrint,
+  "toy-brick": ToyBrick, "gift": Gift, "palette": Palette, "camera": Camera,
+  "scissors": Scissors, "washing-machine": WashingMachine, "wrench": Wrench, "car": Car,
+  "plane": Plane, "stethoscope": Stethoscope, "smile": Smile, "hospital": Hospital,
+  "heart-pulse": HeartPulse, "graduation-cap": GraduationCap, "briefcase": Briefcase,
+  "heart-handshake": HeartHandshake, "gem": Gem,
   // KPI / инсайты / интро
   "megaphone": Megaphone, "users": Users, "banknote": Banknote, "target": Target,
   "circle-check": CircleCheck, "credit-card": CreditCard, "wallet": Wallet,
