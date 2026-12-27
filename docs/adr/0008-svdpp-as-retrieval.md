@@ -40,7 +40,8 @@ for SVD++ (the implicit-feedback variant). Implementation:
 
 At inference time (`services/recommendation_api/app/candidate_gen.py`):
 
-* lookup the user's embedding by id (cold start → top-20 popular MCC);
+* lookup the user's embedding by id (cold start → every offered MCC, the most
+  popular first);
 * `faiss.normalize_L2(user_vec)` + `index.search(user_vec, k=20)`;
 * return the top-k `mcc_code`s for the LightGBM ranker.
 
@@ -49,7 +50,9 @@ At inference time (`services/recommendation_api/app/candidate_gen.py`):
 * + Reduces ranker workload from 50+ candidates to top-20.
 * + FAISS lookup is sub-millisecond — adds noise-floor latency.
 * + Embedding files are tiny (10 k users × 64 floats = 2.5 MB).
-* − Cold-start users bypass retrieval entirely (popular fallback).
+* − Cold-start users bypass retrieval entirely: they are candidates for all 47
+  offered categories, ordered by popularity. A cut to the top 20 would hide the
+  campaigns in the other categories from every new customer.
   Acceptable in v1; future-work: blend popularity + content features.
 * − When the top-50 MCC list changes, we must retrain — this is
   hardcoded by chapter 3.1 listing 3.6 and matches the

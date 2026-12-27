@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from app.api.events import SseTokenResponse
 from app.journal import ACTIONS, FIELDS, GROUPS
+from app.reference_data import MCC_CATEGORIES
 from app.schemas import (
     ABExperimentResponse,
     ABResults,
@@ -135,7 +136,7 @@ def test_reference_segments_match_segment_ref(stub):
 
 
 def test_reference_mcc_match_mcc_category_ref(stub):
-    assert len(stub.MCC_REF) == 12
+    assert stub.MCC_REF == MCC_CATEGORIES
     for payload in stub.MCC_REF:
         MccCategoryRef.model_validate(payload)
 

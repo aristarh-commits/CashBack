@@ -61,7 +61,7 @@ async def rec_app(campaigns):
     st.db_engine = db
     st.feature_store = FeatureStoreClient(redis_client=redis, ch_client=None)
     st.candidate_gen = SimpleNamespace(
-        retrieve=lambda user_id, k: list(CANDIDATES), popular=lambda k: list(POPULAR)[:k]
+        retrieve=lambda user_id, k: list(CANDIDATES), popular=lambda: list(POPULAR)
     )
     st.model_watcher = SimpleNamespace(
         version="7",

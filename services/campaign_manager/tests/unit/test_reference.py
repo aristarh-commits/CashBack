@@ -87,13 +87,14 @@ async def test_segments_endpoint_caches_within_ttl():
 @pytest.mark.asyncio
 async def test_mcc_categories_catalog():
     cats = await get_mcc_categories()
-    assert len(cats) == 12
+    assert len(cats) == 47
     codes = [c.code for c in cats]
-    assert len(set(codes)) == 12  # уникальные коды
+    assert len(set(codes)) == 47  # уникальные коды
+    assert len({c.name for c in cats}) == 47  # и названия: по ним выбирают в мастере
     assert all(len(c.code) == 4 for c in cats)  # MCC — 4 цифры
     # иконки заданы именами (Lucide), не emoji
     for c in cats:
-        assert c.icon.isascii() and "-" in c.icon or c.icon.isalpha()
+        assert c.icon.isascii() and c.icon.replace("-", "").isalpha()
         assert c.name
 
 

@@ -35,7 +35,9 @@ export const PERMISSIONS: Record<UserRecord["role"], Record<string, boolean>> = 
   support:  { dashboard: false, campaigns_view: false, campaigns_create: false, campaigns_edit: false, campaigns_approve: false, campaigns_delete: false, analytics: false, customers: true,  payouts: false, users: false },
 };
 
-// Иконки — имена Lucide (фаза 27), совпадают с reference_data.py.
+// Копия справочника reference_data.py: коды, названия, иконки (имена Lucide) и
+// порядок — первые 12 мастер кампаний показывает сразу. Совпадение держит
+// test_reference_mcc_vocabulary (campaign_manager).
 export const MCC_CATEGORIES = [
   { code: "5411", name: "Супермаркеты", icon: "shopping-cart" },
   { code: "5912", name: "Аптеки", icon: "pill" },
@@ -49,6 +51,41 @@ export const MCC_CATEGORIES = [
   { code: "7832", name: "Кинотеатры", icon: "clapperboard" },
   { code: "5814", name: "Фастфуд", icon: "sandwich" },
   { code: "5942", name: "Книги", icon: "book-open" },
+  { code: "5499", name: "Бакалея", icon: "shopping-basket" },
+  { code: "5462", name: "Пекарни", icon: "croissant" },
+  { code: "4121", name: "Такси", icon: "car-taxi-front" },
+  { code: "5611", name: "Мужская одежда", icon: "shirt" },
+  { code: "5621", name: "Женская одежда", icon: "shirt" },
+  { code: "5641", name: "Детская одежда", icon: "baby" },
+  { code: "5691", name: "Магазины одежды", icon: "shirt" },
+  { code: "5722", name: "Бытовая техника", icon: "refrigerator" },
+  { code: "5712", name: "Мебель", icon: "sofa" },
+  { code: "5200", name: "Товары для дома", icon: "hammer" },
+  { code: "5331", name: "Универсамы", icon: "store" },
+  { code: "5300", name: "Оптовые клубы", icon: "package" },
+  { code: "4814", name: "Связь", icon: "phone" },
+  { code: "4900", name: "ЖКХ", icon: "house-plug" },
+  { code: "4829", name: "Денежные переводы", icon: "arrow-left-right" },
+  { code: "5995", name: "Зоотовары", icon: "paw-print" },
+  { code: "5945", name: "Игрушки и хобби", icon: "toy-brick" },
+  { code: "5947", name: "Подарки", icon: "gift" },
+  { code: "5970", name: "Товары для творчества", icon: "palette" },
+  { code: "5946", name: "Фототовары", icon: "camera" },
+  { code: "7230", name: "Салоны красоты", icon: "scissors" },
+  { code: "7211", name: "Прачечные", icon: "washing-machine" },
+  { code: "7299", name: "Бытовые услуги", icon: "wrench" },
+  { code: "7538", name: "Автосервис", icon: "wrench" },
+  { code: "5599", name: "Автотовары", icon: "car" },
+  { code: "4131", name: "Автобусы", icon: "bus" },
+  { code: "4511", name: "Авиабилеты", icon: "plane" },
+  { code: "8011", name: "Врачи", icon: "stethoscope" },
+  { code: "8021", name: "Стоматология", icon: "smile" },
+  { code: "8062", name: "Больницы", icon: "hospital" },
+  { code: "8099", name: "Медуслуги", icon: "heart-pulse" },
+  { code: "8211", name: "Образование", icon: "graduation-cap" },
+  { code: "8999", name: "Профуслуги", icon: "briefcase" },
+  { code: "8398", name: "Благотворительность", icon: "heart-handshake" },
+  { code: "5933", name: "Ломбарды", icon: "gem" },
 ];
 
 export const SEGMENTS = [

@@ -67,7 +67,7 @@ MODEL_NAME = "it_cashback_ranker"
 FEATURE_COLUMNS = ["recency_days", "frequency_total", "monetary_total", "mcc_code_int"]
 FEATURES = {"recency_days": 2, "frequency_total": 30, "monetary_total": 50000.0, "segment_id": 5}
 # MCC общих кампаний (без таргетинга): их видит каждый клиент с согласием.
-# Остальные кандидаты (популярный fallback, 20 MCC) — без кампании и до BRE
+# Остальные кандидаты (новому клиенту — все 47 MCC) — без кампании и до BRE
 # не доходят, кроме MCC сценариев stage C ниже (свои сегменты клиентов).
 CAMPAIGN_MCCS = ("5411", "5812", "5541")
 ALL_CHANNELS = ["ONLINE", "POS", "MOBILE"]
@@ -888,7 +888,7 @@ async def test_per_category_minimum(stack, client):
 async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     """B30: клиента нет в feature store (ни Redis, ни ClickHouse) — боевая
     выдача отдаёт популярные категории, explain — 404 (объяснять нечего)."""
-    from app.candidate_gen import POPULAR_FALLBACK
+    from app.candidate_gen import OFFERED_MCC
 
     unknown = await _seed_user(stack, with_features=False)  # клиент есть, ETL ещё не был
     resp = await _call(client, f"/recommendations/{unknown}?top_k=20", MOBILE)
@@ -899,7 +899,7 @@ async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     # и согласие — из Postgres); порядок — популярности, не модели.
     mccs = [it["mcc_code"] for it in body["recommendations"]]
     assert sorted(mccs) == sorted(CAMPAIGN_MCCS)
-    assert mccs == [m for m in POPULAR_FALLBACK if m in CAMPAIGN_MCCS]
+    assert mccs == [m for m in OFFERED_MCC if m in CAMPAIGN_MCCS]
     assert all(
         it["top_factors"] == {} and it["recommendation_id"] for it in body["recommendations"]
     )
@@ -910,9 +910,35 @@ async def test_unknown_user_gets_cold_start_and_explain_404(stack, client):
     assert "feature store" in resp.json()["detail"]
 
 
+async def test_new_customers_see_campaigns_in_every_category(stack, client):
+    """Кампании в редких категориях раньше не видел ни один новый клиент: кандидатов было 19."""
+    from app.candidate_gen import OFFERED_MCC
+    from sqlalchemy import text
+
+    unknown = await _seed_user(stack, with_features=False)
+    rare = OFFERED_MCC[-3:]
+    async with stack["engine"].begin() as conn:
+        # По кампании на категорию: одну и ту же клиенту дважды не покажут (R3).
+        campaigns = {mcc: await _insert_campaign(conn, {mcc: None}) for mcc in rare}
+    try:
+        resp = await _call(client, f"/recommendations/{unknown}?top_k=20", MOBILE)
+        assert resp.status_code == 200, resp.text
+        shown = {it["mcc_code"]: it["campaign_id"] for it in resp.json()["recommendations"]}
+    finally:
+        async with stack["engine"].begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE cashback_campaigns SET status = 'COMPLETED' WHERE campaign_id = ANY(:ids)"
+                ),
+                {"ids": list(campaigns.values())},
+            )
+    assert campaigns.items() <= shown.items()
+    assert set(shown) == {*CAMPAIGN_MCCS, *rare}
+
+
 async def test_new_customers_see_first_what_the_bank_customers_buy(stack, client):
     """Порядок считает ночной ETL (category_popularity), сервис подхватывает его сам."""
-    from app.candidate_gen import POPULAR_FALLBACK
+    from app.candidate_gen import OFFERED_MCC
     from sqlalchemy import text
 
     unknown = await _seed_user(stack, with_features=False)
@@ -933,12 +959,12 @@ async def test_new_customers_see_first_what_the_bank_customers_buy(stack, client
 
     async def _until_order(expected: list[str]) -> None:
         for _ in range(50):
-            if stack["app"].state.candidate_gen.popular(100)[: len(expected)] == expected:
+            if stack["app"].state.candidate_gen.popular()[: len(expected)] == expected:
                 return
             await asyncio.sleep(0.1)
-        raise AssertionError(stack["app"].state.candidate_gen.popular(100))
+        raise AssertionError(stack["app"].state.candidate_gen.popular())
 
-    offered = [m for m in POPULAR_FALLBACK if m in CAMPAIGN_MCCS]
+    offered = [m for m in OFFERED_MCC if m in CAMPAIGN_MCCS]
     ranked = offered[::-1]
     try:
         await _set([{"mcc": m, "n": 100 - i} for i, m in enumerate(ranked)])
@@ -946,7 +972,7 @@ async def test_new_customers_see_first_what_the_bank_customers_buy(stack, client
         assert await _order() == ranked
     finally:
         await _set([])
-        await _until_order(list(POPULAR_FALLBACK))
+        await _until_order(list(OFFERED_MCC))
 
 
 async def test_history_of_offers_tells_a_missing_model_from_the_first_launch(stack, user_id):

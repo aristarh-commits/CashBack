@@ -116,9 +116,10 @@ ACCRUAL_TIMEOUT_S = float(os.getenv("E2E_ACCRUAL_TIMEOUT_S", "30"))
 # before the test needs up to that long to be loaded.
 READY_TIMEOUT_S = float(os.getenv("E2E_READY_TIMEOUT_S", "120"))
 
-# Cold-start users get recommendation_api's POPULAR_FALLBACK candidates
-# (app/candidate_gen.py). The test campaign covers all of them. rec_api joins
-# each candidate to its best eligible campaign (eligible_campaigns order:
+# Cold-start users are candidates for every offered category (OFFERED_MCC in
+# recommendation_api's app/candidate_gen.py), the most popular first. The test
+# campaign covers those people buy in most; the seeded campaigns have few of the
+# others. rec_api joins each candidate to its best eligible campaign (eligible_campaigns order:
 # rate, then the later start): the test campaign starts later than the seeded
 # ones, so it wins every MCC except those where a seeded campaign pays more
 # than 5 % (5812, 5912, 7011 — when it targets the user's segment). The other

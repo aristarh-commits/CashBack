@@ -61,19 +61,9 @@ export function segmentIdsFromBuckets(buckets: string[], original?: number[] | n
   return [...new Set(out)].sort((a, b) => a - b);
 }
 
-// ── MCC-справочник (расширяет mockData категориями сидера) ──────────────────
-const EXTRA_MCC: Record<string, string> = {
-  '5732': 'Электроника',
-  '5651': 'Одежда',
-  '5411': 'Супермаркеты',
-};
-
+// ── MCC-справочник ──────────────────────────────────────────────────────────
 export function mccName(code: string): string {
-  return (
-    MCC_CATEGORIES.find(m => m.code === code)?.name ||
-    EXTRA_MCC[code] ||
-    `MCC ${code}`
-  );
+  return MCC_CATEGORIES.find(m => m.code === code)?.name || `MCC ${code}`;
 }
 
 // ── Справочники live-режима (фаза 21) ───────────────────────────────────────
