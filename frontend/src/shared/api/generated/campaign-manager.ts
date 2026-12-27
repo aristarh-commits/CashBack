@@ -891,6 +891,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Staff Journal */
+        get: operations["staff_journal_journal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -2709,6 +2726,54 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** StaffActionItem */
+        StaffActionItem: {
+            /** Action */
+            action: string;
+            /** Action Id */
+            action_id: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Changes */
+            changes: components["schemas"]["StaffChange"][];
+            /** Email */
+            email: string;
+            /** Name */
+            name?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Target */
+            target?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * StaffChange
+         * @description Поле, которое изменило действие; ``was`` = null — раньше значения не было.
+         */
+        StaffChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "text" | "role" | "flag" | "money" | "percent" | "share" | "moment" | "list" | "segments" | "categories" | "opaque";
+            /** Label */
+            label: string;
+            /** Now */
+            now?: unknown;
+            /** Was */
+            was?: unknown;
+        };
+        /** StaffJournal */
+        StaffJournal: {
+            /** Actions */
+            actions: components["schemas"]["StaffActionItem"][];
+            /** More */
+            more: boolean;
+        };
         /** StatusActionResponse */
         StatusActionResponse: {
             /** Action */
@@ -4434,6 +4499,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    staff_journal_journal_get: {
+        parameters: {
+            query?: {
+                group?: ("staff" | "campaigns" | "money" | "customers" | "sessions") | null;
+                /** @description employee, campaign, customer number */
+                search?: string;
+                /** @description action_id to continue from */
+                before?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaffJournal"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

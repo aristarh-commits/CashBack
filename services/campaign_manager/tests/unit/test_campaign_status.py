@@ -21,7 +21,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.sql.dml import Update
 
-from tests.unit.fakes import ScriptedSession, sql
+from tests.unit.fakes import EMPLOYEE, ScriptedSession, journaled, sql
 
 NOW = datetime.now(UTC)
 
@@ -31,6 +31,7 @@ def _row(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         campaign_id=uuid.uuid4(),
+        name="Продукты 5%",
         status=status,
         start_date=start,
         end_date=end,
@@ -40,7 +41,8 @@ def _row(
 
 def _patch(row, action: str, *replies):
     session = ScriptedSession(*replies, rows={row.campaign_id: row})
-    return session, patch_status(row.campaign_id, action=action, session=session)
+    call = patch_status(row.campaign_id, action=action, current=EMPLOYEE, session=session)
+    return session, call
 
 
 class _PgError(Exception):
@@ -63,15 +65,15 @@ GUARD = "campaign status transition COMPLETED -> ACTIVE is not allowed"
 
 # ── compare-and-set ───────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
-    ("status", "action", "new"),
+    ("status", "action", "new", "entry"),
     [
-        ("ACTIVE", "pause", "PAUSED"),
-        ("ACTIVE", "complete", "COMPLETED"),
-        ("PAUSED", "activate", "ACTIVE"),
-        ("PAUSED", "complete", "COMPLETED"),
+        ("ACTIVE", "pause", "PAUSED", "campaign.paused"),
+        ("ACTIVE", "complete", "COMPLETED", "campaign.completed"),
+        ("PAUSED", "activate", "ACTIVE", "campaign.resumed"),
+        ("PAUSED", "complete", "COMPLETED", "campaign.completed"),
     ],
 )
-async def test_update_is_conditional_on_the_status_that_was_read(status, action, new):
+async def test_update_is_conditional_on_the_status_that_was_read(status, action, new, entry):
     row = _row(status)
     session, call = _patch(row, action, SimpleNamespace(starts_in_future=False))
     resp = await call
@@ -83,7 +85,7 @@ async def test_update_is_conditional_on_the_status_that_was_read(status, action,
     assert "cashback_campaigns.archived_at IS NULL" in where
     # activate ещё и не после end_date — по часам БД, в том же UPDATE
     assert ("cashback_campaigns.end_date > now()" in where) == (new == "ACTIVE")
-    assert session.commits == 1
+    assert (session.commits, journaled(session)) == (1, [entry])
 
 
 async def test_status_changed_concurrently_is_409_not_a_revival():
@@ -96,6 +98,7 @@ async def test_status_changed_concurrently_is_409_not_a_revival():
     assert exc.value.status_code == 409
     assert "changed concurrently" in exc.value.detail
     assert session.commits == 0 and session.rollbacks == 1
+    assert journaled(session) == []
 
 
 async def test_status_guard_trigger_rejection_is_409():
@@ -186,7 +189,7 @@ async def test_draft_is_not_launched_by_one_person():
 async def test_missing_campaign_is_404():
     session = ScriptedSession()
     with pytest.raises(HTTPException) as exc:
-        await patch_status(uuid.uuid4(), action="pause", session=session)
+        await patch_status(uuid.uuid4(), action="pause", current=EMPLOYEE, session=session)
     assert exc.value.status_code == 404
 
 

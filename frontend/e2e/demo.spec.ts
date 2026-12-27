@@ -281,6 +281,14 @@ test('выплаты: в демо показаны, но не выполняют
   await expect(page.getByTestId('payout-registers').locator('tr', { hasText: '№ 2' })).toContainText('Зачислено');
 });
 
+test('журнал: в демо — примеры действий, фильтр работает', async () => {
+  await page.locator('aside >> text=Журнал').first().click();
+  const rows = page.locator('tbody tr');
+  await expect(rows).toHaveCount(5);
+  await page.getByLabel('Действия').selectOption('Учётки и права');
+  await expect(rows).toHaveText([/Права роли изменены.*Аналитик/, /Учётка создана.*Иван Петров/]);
+});
+
 test('клиенты: в демо один клиент, поддержка видит только его карточку', async () => {
   await page.locator('header').getByText('Аристарх').click();
   await page.getByText('Елена Морозова').first().click();

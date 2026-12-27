@@ -35,6 +35,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.config import get_settings
 from app.db import get_session_dep
 from app.payout_calendar import month_start, next_month
@@ -203,6 +204,19 @@ async def _read(session: AsyncSession, register_id: int) -> PayoutRegister:
     return _register(found)
 
 
+def _record(
+    session: AsyncSession, user: AuthUser, what: str, register: PayoutRegister, **facts: Any
+) -> None:
+    journal.record(
+        session,
+        user,
+        f"payout.{what}",
+        f"№ {register.register_id}",
+        target_id=register.register_id,
+        changes=journal.diff({}, facts),
+    )
+
+
 async def _close(session: AsyncSession, register_id: int, outcome: str, user: AuthUser) -> None:
     """Закрывает реестр один сотрудник: второй дождётся первого и получит 409."""
     closed = await session.execute(
@@ -254,8 +268,9 @@ async def create_register(
     if not (await session.execute(_SUM_UP_SQL, {"id": register_id})).scalar_one():
         await session.rollback()
         raise HTTPException(status_code=409, detail="nothing to pay yet")
-    await session.commit()
     register = await _read(session, register_id)
+    _record(session, user, "created", register, clients=register.customers, amount=register.amount)
+    await session.commit()
     log.info(
         "payout_register_created",
         register_id=register_id,
@@ -286,6 +301,8 @@ async def register_file(
     writer.writerow(("customer", "amount", "currency"))
     rows = await session.execute(_FILE_SQL, {"id": register_id})
     writer.writerows((row.customer, row.amount, CURRENCY) for row in rows)
+    _record(session, user, "downloaded", register)
+    await session.commit()
     log.info("payout_file_downloaded", register_id=register_id, by=user.user_id)
     return Response(
         out.getvalue(),
@@ -313,8 +330,16 @@ async def confirm_register(
     await session.execute(_CREDIT_SQL, which)
     await session.execute(_PAID_SQL, {"id": register_id})
     await session.execute(_REFUSED_SQL, which)
-    await session.commit()
     register = await _read(session, register_id)
+    _record(
+        session,
+        user,
+        "confirmed",
+        register,
+        amount=register.amount - register.refused_amount,
+        not_credited=register.refused_customers or None,
+    )
+    await session.commit()
     log.info(
         "payout_register_confirmed",
         register_id=register_id,
@@ -333,6 +358,8 @@ async def cancel_register(
 ) -> PayoutRegister:
     await _close(session, register_id, "CANCELLED", user)
     await session.execute(_DROP_LINES_SQL, {"id": register_id})
+    register = await _read(session, register_id)
+    _record(session, user, "cancelled", register)
     await session.commit()
     log.info("payout_register_cancelled", register_id=register_id, by=user.user_id)
-    return await _read(session, register_id)
+    return register

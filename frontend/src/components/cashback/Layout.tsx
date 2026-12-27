@@ -112,6 +112,17 @@ function NavIconPayouts({ active }: NavIconProps) {
   );
 }
 
+function NavIconJournal({ active }: NavIconProps) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none"
+         stroke={active ? "oklch(0.65 0.18 230)" : "currentColor"} strokeWidth="1.6"
+         strokeLinecap="round" strokeLinejoin="round" opacity={active ? 1 : 0.6}>
+      <path d="M4 2h9a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 13 16H4z"/>
+      <path d="M2.5 5.5H4M2.5 9H4M2.5 12.5H4M7 6h4.5M7 9h4.5M7 12h2.5"/>
+    </svg>
+  );
+}
+
 // ── Nav items by role ─────────────────────────────────────────────────────────
 interface NavItem {
   id: string; label: string; icon: (p: NavIconProps) => ReactNode; perms: string[]; adminOnly?: boolean;
@@ -129,6 +140,8 @@ const NAV_ITEMS: NavItem[] = [
   // Роль, а не право: действия начисляют деньги, и делегировать их нельзя.
   { id: "operations",     label: "Операции",        icon: NavIconOperations,   perms: [], adminOnly: true },
   { id: "users",          label: "Пользователи",    icon: NavIconUsers,        perms: ["users"] },
+  // Тоже роль: журнал показывает и тех, кому делегировано управление учётками.
+  { id: "journal",        label: "Журнал",          icon: NavIconJournal,      perms: [], adminOnly: true },
 ];
 
 // ── Sidebar ───────────────────────────────────────────────────────────────────

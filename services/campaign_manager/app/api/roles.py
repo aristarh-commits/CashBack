@@ -21,6 +21,7 @@ from sqlalchemy import bindparam, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.db import get_session_dep
 from app.models import RolePermission
 from app.rbac import PERMISSION_KEYS, effective_permissions, require_permission
@@ -94,6 +95,12 @@ async def update_permissions(
             detail=f"unknown permission keys: {sorted(unknown)}",
         )
 
+    # Под блокировкой: «было» в журнале — то, что заменил именно этот PATCH.
+    was = (
+        await session.execute(
+            select(RolePermission.permissions).where(RolePermission.role == role).with_for_update()
+        )
+    ).scalar_one_or_none()
     stored: dict[str, bool] = (
         await session.execute(
             _MERGE_PERMISSIONS,
@@ -105,6 +112,9 @@ async def update_permissions(
             },
         )
     ).scalar_one()
+    now = effective_permissions(role, stored)
+    if changes := journal.diff(effective_permissions(role, was), now):
+        journal.record(session, current, "role.updated", role, changes=changes)
     await session.commit()
     log.info("role_permissions_updated", role=role, by=current.email, patch=payload.permissions)
-    return effective_permissions(role, stored)
+    return now

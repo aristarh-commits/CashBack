@@ -526,7 +526,14 @@ r = json.load(sys.stdin); print(r["register_id"]) if r["status"] == "OPEN" else 
                          FROM cashback_accruals JOIN payout_register_lines USING (accrual_id)
                         WHERE register_id = $register")
     [ "${out% *}" = "${out#* }" ] || die "после зачисления выплачено ${out% *} из ${out#* }"
-    printf '   реестр № %s: выплачено %s\n' "$register" "${out% *}"
+    # Кто подтвердил, видно в журнале действий (миграция 036).
+    web -f -H "Authorization: Bearer $token" "$BASE/api/campaigns/journal?group=money" |
+        python3 -c 'import json, sys
+acted = [(a["action"], a["target"]) for a in json.load(sys.stdin)["actions"]]
+number = f"№ {sys.argv[1]}"
+sys.exit(0 if all((f"payout.{x}", number) in acted for x in ("created", "downloaded", "confirmed")) else 1)
+' "$register" || die "выплаты нет в журнале действий"
+    printf '   реестр № %s: выплачено %s, действия в журнале\n' "$register" "${out% *}"
 }
 
 # Потерянное начисление: по принятому офферу его больше нет, а покупка в

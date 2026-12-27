@@ -100,6 +100,9 @@ class Session:
         self.done.append((sql, params))
         return Rows(self.answers.get(sql, []))
 
+    def add(self, entry):
+        self.done.append((entry.action, entry))
+
     async def commit(self):
         self.done.append(("commit", None))
 
@@ -142,6 +145,9 @@ async def test_erasure_revokes_the_consent_in_the_same_transaction():
     assert order.index(customers._REVOKE_CONSENT_SQL) < order.index("commit") == len(order) - 1
     asked = dict(session.done)[customers._REQUEST_ERASURE_SQL]
     assert (asked["reason"], asked["email"]) == ("заявление 12", "admin@bank.ru")
+    # Журнал не обезличить, поэтому ни номера, ни причины в нём нет.
+    entry = dict(session.done)["customer.erasure_requested"]
+    assert (entry.target, entry.target_id, entry.note) == (None, str(UID), None)
 
 
 @pytest.mark.parametrize(
@@ -166,7 +172,8 @@ async def test_refused_erasure_changes_nothing(customer, number, created, code):
 async def test_waiting_erasure_can_be_cancelled_once():
     session = Session({customers._CANCEL_ERASURE_SQL: [WAITING["request_id"]]})
     response = await customers.cancel_erasure(UID, session=session, admin=ADMIN)
-    assert response.status_code == 204 and session.ran("commit") == [True]
+    assert response.status_code == 204
+    assert [step for step, _ in session.done][-2:] == ["customer.erasure_cancelled", "commit"]
     session = Session({})
     with pytest.raises(HTTPException) as exc:
         await customers.cancel_erasure(UID, session=session, admin=ADMIN)
@@ -210,6 +217,9 @@ async def test_card_translates_codes_and_searches_by_both_numbers():
     )
     card = await customers.customer_card(f" {UID} ", session=session, viewer=ADMIN)
     assert dict(session.done)[customers._CUSTOMER_SQL] == {"number": str(UID), "user_id": str(UID)}
+    viewed = dict(session.done)["customer.viewed"]
+    assert (viewed.actor_email, viewed.target, viewed.target_id) == (ADMIN.email, None, str(UID))
+    assert session.done[-1] == ("commit", None)
     assert (card.external_id, card.excluded_mcc) == ("77", ["5812"])
     assert card.erasure is not None and card.erasure.status == "WAITING"
     [shown] = card.refusals
@@ -224,3 +234,4 @@ async def test_unknown_customer_is_404():
         await customers.customer_card("нет такого", session=session, viewer=ADMIN)
     assert exc.value.status_code == 404
     assert dict(session.done)[customers._CUSTOMER_SQL]["user_id"] is None
+    assert session.ran("commit") == [False]

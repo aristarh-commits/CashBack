@@ -24,6 +24,7 @@ from app.api import (
     customers,
     events,
     health,
+    journal,
     ml_explain,
     ml_limits,
     operations,
@@ -206,6 +207,7 @@ def create_app() -> FastAPI:
     app.include_router(operations.router)
     app.include_router(customers.router)
     app.include_router(payouts.router)
+    app.include_router(journal.router)
     app.include_router(reference.router)
     app.include_router(ml_explain.router)
     app.include_router(roles.router)

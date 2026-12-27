@@ -18,7 +18,7 @@ from app.schemas import ABStrategy, ABVariantCreate
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from tests.unit.fakes import FakeResult
+from tests.unit.fakes import EMPLOYEE, FakeResult, journaled
 from tests.unit.test_reference_mcc_vocabulary import _assigned
 
 SERVICES = Path(__file__).resolve().parents[3]
@@ -58,6 +58,10 @@ class _Scripted:
     def __init__(self, exp, *answers):
         self.exp, self.answers = exp, list(answers)
         self.commits = 0
+        self.added: list = []
+
+    def add(self, obj):
+        self.added.append(obj)
 
     async def get(self, _model, _pk):
         return self.exp
@@ -108,15 +112,16 @@ def _variant(name: str = "a", strategy: str = "SVDRanker", params: dict | None =
 async def test_start_is_refused_with_a_reason(exp, variants, running, reason):
     session = _Scripted(_exp(**exp), variants, running)
     with pytest.raises(HTTPException) as refused:
-        await patch_experiment_status(session.exp.experiment_id, "start", session)
+        await patch_experiment_status(session.exp.experiment_id, "start", EMPLOYEE, session)
     assert refused.value.status_code == 409 and reason in refused.value.detail
     assert session.commits == 0 and session.exp.status != "ACTIVE"
 
 
 async def test_start_counts_from_the_launch():
     session = _Scripted(_exp(), [_variant()], [], [])  # варианты, идущий, ответ
-    await patch_experiment_status(session.exp.experiment_id, "start", session)
+    await patch_experiment_status(session.exp.experiment_id, "start", EMPLOYEE, session)
     assert (session.exp.status, session.commits) == ("ACTIVE", 1)
+    assert journaled(session) == ["experiment.started"]
     assert datetime.now(UTC) - session.exp.start_date < timedelta(minutes=1)
 
 

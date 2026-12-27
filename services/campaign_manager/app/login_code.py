@@ -31,6 +31,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.config import get_settings
 from app.db import make_engine, make_sessionmaker
 from app.models import AdminUser
@@ -129,6 +130,7 @@ async def _reset(email: str) -> bool:
                 return False
             forget(user)
             user.token_version += 1
+            journal.record(session, None, "user.code_reset", user.email, target_id=user.user_id)
             await session.commit()
             log.warning("login_code_reset", email=user.email, by="command")
             return True

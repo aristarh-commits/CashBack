@@ -27,9 +27,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.db import get_session_dep
 from app.models import MlLimit
 from app.rbac import require_permission
+from app.reference_data import SEGMENT_NAMES
 from app.schemas import MlLimitItem, MlLimitsResponse, MlLimitsUpdate
 from app.security import AuthUser, get_current_user, require_role
 
@@ -120,6 +122,15 @@ async def put_ml_limits(
             if row is None:
                 row = MlLimit(segment_bucket=item.segment_bucket)
                 session.add(row)
+            limit = item.model_dump(exclude={"segment_bucket"})
+            if changes := journal.diff({field: getattr(row, field) for field in limit}, limit):
+                journal.record(
+                    session,
+                    current,
+                    "limits.updated",
+                    SEGMENT_NAMES.get(item.segment_bucket, item.segment_bucket),
+                    changes=changes,
+                )
             row.min_rate = item.min_rate
             row.max_rate = item.max_rate
             row.daily_budget = item.daily_budget
@@ -133,6 +144,10 @@ async def put_ml_limits(
         if g is None:
             g = MlLimit(segment_bucket=GLOBAL_ROW, min_rate=0, max_rate=100, daily_budget=0)
             session.add(g)
+        # Строки или значения ещё нет — рекомендации включены (как в _load).
+        was = {"enabled": g.enabled is not False}
+        if changes := journal.diff(was, {"enabled": payload.global_enabled}):
+            journal.record(session, current, "limits.switched", changes=changes)
         g.enabled = payload.global_enabled
         g.updated_by = current.email
         g.updated_at = now

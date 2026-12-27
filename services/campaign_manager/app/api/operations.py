@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import journal
 from app.db import get_session_dep
 from app.schemas import (
     DeadLetter,
@@ -317,6 +318,13 @@ async def request_operations(
             ) from exc
         await session.execute(_FINISHED_SQL, {"ids": ids, "result": "возвращено в список"})
     requests = await _rows(session, _CREATED_SQL, ids=ids)
+    journal.record(
+        session,
+        user,
+        f"operation.{body.action}",
+        changes=journal.diff({}, {body.object: accepted}),
+        note=body.reason,
+    )
     await session.commit()
     log.info(
         "operations_requested",

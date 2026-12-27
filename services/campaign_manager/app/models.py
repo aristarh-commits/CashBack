@@ -16,12 +16,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Integer,
     Numeric,
     SmallInteger,
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
@@ -450,3 +452,20 @@ class ABEvent(Base):
         ForeignKey("recommendations.recommendation_id", ondelete="SET NULL"),
         nullable=True,
     )
+
+
+class StaffAction(Base):
+    """Журнал действий сотрудников (миграция 036, app/journal.py): строки только
+    добавляются."""
+
+    __tablename__ = "staff_actions"
+
+    action_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    actor_email: Mapped[str] = mapped_column(String(255))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    target_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    changes: Mapped[list[dict]] = mapped_column(JSONB)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

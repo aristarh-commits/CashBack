@@ -37,6 +37,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app import journal
 from app.db import get_session_dep
 from app.effects import load_effects
 from app.fsm import InvalidTransition, transition
@@ -124,6 +125,57 @@ def _add_categories(session: AsyncSession, campaign_id: uuid.UUID, draft: Campai
                 campaign_id=campaign_id, mcc_code=code, min_transaction_amount=amounts.get(code)
             )
         )
+
+
+# Условия, которые журнал называет при создании и удалении кампании.
+_SUMMARY = ("cashback_rate", "budget_total", "start_date", "end_date")
+_GONE = dict.fromkeys(_SUMMARY)
+_STATUS_ACTIONS = {"activate": "resumed", "pause": "paused", "complete": "completed"}
+
+
+def _summary(row: CashbackCampaign) -> dict[str, Any]:
+    return {field: getattr(row, field) for field in _SUMMARY}
+
+
+def _journal(
+    session: AsyncSession,
+    who: AuthUser,
+    what: str,
+    row: Any,
+    *,
+    changes: list[dict[str, Any]] | None = None,
+    note: str | None = None,
+) -> None:
+    """``row`` — кампания или строка ``RETURNING`` с её ``campaign_id`` и ``name``."""
+    journal.record(
+        session,
+        who,
+        f"campaign.{what}",
+        row.name,
+        target_id=row.campaign_id,
+        changes=changes,
+        note=note,
+    )
+
+
+def _draft_changes(
+    row: CashbackCampaign,
+    stored: dict[str, Decimal | None],
+    draft: CampaignCreate,
+    changed: set[str],
+) -> list[dict[str, Any]]:
+    """Что изменит PATCH: ``changed`` — поля, которые он прислал."""
+    plain = changed - {"mcc_codes", "min_tx_amounts", "rate_tiers"}
+    was = {field: getattr(row, field) for field in plain}
+    now = {field: getattr(draft, field) for field in plain}
+    if "rate_tiers" in changed:
+        was["rate_tiers"], now["rate_tiers"] = row.rate_tiers, _tiers_json(draft.rate_tiers)
+    if "mcc_codes" in changed:
+        was["mcc_codes"], now["mcc_codes"] = sorted(stored), sorted(draft.mcc_codes)
+    if "min_tx_amounts" in changed:
+        was["min_tx_amounts"] = {c: amount for c, amount in stored.items() if amount is not None}
+        now["min_tx_amounts"] = _effective_min(draft)
+    return journal.diff(was, now)
 
 
 def merged_draft(
@@ -355,6 +407,7 @@ async def create_campaign(
     )
     session.add(campaign)
     _add_categories(session, campaign.campaign_id, payload)
+    _journal(session, current, "created", campaign, changes=journal.diff({}, _summary(campaign)))
     await session.commit()
     names = await _names(session, campaign)
     return _to_response(campaign, payload.mcc_codes, _effective_min(payload), names)
@@ -523,10 +576,11 @@ async def get_campaign(
     return await load_campaign(session, campaign_id)
 
 
-@router.patch("/{campaign_id}", response_model=CampaignResponse, dependencies=[Depends(_can_edit)])
+@router.patch("/{campaign_id}", response_model=CampaignResponse)
 async def update_campaign(
     campaign_id: uuid.UUID,
     payload: CampaignUpdate,
+    current: AuthUser = Depends(_can_edit),
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignResponse:
     """Поля черновика. У запущенной кампании меняется только статус, а бюджет и
@@ -545,6 +599,9 @@ async def update_campaign(
     }
     draft = merged_draft(row, stored, payload)
     changed = payload.model_fields_set
+    changes = _draft_changes(row, stored, draft, changed)
+    if changes or row.submitted_at is not None:  # отправку правка отменяет и без изменений
+        _journal(session, current, "edited", row, changes=changes)
     for field in changed - {"mcc_codes", "min_tx_amounts", "rate_tiers"}:
         setattr(row, field, getattr(draft, field))
     if "rate_tiers" in changed:
@@ -559,11 +616,10 @@ async def update_campaign(
     return await load_campaign(session, campaign_id)
 
 
-@router.delete(
-    "/{campaign_id}", status_code=204, response_model=None, dependencies=[Depends(_can_delete)]
-)
+@router.delete("/{campaign_id}", status_code=204, response_model=None)
 async def delete_campaign(
     campaign_id: uuid.UUID,
+    current: AuthUser = Depends(_can_delete),
     session: AsyncSession = Depends(get_session_dep),
 ):
     """Удалить кампанию (право ``campaigns_delete``) — только черновик без
@@ -575,14 +631,10 @@ async def delete_campaign(
     Статус и история проверяются под блокировкой строки кампании; FK
     ON DELETE RESTRICT (миграция 009) — страховка, если история появилась
     в обход этой проверки."""
-    status_ = (
-        await session.execute(
-            select(CashbackCampaign.status)
-            .where(CashbackCampaign.campaign_id == campaign_id)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if status_ is None:
+    row = await session.get(
+        CashbackCampaign, campaign_id, with_for_update=True, populate_existing=True
+    )
+    if row is None:
         raise HTTPException(status_code=404, detail="campaign not found")
     has_history = (
         await session.execute(
@@ -594,9 +646,11 @@ async def delete_campaign(
             )
         )
     ).scalar_one()
-    if str(status_) != "DRAFT" or has_history:
+    if str(row.status) != "DRAFT" or has_history:
         await session.rollback()
         raise HTTPException(status_code=409, detail=_HAS_HISTORY)
+    # Кампании больше не будет — её условия остаются в журнале.
+    _journal(session, current, "deleted", row, changes=journal.diff(_summary(row), _GONE))
     try:
         await session.execute(
             delete(CashbackCampaign).where(CashbackCampaign.campaign_id == campaign_id)
@@ -605,15 +659,14 @@ async def delete_campaign(
     except IntegrityError as exc:  # FK RESTRICT: история всё-таки есть
         await session.rollback()
         raise HTTPException(status_code=409, detail=_HAS_HISTORY) from exc
-    log.info("campaign_deleted", campaign_id=str(campaign_id))
+    log.info("campaign_deleted", campaign_id=str(campaign_id), by=current.email)
     return None
 
 
-@router.post(
-    "/{campaign_id}/archive", response_model=CampaignResponse, dependencies=[Depends(_can_delete)]
-)
+@router.post("/{campaign_id}/archive", response_model=CampaignResponse)
 async def archive_campaign(
     campaign_id: uuid.UUID,
+    current: AuthUser = Depends(_can_delete),
     session: AsyncSession = Depends(get_session_dep),
 ) -> CampaignResponse:
     """Отправить в архив PAUSED или COMPLETED кампанию (B24).
@@ -632,7 +685,11 @@ async def archive_campaign(
                 CashbackCampaign.status.in_(("PAUSED", "COMPLETED")),
             )
             .values(archived_at=func.coalesce(CashbackCampaign.archived_at, func.now()))
-            .returning(CashbackCampaign.campaign_id)
+            .returning(
+                CashbackCampaign.campaign_id,
+                CashbackCampaign.name,
+                (CashbackCampaign.archived_at == func.now()).label("just_now"),
+            )
             .execution_options(synchronize_session=False)
         )
     ).first()
@@ -647,8 +704,10 @@ async def archive_campaign(
                 detail="a DRAFT campaign is not archived — delete it instead",
             )
         raise HTTPException(status_code=409, detail="pause or complete the campaign first")
+    if archived.just_now:
+        _journal(session, current, "archived", archived)
     await session.commit()
-    log.info("campaign_archived", campaign_id=str(campaign_id))
+    log.info("campaign_archived", campaign_id=str(campaign_id), by=current.email)
     return await load_campaign(session, campaign_id)
 
 
@@ -668,6 +727,7 @@ async def submit_campaign(
     row.submitted_by = uuid.UUID(current.user_id)
     row.submitted_at = datetime.now(UTC)
     row.return_reason = None
+    _journal(session, current, "submitted", row)
     await session.commit()
     log.info("campaign_submitted", campaign_id=str(campaign_id), by=current.email)
     return await load_campaign(session, campaign_id)
@@ -695,6 +755,7 @@ async def approve_campaign(
     row.status = transition("DRAFT", "activate")
     row.approved_by, row.approved_at = me, now
     starts_in_future = aware(row.start_date) > now
+    _journal(session, current, "launched", row)
     await session.commit()
     log.info("campaign_approved", campaign_id=str(campaign_id), by=current.email)
     return StatusActionResponse(
@@ -717,17 +778,17 @@ async def return_campaign(
     row = await _locked_submission(session, campaign_id, payload.submitted_at)
     row.submitted_by = row.submitted_at = None
     row.return_reason = payload.reason
+    _journal(session, current, "returned", row, note=payload.reason)
     await session.commit()
     log.info("campaign_returned", campaign_id=str(campaign_id), by=current.email)
     return await load_campaign(session, campaign_id)
 
 
-@router.patch(
-    "/{campaign_id}/status", response_model=StatusActionResponse, dependencies=[Depends(_can_edit)]
-)
+@router.patch("/{campaign_id}/status", response_model=StatusActionResponse)
 async def patch_status(
     campaign_id: uuid.UUID,
     action: str = Query(..., pattern="^(activate|pause|complete)$"),
+    current: AuthUser = Depends(_can_edit),
     session: AsyncSession = Depends(get_session_dep),
 ) -> StatusActionResponse:
     """Сменить статус по FSM — compare-and-set (B38).
@@ -782,6 +843,7 @@ async def patch_status(
             detail=f"campaign changed concurrently (expected status {previous}) "
             "— reload and retry",
         )
+    _journal(session, current, _STATUS_ACTIONS[action], row)
     await session.commit()
     return StatusActionResponse(
         campaign_id=campaign_id,

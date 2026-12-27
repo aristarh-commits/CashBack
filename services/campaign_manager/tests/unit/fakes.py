@@ -6,9 +6,20 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import sqlalchemy as sa
+from app.models import StaffAction
+from app.security import AuthUser
 from redis.exceptions import ResponseError
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.selectable import Select
+
+EMPLOYEE = AuthUser(
+    user_id="00000000-0000-0000-0000-0000000000e1", email="employee@bank.ru", role="ADMIN"
+)
+
+
+def journaled(session: Any) -> list[str]:
+    """Коды действий, которые обработчик записал в журнал сотрудников."""
+    return [obj.action for obj in session.added if isinstance(obj, StaffAction)]
 
 
 class FakeResult:
@@ -43,6 +54,7 @@ class FakeSession:
     def __init__(self) -> None:
         self.tables: dict[type, dict[Any, Any]] = {}
         self.commits = 0
+        self.added: list[Any] = []
         self.gets: list[tuple[type, Any]] = []  # журнал запросов по PK
         self.locked: list[tuple[type, Any]] = []  # журнал SELECT … FOR UPDATE
         self.on_lock: Any = None
@@ -87,6 +99,7 @@ class FakeSession:
         return self.tables.get(model, {}).get(pk)
 
     def add(self, obj: Any) -> None:
+        self.added.append(obj)
         self.put(obj)
 
     async def commit(self) -> None:
@@ -194,12 +207,15 @@ class ScriptedSession:
     ответы на ``execute`` выдаются по порядку из ``replies`` (исключение —
     бросается), сами операторы пишутся в ``statements`` для проверки SQL.
     Лишний ``execute`` — ``AssertionError``: тест видит каждый запрос.
-    ``get`` отдаёт строки из ``rows`` по PK."""
+    ``get`` отдаёт строки из ``rows`` по PK, ``locked`` — PK, прочитанные
+    ``FOR UPDATE``."""
 
     def __init__(self, *replies: Any, rows: dict[Any, Any] | None = None) -> None:
         self.replies = list(replies)
         self.rows = dict(rows or {})
         self.statements: list[Any] = []
+        self.added: list[Any] = []
+        self.locked: list[Any] = []
         self.commits = 0
         self.rollbacks = 0
 
@@ -211,8 +227,13 @@ class ScriptedSession:
             raise reply
         return ScriptedResult(reply)
 
-    async def get(self, _model: type, pk: Any, **_kw):
+    async def get(self, _model: type, pk: Any, with_for_update: bool = False, **_kw):
+        if with_for_update:
+            self.locked.append(pk)
         return self.rows.get(pk)
+
+    def add(self, obj: Any) -> None:
+        self.added.append(obj)
 
     async def commit(self) -> None:
         self.commits += 1

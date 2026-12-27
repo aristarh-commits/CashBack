@@ -23,7 +23,7 @@ from app.models import CashbackCampaign
 from app.schemas import CampaignLaunchVersion, CampaignReturn, CampaignUpdate
 from fastapi import HTTPException
 
-from tests.unit.fakes import ScriptedSession
+from tests.unit.fakes import ScriptedSession, journaled
 
 NOW = datetime.now(UTC)
 AUTHOR, SENDER, COLLEAGUE = (uuid.uuid4() for _ in range(3))
@@ -77,6 +77,7 @@ async def test_submitted_draft_stays_a_draft_and_names_the_sender():
     session = _session(row)
     answer = await submit_campaign(row.campaign_id, current=_user(SENDER), session=session)
     assert (answer.status, session.commits) == ("DRAFT", 1)
+    assert journaled(session) == ["campaign.submitted"]
     assert (answer.launch.author, answer.launch.submitted_by_name) == (
         "Ольга Новикова",
         "Мария Соколова",
@@ -122,6 +123,7 @@ async def test_colleague_launches(starts_in):
     assert (answer.previous, answer.current) == ("DRAFT", "ACTIVE")
     assert answer.starts_in_future is (starts_in > timedelta(0))
     assert (row.status, row.approved_by, session.commits) == ("ACTIVE", COLLEAGUE, 1)
+    assert journaled(session) == ["campaign.launched"]
 
 
 @pytest.mark.parametrize("who", [AUTHOR, SENDER])
@@ -130,7 +132,7 @@ async def test_neither_author_nor_sender_launches(who):
     session = _session(row)
     call = approve_campaign(row.campaign_id, SEEN, current=_user(who), session=session)
     assert (await _refused(call))[0] == 403
-    assert (row.status, session.commits) == ("DRAFT", 0)
+    assert (row.status, session.commits, journaled(session)) == ("DRAFT", 0, [])
 
 
 @pytest.mark.parametrize(
@@ -157,9 +159,12 @@ async def test_only_the_version_that_was_seen_is_launched(row, detail):
 async def test_returned_draft_waits_for_its_author():
     row = _campaign(submitted=True)
     payload = CampaignReturn(submitted_at=NOW, reason="  Бюджет велик ")
+    session = _session(row)
     answer = await return_campaign(
-        row.campaign_id, payload, current=_user(COLLEAGUE), session=_session(row)
+        row.campaign_id, payload, current=_user(COLLEAGUE), session=session
     )
+    [entry] = session.added
+    assert (entry.action, entry.note) == ("campaign.returned", "Бюджет велик")
     assert answer.launch.return_reason == "Бюджет велик"
     assert (answer.launch.submitted_at, answer.launch.submitted_by) == (None, None)
 
@@ -167,8 +172,9 @@ async def test_returned_draft_waits_for_its_author():
 async def test_edit_withdraws_the_submission():
     row = _campaign(submitted=True)
     session = _session(row, CATEGORIES)
-    answer = await update_campaign(
-        row.campaign_id, CampaignUpdate(budget_total=Decimal("200000")), session=session
-    )
+    payload = CampaignUpdate(budget_total=Decimal("200000"), cashback_rate=Decimal("5.00"))
+    answer = await update_campaign(row.campaign_id, payload, current=_user(AUTHOR), session=session)
     assert answer.budget_total == Decimal("200000")
     assert (row.submitted_by, row.submitted_at) == (None, None)
+    [entry] = session.added  # ставка та же — в журнале только бюджет
+    assert entry.changes == [{"field": "budget_total", "was": "100000", "now": "200000"}]
