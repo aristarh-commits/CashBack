@@ -20,9 +20,12 @@ plpgsql-функция `calculate_cashback(p_campaign_id, p_mcc, p_amount)` —
 все сервисы:
 
 * `eligible_campaigns(p_user_id, p_mcc, p_amount, p_at)` — STABLE SQL-функция,
-  **единственное** определение «кому положена кампания»: её вызывают
-  recommendation_api (офферы, `p_amount = NULL`), transaction_listener
-  (начисление) и `GET /campaigns/applicable/{user_id}`. Строка на каждую
+  **единственное** определение «кому положена кампания». Предлагают по ней через
+  `offerable_campaigns` (миграция 033: без кампаний, у которых остался только запас
+  бюджета), а платят по `payable_campaigns` (миграция 037): это те же условия, но
+  без сегмента, RFM и контрольной группы — их проверили, когда клиент принимал
+  предложение. `eligible_campaigns` построена поверх `payable_campaigns`: строки, где
+  `in_target`. Строка на каждую
   кампанию, где одновременно: `ACTIVE` и не в архиве (`archived_at IS NULL`);
   `start_date <= p_at < end_date`; MCC — категория кампании; сумма не ниже
   минимума категории (а если он не задан — минимума кампании); сегмент клиента

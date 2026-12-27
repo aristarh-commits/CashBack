@@ -150,7 +150,7 @@ async def test_a_refusal_is_explained_and_the_finding_stays(seed, worker):
     assert [await w.execute_next() for _ in range(3)] == [True, True, False]
 
     status, result = await _outcome(seed.db, requests[0])
-    assert status == "FAILED" and "кампания сейчас не подходит клиенту" in result
+    assert status == "FAILED" and "условия кампании сейчас не выполнены" in result
     status, result = await _outcome(seed.db, requests[1])
     assert status == "FAILED" and "больше не открыта" in result
     async with seed.db.connect() as conn:

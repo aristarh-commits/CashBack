@@ -12,7 +12,7 @@
 хранилища, используя те же SQL-определения, что и боевой код:
 * RFM_QUERY (Listing 3.6, services/etl/app/feature_eng.py)
 * Топ-50 MCC + их веса (services/tx_simulator/app/simulator.py)
-* offerable_campaigns, eligible_campaigns и calculate_cashback (db_migrations) —
+* offerable_campaigns, payable_campaigns и calculate_cashback (db_migrations) —
   кому предлагать кампанию, платить ли за покупку и сколько (категория, её
   минимум, rate_tiers)
 
@@ -23,7 +23,7 @@
   клиенту сейчас (сегмент, последнее согласие, RFM, окно дат, бюджет без запаса);
 * начисление — только по ACCEPTED-рекомендации (``recommendation_id``, не
   больше одного на оффер), покупка — после принятия и до истечения оффера,
-  по правилам движка начислений: eligible_campaigns в момент покупки,
+  по правилам движка начислений: payable_campaigns в момент покупки,
   calculate_cashback, дневной лимит и остаток бюджета без частичных выплат;
   ``budget_spent`` растёт ровно на сумму начислений.
 
@@ -936,13 +936,13 @@ def seed_recommendations(
 # 7. Cashback accruals + update budget_spent
 # ---------------------------------------------------------------------------
 # Решение движка начислений (transaction_listener, AccrualEngine) о покупке:
-# кампания положена клиенту в момент покупки (eligible_campaigns —
-# окно дат, категория и её минимум, сегмент, согласие, RFM, бюджет и
-# дневной лимит не выбраны) и сколько платить (purchase_cashback).
+# кампания платит по принятому предложению в момент покупки (payable_campaigns —
+# окно дат, категория и её минимум, согласие, бюджет, дневной лимит и предел
+# клиента не выбраны) и сколько платить (purchase_cashback).
 _ACCRUAL_CHECK_SQL = """
     SELECT e.budget_total - e.budget_spent, e.daily_limit, e.spent_today,
            purchase_cashback(e.campaign_id, %(user_id)s::uuid, %(mcc)s, %(amount)s, %(at)s)
-      FROM eligible_campaigns(%(user_id)s::uuid, %(mcc)s, %(amount)s, %(at)s) AS e
+      FROM payable_campaigns(%(user_id)s::uuid, %(mcc)s, %(amount)s, %(at)s) AS e
      WHERE e.campaign_id = %(campaign_id)s::uuid
 """
 
@@ -1096,7 +1096,7 @@ def seed_accruals(
     оставшихся офферов ``recs`` «закрывается» покупкой, которой в истории нет.
 
     Дальше всё как у движка начислений (B45, B21, B22): кампания положена
-    клиенту в момент покупки (eligible_campaigns), кэшбэк —
+    клиенту в момент покупки (payable_campaigns), кэшбэк —
     calculate_cashback, дневной лимит и остаток бюджета — без частичных
     выплат (иначе отказ; UPDATE не выводит budget_spent за budget_total —
     CHECK ck_campaign_budget). Начисление ссылается на свою рекомендацию, на

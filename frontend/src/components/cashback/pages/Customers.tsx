@@ -72,7 +72,7 @@ function demoCard(): CustomerCard {
       { transaction_id: "demo-tx-2063", campaign_name: "Аптеки", mcc_code: "5912", amount: "740.00", purchased_at: ago(20),
         code: "accepted_after_purchase", reason: "Предложение принято после покупки", causes: [] },
       { transaction_id: "demo-tx-2040", campaign_name: "Летний кэшбэк", mcc_code: "5541", amount: "2100.00",
-        purchased_at: ago(24 * 5), code: "not_eligible", reason: "Кампания не подходила клиенту",
+        purchased_at: ago(24 * 5), code: "not_eligible", reason: "Условия кампании не выполнены",
         causes: ["бюджет кампании выбран"] },
     ],
     waiting: [{ kind: "unpaid", transaction_id: "demo-tx-1042", since: ago(9) }],

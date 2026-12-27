@@ -1102,7 +1102,7 @@ test('клиенты: карточка объясняет, почему не п�
   const refusals = page.getByTestId('customer-refusals');
   await expect(refusals).toContainText('Покупка tx-dead ждёт решения администратора');
   const refused = refusals.locator('tr', { hasText: 'tx-refused' });
-  await expect(refused).toContainText('Кампания не подходила клиенту');
+  await expect(refused).toContainText('Условия кампании не выполнены');
   await expect(refused).toContainText('нет согласия на персональные предложения');
 
   const accruals = page.getByTestId('customer-accruals');
@@ -1278,7 +1278,7 @@ test('операции: начислить все → итог по каждой
   await expect(unpaid.getByText('начисляется…')).toHaveCount(3);
   // Итог страница узнаёт сама.
   await expect(unpaid.getByText('tx-lost-1')).toHaveCount(0, { timeout: 10_000 });
-  await expect(unpaid.getByText('Не вышло: кампания сейчас не подходит клиенту')).toBeVisible();
+  await expect(unpaid.getByText('Не вышло: условия кампании сейчас не выполнены')).toBeVisible();
   const journal = page.getByTestId('ops-journal');
   await expect(journal.getByText('кэшбэк начислен')).toHaveCount(2);
   await expect(journal.getByText('Не вышло')).toBeVisible();

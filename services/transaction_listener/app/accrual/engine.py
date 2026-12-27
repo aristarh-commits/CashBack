@@ -13,11 +13,12 @@ One PG transaction per accrual, serialised with the refunds of the same purchase
     2. ``SELECT … FROM cashback_campaigns … FOR NO KEY UPDATE`` — serialises
        the budget and the daily limit of the campaign (without blocking the
        FK checks of offers being written for it).
-    3. ``eligible_campaigns(user, mcc, amount, transaction_at)`` (migration
-       009) — the one definition of "who gets which campaign": status,
-       archive, date window, category + its minimum, segments, the latest
-       consent, RFM, budget left, daily limit left, the customer's monthly
-       cap not used up.
+    3. ``payable_campaigns(user, mcc, amount, transaction_at)`` (migration
+       037) — the one definition of "which campaign pays an accepted offer":
+       status, archive, date window, category + its minimum, the latest
+       consent, budget left, daily limit left, the customer's monthly cap not
+       used up. Whom the campaign targets (segment, RFM, control group) was
+       settled when the customer accepted and is not asked again.
     4. ``purchase_cashback(campaign, user, mcc, amount, transaction_at)``
        (migration 029) — rate and tiers, cut down to the campaign's caps per
        purchase and per customer a month; 0 → skip. What has been
@@ -203,16 +204,16 @@ _LOCK_CAMPAIGN_SQL = text(
     """
 )
 
-_ELIGIBLE_SQL = text(
+_PAYABLE_SQL = text(
     """
     SELECT budget_total, budget_spent, daily_limit, spent_today
-      FROM eligible_campaigns(:uid, :mcc, :amount, :at)
+      FROM payable_campaigns(:uid, :mcc, :amount, :at)
      WHERE campaign_id = :cid
     """
 )
 
-# Which of those conditions fail (migration 030): support tells the customer.
-_REFUSALS_SQL = text("SELECT campaign_refusals(:cid, :uid, :mcc, :amount, :at) AS causes")
+# Which of those conditions fail: support tells the customer.
+_REFUSALS_SQL = text("SELECT payable_refusals(:cid, :uid, :mcc, :amount, :at) AS causes")
 
 _CASHBACK_SQL = text("SELECT purchase_cashback(:cid, :uid, :mcc, :amount, :at) AS cashback")
 
@@ -469,7 +470,7 @@ class AccrualEngine:
         # ---- 2) lock the campaign row: budget + daily limit -----------
         await conn.execute(_LOCK_CAMPAIGN_SQL, {"cid": campaign_id})
 
-        # ---- 3) eligibility at the transaction time --------------------
+        # ---- 3) does the campaign pay at the transaction time? ---------
         purchase = {
             "uid": user_id,
             "mcc": mcc,
@@ -477,8 +478,8 @@ class AccrualEngine:
             "at": transaction_at,
             "cid": campaign_id,
         }
-        elig = (await conn.execute(_ELIGIBLE_SQL, purchase)).first()
-        if elig is None:
+        campaign = (await conn.execute(_PAYABLE_SQL, purchase)).first()
+        if campaign is None:
             causes = (await conn.execute(_REFUSALS_SQL, purchase)).scalar()
             return self._skip("not_eligible", campaign_id=campaign_id, causes=causes or []), False
 
@@ -489,16 +490,16 @@ class AccrualEngine:
             return self._skip("zero_cashback"), False
 
         # ---- 5) daily limit and budget: all or nothing ------------------
-        if elig.daily_limit is not None and Decimal(elig.spent_today) + cashback > Decimal(
-            elig.daily_limit
+        if campaign.daily_limit is not None and Decimal(campaign.spent_today) + cashback > Decimal(
+            campaign.daily_limit
         ):
             return self._skip(
                 "daily_limit_reached",
                 needed=str(cashback),
-                spent_today=str(elig.spent_today),
-                daily_limit=str(elig.daily_limit),
+                spent_today=str(campaign.spent_today),
+                daily_limit=str(campaign.daily_limit),
             ), False
-        remaining = Decimal(elig.budget_total) - Decimal(elig.budget_spent)
+        remaining = Decimal(campaign.budget_total) - Decimal(campaign.budget_spent)
         if cashback > remaining:
             return self._skip(
                 "budget_exhausted", remaining=str(remaining), needed=str(cashback)

@@ -51,7 +51,7 @@ class MobileRecommendationsResponse(BaseModel):
 #   budget_spent     — у кампании кончился бюджет;
 #   monthly_cap      — клиент уже получил всё, что кампания даёт за месяц;
 #   daily_limit      — кампания исчерпала сегодняшний лимит, завтра заработает снова;
-#   not_suitable     — клиент перестал подходить под условия кампании.
+#   not_suitable     — не выполнено другое условие кампании.
 OfferProblem = Literal[
     "no_consent", "campaign_stopped", "budget_spent", "monthly_cap", "daily_limit", "not_suitable"
 ]

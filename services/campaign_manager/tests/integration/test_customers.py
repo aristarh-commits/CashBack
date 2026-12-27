@@ -126,7 +126,7 @@ async def test_refusals_are_told_in_words_until_the_purchase_is_paid(stack):
     assert card["refusals"][0]["campaign_name"] is None
     refusal = card["refusals"][1]
     assert (refusal["code"], refusal["amount"]) == ("not_eligible", "1500")
-    assert refusal["reason"] == "Кампания не подходила клиенту"
+    assert refusal["reason"] == "Условия кампании не выполнены"
     assert refusal["causes"] == ["нет согласия на персональные предложения", "новое"]
 
     await _accrual(e, uid, cid, "50.00")  # оплатили позже

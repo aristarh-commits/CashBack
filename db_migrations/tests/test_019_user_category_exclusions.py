@@ -1,7 +1,7 @@
 """019: категории, от которых клиент отказался.
 
 * одна строка на клиента и категорию; с клиентом удаляются и его отказы;
-* отказ не меняет ``eligible_campaigns``: по ней начисляют и за офферы,
+* отказ не меняет ``payable_campaigns``: по ней начисляют и за офферы,
   принятые до отказа;
 * upgrade → downgrade → upgrade возвращает схему 018.
 """
@@ -34,11 +34,11 @@ def test_exclusions_belong_to_an_existing_customer_and_go_with_them(pg):
 
 
 def test_exclusion_does_not_take_the_campaign_away(pg):
-    """Начисление спрашивает eligible_campaigns: принятый до отказа оффер платит."""
+    """Начисление спрашивает payable_campaigns: принятый до отказа оффер платит."""
     user, campaign = pg.user(), pg.campaign()
     pg.rows(EXCLUDE, user, "5411")
     eligible = pg.rows(
-        "SELECT campaign_id::text FROM eligible_campaigns(%s, '5411', 1000, %s)", user, NOW
+        "SELECT campaign_id::text FROM payable_campaigns(%s, '5411', 1000, %s)", user, NOW
     )
     assert (campaign,) in eligible
 
