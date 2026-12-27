@@ -722,7 +722,7 @@ CUSTOMER_CARD = {
     "refusals": [
         {"transaction_id": "tx-refused", "campaign_name": "Супермаркеты 5% (live)",
          "mcc_code": "5411", "amount": "2300.00", "purchased_at": "2026-12-19T10:00:00Z",
-         "code": "not_eligible", "reason": "Кампания не подходила клиенту",
+         "code": "not_eligible", "reason": "Условия кампании не выполнены",
          "causes": ["нет согласия на персональные предложения"]},
     ],
     "waiting": [
@@ -1461,7 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
                 if r["status"] == "PENDING":
                     refused = r["target"] == "tx-paused" and r["action"] == "retry"
                     r.update(status="FAILED" if refused else "DONE", finished_at=_AT,
-                             result="кампания сейчас не подходит клиенту" if refused else "кэшбэк начислен")
+                             result="условия кампании сейчас не выполнены" if refused else "кэшбэк начислен")
                     self._settle(r, still_open=refused)
         return self._send(200, payload)
 

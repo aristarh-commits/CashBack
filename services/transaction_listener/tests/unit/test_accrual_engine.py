@@ -1,6 +1,6 @@
 """AccrualEngine — order of checks and side effects (stage C §2, B45).
 
-The SQL itself (eligible_campaigns, calculate_cashback, locks, UNIQUE) is
+The SQL itself (payable_campaigns, calculate_cashback, locks, UNIQUE) is
 proven on real Postgres in tests/integration/test_accrual_engine_pg.py;
 here a scripted connection checks what the engine does with each answer:
 which reason it skips with, that neither an accrual nor an event is written on
@@ -50,7 +50,7 @@ def offer_row(**over: Any) -> Row:
     return Row(**fields)
 
 
-def eligible_row(**over: Any) -> Row:
+def campaign_row(**over: Any) -> Row:
     fields = {
         "budget_total": Decimal("1000"),
         "budget_spent": Decimal("0"),
@@ -67,7 +67,7 @@ class World:
 
     offer: Optional[Row] = None
     paid: tuple[Row, ...] = ()  # accruals of this offer / this purchase
-    eligible: Optional[Row] = None
+    campaign: Optional[Row] = None
     cashback: Any = Decimal("75.00")
     insert_conflict: bool = False  # INSERT … ON CONFLICT DO NOTHING → no row
     paid_after_conflict: tuple[Row, ...] = ()
@@ -75,7 +75,7 @@ class World:
 
     def __post_init__(self) -> None:
         self.offer = self.offer if self.offer is not None else offer_row()
-        self.eligible = self.eligible if self.eligible is not None else eligible_row()
+        self.campaign = self.campaign if self.campaign is not None else campaign_row()
 
 
 class FakeResult:
@@ -93,11 +93,9 @@ class FakeResult:
 
 
 class FakeConn:
-    def __init__(
-        self, world: World, *, missing_eligible: bool = False, fail_on: Any = None
-    ) -> None:
+    def __init__(self, world: World, *, not_payable: bool = False, fail_on: Any = None) -> None:
         self.world = world
-        self.missing_eligible = missing_eligible
+        self.not_payable = not_payable
         self.fail_on = fail_on
         self.calls: list[tuple[Any, dict]] = []
         self._paid_queries = 0
@@ -118,8 +116,8 @@ class FakeConn:
             return FakeResult(w.paid if self._paid_queries == 1 else w.paid_after_conflict)
         if stmt is mod._LOCK_CAMPAIGN_SQL:
             return FakeResult(Row(campaign_id=CAMPAIGN))
-        if stmt is mod._ELIGIBLE_SQL:
-            return FakeResult(None if self.missing_eligible else w.eligible)
+        if stmt is mod._PAYABLE_SQL:
+            return FakeResult(None if self.not_payable else w.campaign)
         if stmt is mod._REFUSALS_SQL:
             return FakeResult(["consent", "budget"])
         if stmt is mod._CASHBACK_SQL:
@@ -251,7 +249,7 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
         mod._PAID_SQL,
         mod._REFUNDED_SQL,
         mod._LOCK_CAMPAIGN_SQL,
-        mod._ELIGIBLE_SQL,
+        mod._PAYABLE_SQL,
         mod._CASHBACK_SQL,
         mod._INSERT_ACCRUAL_SQL,
         mod._UPDATE_BUDGET_SQL,
@@ -265,8 +263,8 @@ async def test_accrual_runs_every_check_in_one_transaction_then_releases_the_off
     # "already paid" — by this offer OR for this purchase
     assert conn.params(mod._PAID_SQL) == {"rid": REC, "tid": "tx-1"}
     assert "recommendation_id = :rid OR transaction_id = :tid" in str(mod._PAID_SQL)
-    # eligibility and cashback at the TRANSACTION time, with the MCC
-    assert conn.params(mod._ELIGIBLE_SQL) == {
+    # conditions and cashback at the TRANSACTION time, with the MCC
+    assert conn.params(mod._PAYABLE_SQL) == {
         "uid": USER,
         "mcc": "5411",
         "amount": Decimal("1500.00"),
@@ -426,15 +424,15 @@ async def test_expiry_is_judged_at_the_transaction_time():
     assert (await accrue(engine)).accrued
 
 
-async def test_campaign_that_is_not_eligible_is_not_paid():
-    engine, conn, _, redis, outbox = make(missing_eligible=True)
+async def test_campaign_that_does_not_pay_accrues_nothing():
+    engine, conn, _, redis, outbox = make(not_payable=True)
 
     result = await accrue(engine)
 
     assert result.skipped_reason == "not_eligible"
     assert result.metadata["causes"] == ["consent", "budget"]
-    assert conn.statements()[-2:] == [mod._ELIGIBLE_SQL, mod._REFUSALS_SQL]
-    assert conn.params(mod._REFUSALS_SQL) == conn.params(mod._ELIGIBLE_SQL)
+    assert conn.statements()[-2:] == [mod._PAYABLE_SQL, mod._REFUSALS_SQL]
+    assert conn.params(mod._REFUSALS_SQL) == conn.params(mod._PAYABLE_SQL)
     assert redis.evals == [] and outbox.sent == []
 
 
@@ -446,7 +444,7 @@ async def test_zero_cashback_is_not_paid(cashback):
 
 
 async def test_daily_limit_pays_nothing_partial():
-    world = World(eligible=eligible_row(daily_limit=Decimal("300"), spent_today=Decimal("280")))
+    world = World(campaign=campaign_row(daily_limit=Decimal("300"), spent_today=Decimal("280")))
     engine, conn, _, redis, _ = make(world)
 
     result = await accrue(engine)
@@ -457,13 +455,13 @@ async def test_daily_limit_pays_nothing_partial():
 
 
 async def test_daily_limit_can_be_reached_exactly():
-    world = World(eligible=eligible_row(daily_limit=Decimal("300"), spent_today=Decimal("225")))
+    world = World(campaign=campaign_row(daily_limit=Decimal("300"), spent_today=Decimal("225")))
     engine, *_ = make(world)
     assert (await accrue(engine)).accrued
 
 
 async def test_budget_is_not_overspent():
-    world = World(eligible=eligible_row(budget_total=Decimal("1000"), budget_spent=Decimal("950")))
+    world = World(campaign=campaign_row(budget_total=Decimal("1000"), budget_spent=Decimal("950")))
     engine, conn, *_ = make(world)
 
     result = await accrue(engine)

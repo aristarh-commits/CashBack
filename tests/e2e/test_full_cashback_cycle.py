@@ -19,7 +19,7 @@ a money-path test that can end in ``skip`` never turns red.
 Steps (per the dissertation; stage C money rules — ADR-0014):
 
     1. Create test user (Postgres) with a GRANTED ``personalised_cashback``
-       consent (eligible_campaigns requires the latest one) + ACTIVE campaign
+       consent (offers and accruals require the latest one) + ACTIVE campaign
        via campaign_manager (8002): minimum 100 ₽ per purchase, 1000 ₽ per
        category (the category's minimum wins, B21). The admin creates and
        submits it, another employee launches it; the admin's own approval is
@@ -37,7 +37,8 @@ Steps (per the dissertation; stage C money rules — ADR-0014):
        recommendations and is back once switched on (R1)
     5. POST /respond {ACCEPTED} — another customer cannot answer the offer
        (404, it stays PENDING); the owner's accept SETEXes accepted_offers:*
-       in Redis; a repeated response is refused with 409
+       in Redis; a repeated response is refused with 409. The customer then
+       leaves the segment of the campaign: what was accepted is paid anyway
     6. Publish to Kafka ``transactions.raw`` as Avro via Schema Registry —
        exactly like tx_simulator (the listener reads nothing else): first a
        500 ₽ purchase (below the category minimum), then the 1500 ₽ one
@@ -534,6 +535,10 @@ async def test_full_cashback_cycle():
             )
             experiment_runs, events = cur.fetchone()
             assert events == (["CONVERSION", "IMPRESSION"] if experiment_runs else [])
+
+            # The nightly run moves the customer out of the campaign's segment:
+            # what was accepted is still paid (migration 037).
+            cur.execute("UPDATE users SET segment_id = 3 WHERE user_id = %s", (user_id,))
 
             # The offer is answered once: a repeat cannot re-arm it (B13).
             again = await http.post(respond_url, json={"action": "ACCEPTED"}, headers=customer)

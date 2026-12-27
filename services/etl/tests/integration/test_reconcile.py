@@ -65,9 +65,10 @@ class World:
         )
         self.sql(
             "UPDATE cashback_campaigns SET max_cashback_per_purchase = %s, "
-            "max_cashback_per_month = %s WHERE campaign_id = %s",
+            "max_cashback_per_month = %s, rfm_min = %s WHERE campaign_id = %s",
             kw.get("max_purchase"),
             kw.get("max_month"),
+            kw.get("rfm_min"),
             campaign_id,
         )
         self.sql(
@@ -299,6 +300,11 @@ def test_finds_exactly_the_purchases_the_engine_would_pay(world):
     newer = w.offer(two, cid, day + timedelta(hours=1))
     by_newer = w.purchase(two, day + timedelta(hours=2))
 
+    # Находка: клиент принял предложение и перестал подходить по RFM (037).
+    left = w.user()
+    left_offer = w.offer(left, w.campaign(rfm_min=3), day)
+    after_leaving = w.purchase(left, day + timedelta(hours=1))
+
     # Не находки.
     paid = w.user()
     paid_offer = w.offer(paid, cid, day)
@@ -330,11 +336,13 @@ def test_finds_exactly_the_purchases_the_engine_would_pay(world):
         first: (lost_offer, Decimal("100.00")),
         same_second: (edge_offer, Decimal("50.00")),
         by_newer: (newer, Decimal("50.00")),
+        after_leaving: (left_offer, Decimal("50.00")),
     }
-    assert summary["found"] == summary["open"] == 3
-    assert summary["cashback"] == "200.00"
-    # lost, edge, two, by_other, outside, revoked, paused; у оплаченного и отклонённого нечего искать
-    assert summary["pairs"] == 7
+    assert summary["found"] == summary["open"] == 4
+    assert summary["cashback"] == "250.00"
+    # lost, edge, two, left, by_other, outside, revoked, paused;
+    # у оплаченного и отклонённого нечего искать
+    assert summary["pairs"] == 8
     # Сверка ничего не платит.
     assert w.sql("SELECT count(*) FROM cashback_accruals") == [(2,)]
 

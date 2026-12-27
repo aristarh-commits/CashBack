@@ -833,7 +833,7 @@ async def respond_to_recommendation(
 # скрыт.
 #
 # Приняты (accepted): и те, что сейчас не сработают, — с причиной. Клиент на них
-# рассчитывает, а campaign_refusals — та же проверка, что у начисления. Оффера,
+# рассчитывает, а payable_refusals — та же проверка, что у начисления. Оффера,
 # после которого в категории принят ещё один, нет: начисление берёт последний.
 _ACCEPTED_OFFERS_SQL = text(
     """
@@ -848,7 +848,7 @@ _ACCEPTED_OFFERS_SQL = text(
                                           AS min_purchase_amount,
            c.max_cashback_per_purchase,
            c.max_cashback_per_month,
-           campaign_refusals(c.campaign_id, o.user_id, btrim(o.mcc_code), NULL, now())
+           payable_refusals(c.campaign_id, o.user_id, btrim(o.mcc_code), NULL, now())
                                           AS causes
       FROM recommendations o
       JOIN cashback_campaigns c ON c.campaign_id = o.campaign_id
@@ -900,8 +900,9 @@ _UNANSWERED_OFFERS_SQL = text(
 )
 
 
-# Условия campaign_refusals → причина для клиента. Нужна одна: сначала то, что само
-# не пройдёт. Остальные условия (сегмент, RFM, контрольная группа) — «не подходит».
+# Условия payable_refusals → причина для клиента. Нужна одна: сначала то, что само
+# не пройдёт. Остальное — «не подходит»: так и покупки, которым до миграции 037
+# отказали из-за сегмента, RFM или контрольной группы.
 _PROBLEMS: tuple[tuple[str, OfferProblem], ...] = (
     ("consent", "no_consent"),
     ("not_active", "campaign_stopped"),

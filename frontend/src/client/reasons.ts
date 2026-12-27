@@ -11,7 +11,7 @@ export const PROBLEMS: Record<Problem, string> = {
   budget_spent: "Не сработает: у акции закончился бюджет.",
   monthly_cap: "В этом месяце не сработает: вы уже получили весь кэшбэк этой акции.",
   daily_limit: "Сегодня не сработает: у акции закончился дневной лимит.",
-  not_suitable: "Не сработает: условия акции вам больше не подходят.",
+  not_suitable: "Не сработает: условия акции не выполнены.",
 };
 
 const REFUSALS: Record<Exclude<Refusal["reason"], "amount_too_small">, string> = {

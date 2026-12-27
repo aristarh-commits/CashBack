@@ -182,10 +182,12 @@ async def _problem(stack, uid) -> str | None:
         ("budget_spent = budget_total * 0.95", None),  # запас — как раз для принятых
         ("budget_spent = budget_total", "budget_spent"),
         ("status = 'PAUSED'", "campaign_stopped"),
-        ("target_segment_ids = ARRAY[9]", "not_suitable"),
-        ("rfm_min = 5", "not_suitable"),
+        # Подходил, когда принимал, — заплатят (миграция 037).
+        ("target_segment_ids = ARRAY[9]", None),
+        ("rfm_min = 5", None),
+        ("start_date = now() + interval '1 day'", "not_suitable"),
         # Причина нужна одна: сначала та, что сама не пройдёт.
-        ("budget_spent = budget_total, target_segment_ids = ARRAY[9]", "budget_spent"),
+        ("budget_spent = budget_total, status = 'PAUSED'", "campaign_stopped"),
     ],
 )
 async def test_accepted_offer_says_why_it_would_not_work_now(stack, assignment, problem):

@@ -52,11 +52,12 @@ budget, under the campaign row lock.
 ### One definition of "who gets which campaign" (B26, B21, B25, B22)
 
 Migration 009 adds `eligible_campaigns(p_user_id, p_mcc, p_amount, p_at)` —
-a `STABLE` SQL function, the **only** eligibility definition. The listener calls
-it for the accrual (the purchase amount and `transaction_date`); offers (rec_api,
+a `STABLE` SQL function, the **only** eligibility definition. Offers (rec_api,
 mobile_api, `GET /campaigns/applicable/{user_id}`, `p_amount = NULL`) call
 `offerable_campaigns`, which is the same rows minus the campaigns down to their
-budget reserve (below). No caller adds conditions of its own. A campaign is
+budget reserve (below). The accrual calls `payable_campaigns` with the purchase
+amount and `transaction_date`: the same conditions minus whom the campaign targets
+(migration 037, below). No caller adds conditions of its own. A campaign is
 eligible when all hold:
 
 * `status = 'ACTIVE'` and `archived_at IS NULL`;
@@ -124,7 +125,7 @@ without `recommendation_id` (written before stage C) is never paid
    limit with other accruals and status changes, without blocking the FK
    check (`FOR KEY SHARE`) of offers rec_api / mobile_api write for the
    campaign;
-3. the campaign must be in `eligible_campaigns(user, mcc, amount,
+3. the campaign must be in `payable_campaigns(user, mcc, amount,
    transaction_at)` (`not_eligible`);
 4. `purchase_cashback(...)`; 0 → `zero_cashback`;
 5. the bank's own limits allow no partial payouts: `spent_today + cashback >
@@ -160,9 +161,10 @@ unknown `recommendation_id`), `offer_not_accepted`,
 Support has to tell a customer why a purchase brought no cashback, and the
 reason used to live only in the service log. The listener writes every refused
 purchase to `accrual_refusals`: the outcome above and, for `not_eligible`, which
-conditions failed (`campaign_refusals(...)`, the same twelve conditions as
-`eligible_campaigns`; a test keeps the two equal). `GET /customers/card` shows
-them next to the offers and accruals.
+conditions failed (`payable_refusals(...)`: `campaign_refusals`, the twelve
+conditions of `eligible_campaigns`, minus the targeting that is not asked; tests
+keep both equal to their functions). `GET /customers/card` shows them next to the
+offers and accruals.
 
 * **Not stored:** `no_offer` — that is nearly every purchase of the bank — and
   `duplicate`, which is already paid.
@@ -195,7 +197,7 @@ campaign after its `end_date` (`not_eligible`).
   does not prolong the offer: `expires_at` is compared with the purchase time.
 * **A campaign that ran to its end.** Trigger `trg_campaign_active_until`
   stamps `cashback_campaigns.active_until` on ACTIVE → COMPLETED.
-  `eligible_campaigns` accepts a COMPLETED campaign when
+  `payable_campaigns` accepts a COMPLETED campaign when
   `active_until >= end_date`; the date window still applies, so nothing
   changes for `p_at = now()` (offers, `/applicable`). A campaign completed
   early, expired while PAUSED, archived, or completed before 012 pays nobody,
@@ -203,9 +205,8 @@ campaign after its `end_date` (`not_eligible`).
 * Catching up after a lag costs one indexed Postgres read per purchase without
   a key; the consumer returns to one Redis read once it is less than 60 s
   behind.
-* Segment, RFM, consent and budget are judged as of processing, as before:
-  only the offer, the campaign's status and its dates are judged as of the
-  purchase.
+* Consent and budget are judged as of processing, as before: only the offer,
+  the campaign's status and its dates are judged as of the purchase.
 * Metric `transaction_listener_offer_lookups_total{result}`; log
   `late_purchase` with the outcome.
 
@@ -351,20 +352,39 @@ the budget gone before the purchase, the customer got nothing and no reason.
 * `campaign_budget_reserved(total, spent)` is `spent >= total * 0.9`.
   `offerable_campaigns` drops such campaigns, so they are neither recommended nor
   accepted any more (409 `the campaign of this offer is not available now`), and
-  offers not answered yet disappear. The accrual still goes by
-  `eligible_campaigns` and spends the budget to the end.
+  offers not answered yet disappear. The accrual goes by `payable_campaigns` and
+  spends the budget to the end.
 * A share, not a reservation per offer: the size of the purchase is unknown until
   it happens, and holding `max_cashback_per_purchase` for every accepted offer
   would freeze budgets on offers most customers never use. The budget is never
   exceeded, so very large purchases can still exhaust the reserve.
 * What cannot be kept is said. `GET /v1/mobile/offers` lists accepted offers that
-  would not be paid now with a `problem` taken from `campaign_refusals` — the
+  would not be paid now with a `problem` taken from `payable_refusals` — the
   accrual's own conditions — and `GET /v1/mobile/cashback/history` lists purchases
   from `accrual_refusals` with a `reason`. Budget, limits, consent, amount and term
   are named; segment, RFM and the control group are only "not suitable".
 * An accepted offer whose campaign has no budget left no longer blocks its
   category: the customer can accept another one.
 * The alert `CampaignBudgetNearlyExhausted` fires at 85 %, before offers stop.
+
+### An accepted offer outlives the targeting (migration 037)
+
+Segments and RFM scores are recomputed every night, and the accrual used to check
+them again: a customer who had accepted an offer and left the segment since was not
+paid, through no fault of their own.
+
+* Whom to offer and whether to pay are two questions now. `payable_campaigns`
+  answers the second: every condition above except the segment, the RFM range and
+  the control group. Those were checked by `offerable_campaigns` when the customer
+  accepted. The accrual, the nightly reconciliation and the demo seeder call it.
+* `eligible_campaigns` is `payable_campaigns` where `in_target`, so nothing can be
+  offered that would not be paid, and a new condition is added in one place. Both
+  are inlined into the caller; serving is as fast as before.
+* Everything that limits the bank's spending still holds at the purchase: budget,
+  daily limit, both caps, the campaign's status and dates, the category minimum.
+  So does the consent: a customer who withdrew it is not paid.
+* The terms need no snapshot: the rate, tiers and categories of a launched campaign
+  cannot be changed, its budget can only grow and its end can only move later.
 
 ### Budget is spent only by accruals (B23)
 
@@ -518,7 +538,7 @@ seeds recommendations only for (user, campaign) pairs `offerable_campaigns`
 returns now, and creates an accrual only for an ACCEPTED recommendation (its
 `recommendation_id`, at most one per offer), with the purchase between
 acceptance and expiry, and only if the accrual engine would pay it:
-`eligible_campaigns` at the purchase time, `purchase_cashback`, the daily
+`payable_campaigns` at the purchase time, `purchase_cashback`, the daily
 limit and the budget without partial payouts; `budget_spent` grows by
 exactly the accrued sum. What is due goes to a confirmed register per payout
 month; two customers of each were "refused by the bank", so the «Выплаты» page has
@@ -526,8 +546,8 @@ something to pay.
 
 ## Consequences
 
-* + Offers, accruals and `/applicable` cannot disagree about who is
-  eligible: they run the same SQL. A rule change is one migration with its
+* + Offers, accruals and `/applicable` cannot disagree about the
+  conditions: they run the same SQL. A rule change is one migration with its
   SQL tests (`db_migrations/tests`, in CI).
 * + An accepted offer pays at most once, whatever happens to Redis or to
   Kafka redelivery; a Postgres outage delays accruals instead of losing them;
@@ -578,10 +598,8 @@ something to pay.
   stay without an offer; if one of them paid a second offer whose key is
   still alive, that offer looks unpaid and pays once more (needs an old
   double payout and a surviving key).
-* **Consent and RFM are "now", not "at the purchase".** The latest consent
-  row decides, even if it was written after the purchase; `rfm_score` is
-  whatever was computed last. Outside the demo nobody has an `rfm_score`
-  until the ETL fills it (follow-up), so RFM-filtered campaigns pay nobody.
+* **Consent is "now", not "at the purchase".** The latest consent row decides,
+  even if it was written after the purchase.
 * **The Redis key is still the trigger for a fresh purchase.** After a lost key
   (Redis flush) the listener does not look at the ACCEPTED offer for a purchase
   younger than `LATE_PURCHASE_AFTER_S`: the customer is not paid at once. The
@@ -589,7 +607,7 @@ something to pay.
   013) and alerts; paying them is a manual decision, carried out by
   `python -m app.unpaid pay` in transaction_listener through the same
   `AccrualEngine`. It judges by the current
-  campaign status, consent, segment and RFM, so a finding may be false; it
+  campaign status and consent, so a finding may be false; it
   stays silent when the budget or the daily limit is used up by then, and it
   does not see rows the ETL quarantined until
   `python -m app.quarantine replay` (services/etl) loads them. Those raise

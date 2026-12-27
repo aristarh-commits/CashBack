@@ -1,7 +1,7 @@
 """AccrualEngine on Postgres at alembic head + real Redis (stage C §2, §7).
 
-The money rules are the production SQL (``eligible_campaigns``,
-``calculate_cashback`` of migration 009), so every test here would pass or
+The money rules are the production SQL (``payable_campaigns`` of migration
+037, ``calculate_cashback`` of 009), so every test here would pass or
 fail exactly like the deployed listener:
 
 * an accepted offer pays at most once — a second purchase, a redelivered
@@ -10,8 +10,9 @@ fail exactly like the deployed listener:
   concurrent replays under different offers;
 * the offer must be ACCEPTED before the purchase, not expired at the
   TRANSACTION time and belong to (user, campaign, MCC);
-* eligibility at the transaction time: date window, status / archive, MCC
-  category and its minimum, segment, the latest consent, RFM;
+* conditions at the transaction time: date window, status / archive, MCC
+  category and its minimum, the latest consent — but not whom the campaign
+  targets: an accepted offer pays a customer who has left the segment since;
 * daily limit and budget under the campaign row lock — 20 concurrent
   purchases never exceed the daily limit, a purchase dated tomorrow sees
   today's spending; the lock does not block offers written for the campaign;
@@ -405,26 +406,39 @@ async def test_revoked_or_missing_consent_is_not_paid(env):
     assert (await _accrue(engine, regranted)).accrued  # the LATEST consent counts
 
 
-async def test_segment_targeting(env):
+@pytest.mark.parametrize(
+    "outside",
+    [{"segment_id": 3}, {"rfm_score": 2}, {"rfm_score": None}],
+    ids=["segment", "rfm", "rfm_unknown"],
+)
+async def test_accepted_offer_pays_after_the_customer_left_the_target(env, outside):
+    """The nightly run moves customers between segments and RFM scores; the bank
+    has already promised (037)."""
     seed, engine = env
-    cid = await seed.campaign(segments=(5,))
-    wrong = await seed.accepted_offer(cid, user_id=await seed.user(segment_id=3))
-    right = await seed.accepted_offer(cid, user_id=await seed.user(segment_id=5))
-
-    assert (await _accrue(engine, wrong)).skipped_reason == "not_eligible"
-    assert (await _accrue(engine, right)).accrued
+    cid = await seed.campaign(segments=(5,), rfm_min=3, rfm_max=4)
+    user = await seed.user(**{"segment_id": 5, "rfm_score": 4, **outside})
+    assert (await _accrue(engine, await seed.accepted_offer(cid, user_id=user))).accrued
 
 
-async def test_rfm_range_is_fail_closed(env):
+async def test_control_group_is_paid_what_it_accepted(env):
     seed, engine = env
-    cid = await seed.campaign(rfm_min=3, rfm_max=4)
-    low = await seed.accepted_offer(cid, user_id=await seed.user(rfm_score=2))
-    unknown = await seed.accepted_offer(cid, user_id=await seed.user(rfm_score=None))
-    inside = await seed.accepted_offer(cid, user_id=await seed.user(rfm_score=4))
+    cid = await seed.campaign()
+    async with seed.db.begin() as conn:
+        await conn.execute(
+            text("UPDATE cashback_campaigns SET control_share = 0.5 WHERE campaign_id = :c"),
+            {"c": cid},
+        )
+    offers = [await seed.accepted_offer(cid) for _ in range(12)]
+    assert all([(await _accrue(engine, offer)).accrued for offer in offers])
 
-    assert (await _accrue(engine, low)).skipped_reason == "not_eligible"
-    assert (await _accrue(engine, unknown)).skipped_reason == "not_eligible"
-    assert (await _accrue(engine, inside)).accrued
+
+async def test_refusal_does_not_blame_the_target(env):
+    """What is not asked is not a cause: support would tell it to the customer."""
+    seed, engine = env
+    cid = await seed.campaign(segments=(5,), rfm_min=3)
+    user = await seed.user(segment_id=3, rfm_score=1, consent="REVOKED")
+    refused = await _accrue(engine, await seed.accepted_offer(cid, user_id=user))
+    assert (refused.skipped_reason, refused.metadata["causes"]) == ("not_eligible", ["consent"])
 
 
 async def test_per_category_minimum(env):
